@@ -58,7 +58,8 @@ type AutoSubmitReviewSummary = {
   }[];
 };
 
-let { data } = $props<{
+let { data, form } = $props<{
+  form?: { status?: string } | null;
   data: {
     application: RecordLike;
     answersEditor: AnswersEditorState;
@@ -198,6 +199,12 @@ const canGeneratePacket = $derived(
   ].includes(applicationStatus),
 );
 const canRecordSubmission = $derived(
+  ['approved', 'submitting', 'manual_submission'].includes(applicationStatus) &&
+    value(data.application, 'finalApprovalKind') === 'final_submission' &&
+    Boolean(value(data.application, 'finalApprovedByUserId')) &&
+    data.finalApprovalMaterialsCurrent,
+);
+const finalApprovalRecorded = $derived(
   ['approved', 'submitting', 'manual_submission'].includes(applicationStatus) &&
     value(data.application, 'finalApprovalKind') === 'final_submission' &&
     Boolean(value(data.application, 'finalApprovedByUserId')) &&
@@ -504,7 +511,17 @@ $effect(() => {
 	      aria-label="Review decision"
 	    >
 	      <h2>Decision</h2>
+	      {#if form?.status === 'approved'}
+	        <p class="decision-note" role="status">Final submission approved.</p>
+	      {/if}
+	      {#if finalApprovalRecorded}
+	        <p class="decision-note">
+	          <CheckCircle2 size={14} strokeWidth={2.2} />
+	          <span>Approved for submission{value(data.application, 'finalApprovalAt') ? ` at ${dateValue(data.application, 'finalApprovalAt')}` : ''}. Record the submission outcome below once you have submitted on the employer portal.</span>
+	        </p>
+	      {/if}
 	      <div class="decision-actions">
+	        {#if !finalApprovalRecorded}
 	        <button
 	          class="primary-button"
 	          type="submit"
@@ -515,6 +532,7 @@ $effect(() => {
 	          <CheckCircle2 size={16} strokeWidth={2.2} />
 	          <span>Approve final submission</span>
 	        </button>
+	        {/if}
 	        {#if activeMaterialType !== 'opportunity'}
 	        <input name="materialType" type="hidden" value={activeMaterialType} />
 	        <button class="secondary-button" type="submit" formaction="?/reviewMaterial">
@@ -537,10 +555,12 @@ $effect(() => {
 	        <span>Final approval notes</span>
 	        <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
 	      </label>
+	      {#if !finalApprovalRecorded}
 	      <p class="decision-note">
 	        <MessageSquareText size={14} strokeWidth={2.2} />
 	        <span>Material review and comments stay scoped to the selected artifact. Only final submission approval authorizes submission.</span>
 	      </p>
+	      {/if}
 	    </form>
 
       {#if canGeneratePacket && data.preflight.requiresOverride}
