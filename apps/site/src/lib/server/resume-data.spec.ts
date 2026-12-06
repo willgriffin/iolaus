@@ -1091,6 +1091,22 @@ describe('loadPublishedResumeSource', () => {
     expect(mocks.executeCollectionReadPlan).not.toHaveBeenCalled();
   });
 
+  it("reads the verified subject's own resume in shared hosted mode", async () => {
+    mocks.isSharedHosted.mockReturnValue(true);
+    mocks.executeCollectionReadPlan.mockImplementation(async (plan) =>
+      emptyReadPlanResult(plan),
+    );
+    const subject = {
+      profileId: 'profile-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+
+    await loadPublishedResumeSource(undefined, subject);
+
+    expect(mocks.executeCollectionReadPlan).toHaveBeenCalled();
+  });
+
   it('does not hide current resume source load failures behind bundled legacy data', async () => {
     await expect(loadPublishedResumeSource()).rejects.toThrow(
       'database unavailable',

@@ -956,18 +956,29 @@ export async function loadAdminResumeSource(
  */
 export async function loadPublishedResumeSource(
   selection?: ResumeProfileSelection,
+  subject?: WorkspaceSubject,
 ): Promise<ResumeSource> {
-  if (isSharedHosted()) return emptyPublishedResumeSource();
-  return (await loadAdminResumeSource(selection)) ?? loadLegacyResumeSource();
+  // A verified workspace subject scopes the read to that candidate, so the
+  // neutral shared-hosted payload only applies to anonymous callers.
+  if (isSharedHosted()) {
+    return subject
+      ? ((await loadAdminResumeSource(selection, subject)) ??
+          emptyPublishedResumeSource())
+      : emptyPublishedResumeSource();
+  }
+  return (
+    (await loadAdminResumeSource(selection, subject)) ??
+    loadLegacyResumeSource()
+  );
 }
 
 /** The selectable candidate profiles, without contact facts. */
-export async function listPublishedResumeProfiles(): Promise<
-  ResumeProfileSummary[]
-> {
-  if (isSharedHosted()) return [];
+export async function listPublishedResumeProfiles(
+  subject?: WorkspaceSubject,
+): Promise<ResumeProfileSummary[]> {
+  if (isSharedHosted() && !subject) return [];
   return resumeProfileSummaries(
-    await listRecords('CandidateProfile', 'profileKey ASC'),
+    await listRecords('CandidateProfile', 'profileKey ASC', subject),
   );
 }
 

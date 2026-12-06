@@ -90,7 +90,7 @@ export async function executeJobSearchTool(
     case 'job_search_inspect_application':
       return await inspectJobApplication(input);
     case 'job_search_read_resume':
-      return await readJobSearchResume(input);
+      return await readJobSearchResume(input, privateWorkspaceSubject(locals));
     case 'job_search_list_source_health':
       return await listRootSourceHealth(input);
     case 'job_search_source_crawl_status':

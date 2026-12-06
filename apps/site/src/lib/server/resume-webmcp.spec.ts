@@ -122,6 +122,21 @@ describe('readJobSearchResume', () => {
     mocks.source.mockResolvedValue(source());
   });
 
+  it('passes the verified workspace subject to every private resume read', async () => {
+    const { readJobSearchResume } = await import('./resume-webmcp');
+    const subject = {
+      profileId: 'profile-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+
+    await readJobSearchResume({}, subject);
+
+    expect(mocks.profiles).toHaveBeenCalledWith(subject);
+    expect(mocks.source).toHaveBeenCalledWith(undefined, subject);
+    expect(mocks.configs).toHaveBeenCalledWith(subject);
+  });
+
   it('returns the canonical structure without contact facts when no configs are stored', async () => {
     const { readJobSearchResume } = await import('./resume-webmcp');
 
@@ -243,7 +258,7 @@ describe('readJobSearchResume', () => {
 
     const result = await readJobSearchResume({});
 
-    expect(mocks.source).toHaveBeenCalledWith(undefined);
+    expect(mocks.source).toHaveBeenCalledWith(undefined, undefined);
     expect(result.profileKey).toBe('default');
     expect(result.profiles).toEqual([
       {
@@ -279,7 +294,10 @@ describe('readJobSearchResume', () => {
 
     const result = await readJobSearchResume({ profileKey: 'consulting' });
 
-    expect(mocks.source).toHaveBeenCalledWith({ profileKey: 'consulting' });
+    expect(mocks.source).toHaveBeenCalledWith(
+      { profileKey: 'consulting' },
+      undefined,
+    );
     expect(result.profileKey).toBe('consulting');
     expect(result.profile).toEqual({
       name: 'Example (Consulting)',

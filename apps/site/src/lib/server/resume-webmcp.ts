@@ -10,6 +10,7 @@ import {
   type ResumeSource,
   type TailoringConfig,
 } from '@willgriffin/iolaus-resume';
+import type { WorkspaceSubject } from './private-workspace.js';
 import {
   listPublishedResumeProfiles,
   listResumeTailoringConfigs,
@@ -185,7 +186,10 @@ function profileOption(profile: ResumeProfileSummary) {
   };
 }
 
-export async function readJobSearchResume(input: Record<string, unknown>) {
+export async function readJobSearchResume(
+  input: Record<string, unknown>,
+  subject?: WorkspaceSubject,
+) {
   const requestedSlug = optionalString(input.tailoring, 'Tailoring slug', 120);
   const requestedProfileKey = optionalString(
     input.profileKey,
@@ -195,7 +199,7 @@ export async function readJobSearchResume(input: Record<string, unknown>) {
 
   // Resolve the profile against the inventory before loading: an unknown key
   // must be a descriptive 404, never a silent fallback to another profile.
-  const profiles = await listPublishedResumeProfiles();
+  const profiles = await listPublishedResumeProfiles(subject);
   if (
     requestedProfileKey &&
     !profiles.some((profile) => profile.key === requestedProfileKey)
@@ -210,8 +214,9 @@ export async function readJobSearchResume(input: Record<string, unknown>) {
   const [source, configs] = await Promise.all([
     loadPublishedResumeSource(
       requestedProfileKey ? { profileKey: requestedProfileKey } : undefined,
+      subject,
     ),
-    listResumeTailoringConfigs(),
+    listResumeTailoringConfigs(subject),
   ]);
   const stored = configs.filter((record) => stringValue(record.configSlug));
 
