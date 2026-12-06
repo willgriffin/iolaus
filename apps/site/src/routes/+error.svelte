@@ -2,35 +2,59 @@
 import { page } from '$app/state';
 
 const status = $derived(page.status);
+const shell = $derived(
+  (
+    page.data as {
+      shell?: {
+        appName: string | null;
+        publicCatalog: boolean;
+        support: { href: string; label: string } | null;
+      };
+    }
+  ).shell ?? null,
+);
+const appName = $derived(shell?.appName ?? 'JobGenius');
 const notFound = $derived(status === 404);
+const clientError = $derived(status >= 400 && status < 500 && !notFound);
 const heading = $derived(
-  notFound ? 'We could not find that page' : 'Something went wrong',
+  notFound
+    ? 'We could not find that page'
+    : clientError
+      ? 'That request could not be completed'
+      : 'Something went wrong',
 );
 const detail = $derived(
   notFound
     ? 'The page may have moved, or the address may be mistyped.'
-    : 'This is on our side. Please try again in a moment.',
+    : clientError
+      ? 'You may need to sign in, adjust your request, or try again later.'
+      : 'This is on our side. Please try again in a moment.',
 );
 </script>
 
 <svelte:head>
-  <title>{notFound ? 'Page not found' : 'Something went wrong'} | JobGenius</title>
+  <title>{heading} | {appName}</title>
   <meta name="robots" content="noindex" />
 </svelte:head>
 
 <main class="error-page" aria-labelledby="error-heading">
-  <p class="brand">JobGenius</p>
+  <p class="brand">{appName}</p>
   <p class="code" aria-hidden="true">{status}</p>
   <h1 id="error-heading">{heading}</h1>
   <p class="detail">{detail}</p>
   <nav class="actions" aria-label="Where to go next">
     <a class="primary" href="/">Go to the home page</a>
-    <a href="/opportunities">Search opportunities</a>
+    {#if shell?.publicCatalog}
+      <a href="/opportunities">Search opportunities</a>
+    {/if}
   </nav>
   <p class="help">
-    Still stuck? Email
-    <a href="mailto:support@jobgeni.us">support@jobgeni.us</a>
-    or see the
+    Still stuck?
+    {#if shell?.support}
+      Contact <a href={shell.support.href}>{shell.support.label}</a> or see the
+    {:else}
+      See the
+    {/if}
     <a href="https://github.com/willgriffin/iolaus/blob/main/SUPPORT.md" rel="noopener">support guide</a>.
   </p>
 </main>
