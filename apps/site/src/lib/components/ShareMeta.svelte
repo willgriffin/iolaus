@@ -3,7 +3,12 @@ import { page } from '$app/state';
 
 let { title, description }: { title: string; description: string } = $props();
 
-const origin = $derived(page.url.origin);
+// Prefer the deployment's configured public origin; behind a proxy without
+// one, fall back to the request origin (adapter-node needs ORIGIN pinned).
+const origin = $derived(
+  (page.data as { shell?: { origin?: string | null } }).shell?.origin ??
+    page.url.origin,
+);
 // Search filters and cursors are not separate canonical pages.
 const canonical = $derived(`${origin}${page.url.pathname}`);
 const image = $derived(`${origin}/og-card.png`);
