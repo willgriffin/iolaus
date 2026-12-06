@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -28,6 +28,10 @@ describe('sitemap.xml', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('lists public routes as valid XML', async () => {
     mocks.list.mockResolvedValue([
       {
@@ -52,6 +56,7 @@ describe('sitemap.xml', () => {
     const response = await call();
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('cache-control')).not.toMatch(/public/u);
     expect(await response.text()).not.toContain('<urlset');
   });
 
@@ -64,9 +69,36 @@ describe('sitemap.xml', () => {
     vi.setSystemTime(Date.now() + 10 * 60_000);
     mocks.list.mockRejectedValue(new Error('down'));
     const response = await call();
-    vi.useRealTimers();
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('/opportunities/job1');
+  });
+
+  it('returns 503 once the stale snapshot is older than the cap', async () => {
+    mocks.list.mockResolvedValueOnce([
+      { id: 'job1', updated_at: null, company_id: null, skills: [] },
+    ]);
+    expect((await call()).status).toBe(200);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+    mocks.list.mockRejectedValue(new Error('down'));
+    expect((await call()).status).toBe(503);
+  });
+
+  it('shares one refresh between concurrent requests', async () => {
+    mocks.list.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve([
+                { id: 'job1', updated_at: null, company_id: null, skills: [] },
+              ]),
+            10,
+          ),
+        ),
+    );
+    await Promise.all([call(), call(), call()]);
+    expect(mocks.list).toHaveBeenCalledTimes(1);
   });
 
   it('propagates the disabled-catalog 404', async () => {

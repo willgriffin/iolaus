@@ -22,7 +22,10 @@ export const GET: RequestHandler = async ({ url, setHeaders }) => {
     // Never let a crawler cache an error as a sitemap: a failure is a real
     // 4xx/5xx with no body that looks like XML.
     if (isHttpError(cause)) throw cause;
-    console.error('sitemap.xml failed', cause);
+    console.error(
+      'sitemap.xml failed',
+      cause instanceof Error ? cause.name : typeof cause,
+    );
     return new Response('Sitemap temporarily unavailable.', {
       status: 503,
       headers: {
