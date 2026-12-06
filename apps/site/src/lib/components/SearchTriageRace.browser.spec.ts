@@ -210,3 +210,110 @@ describe('SearchTriage delayed mutations', () => {
     expect(button('Undo last choice').disabled).toBe(true);
   });
 });
+
+describe('SearchTriage pagination recovery', () => {
+  const filtered = {
+    q: '',
+    skills: ['typescript'],
+    seniority: [],
+    function: [],
+    work_mode: [],
+    employment_type: [],
+    country: [],
+    limit: 20,
+    sort: 'newest' as const,
+  };
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      headers: { 'content-type': 'application/json' },
+      status,
+    });
+  // Only result-page requests count; card-detail reads are answered neutrally.
+  function pagingFetch(...responses: Array<() => Response>) {
+    const pages = [...responses];
+    return vi.fn(async (url: string) =>
+      String(url).startsWith('/opportunities/results')
+        ? (pages.shift()?.() ?? json({}, 500))
+        : json({}, 404),
+    );
+  }
+  async function mountList() {
+    client.load.mockResolvedValue([]);
+    client.mergeGuest.mockResolvedValue(undefined);
+    target = document.createElement('div');
+    document.body.append(target);
+    component = mount(Harness, { props: { input: filtered }, target });
+    component.replaceDeck([opportunity('A')], 'cursor-1');
+    await new Promise((resolve) => setTimeout(resolve));
+    await tick();
+    flushSync();
+    button('List view').click();
+    await tick();
+    flushSync();
+  }
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve));
+    await tick();
+    flushSync();
+  }
+
+  it('retries the same page request after a transient pagination failure', async () => {
+    const fetchMock = pagingFetch(
+      () => json({}, 503),
+      () => json({ items: [opportunity('B')], next_cursor: null }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await mountList();
+
+    button('Load more opportunities').click();
+    await settle();
+    expect(target.textContent).toContain('Could not load more opportunities');
+    expect(target.textContent).toContain('Role A');
+
+    button('Retry').click();
+    await settle();
+
+    const pageCalls = () =>
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).startsWith('/opportunities/results'),
+      );
+    expect(pageCalls()).toHaveLength(2);
+    for (const [url] of pageCalls())
+      expect(String(url)).toContain('cursor=cursor-1');
+    expect(target.textContent).toContain('Role A');
+    expect(target.textContent).toContain('Role B');
+  });
+
+  it('restarts the current search without the cursor after a stale cursor', async () => {
+    const fetchMock = pagingFetch(
+      () => json({}, 400),
+      () =>
+        json({
+          items: [opportunity('A'), opportunity('C')],
+          next_cursor: 'cursor-2',
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await mountList();
+
+    button('Load more opportunities').click();
+    await settle();
+    expect(target.textContent).toContain('Role A');
+    expect(target.textContent).toContain('Retry');
+
+    button('Retry').click();
+    await settle();
+
+    const pageCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).startsWith('/opportunities/results'),
+    );
+    expect(pageCalls).toHaveLength(2);
+    const restartUrl = new URL(String(pageCalls[1]?.[0]), 'http://x');
+    expect(restartUrl.searchParams.has('cursor')).toBe(false);
+    expect(restartUrl.searchParams.getAll('skills')).toEqual(['typescript']);
+    expect(restartUrl.searchParams.get('sort')).toBe('newest');
+    expect(target.textContent?.match(/Role A/g)).toHaveLength(1);
+    expect(target.textContent).toContain('Role C');
+    expect(target.textContent).not.toContain('Could not load more');
+  });
+});

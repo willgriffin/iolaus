@@ -59,6 +59,12 @@ let entries = $state<ShortlistEntry[]>([]),
   busy = $state(false),
   ready = $state(false),
   failure = $state(''),
+  // What the shared Retry button does for the current failure: re-request the
+  // same page, or restart the search when the server rejected the cursor.
+  pagingRecovery = $state<{
+    message: string;
+    mode: 'next' | 'restart';
+  } | null>(null),
   warning = $state(''),
   items = $state(untrack(() => [...page.items])),
   nextCursor = $state(untrack(() => page.next_cursor)),
@@ -202,6 +208,7 @@ $effect(() => {
   listOrigin = null;
   lastUndo = null;
   failure = '';
+  pagingRecovery = null;
   showFilters = false;
   facetRequest?.abort();
   facetValues = null;
@@ -400,37 +407,83 @@ async function undo() {
     busy = false;
   }
 }
+const staleCursorStatuses = new Set([400, 404, 409, 410]);
 async function getNext() {
   if (!nextCursor || loadingNext) return;
   const generation = deckGeneration,
     cursor = nextCursor;
   loadingNext = true;
   failure = '';
+  pagingRecovery = null;
+  let staleCursor = false;
   try {
     const response = await fetch(
       `/opportunities/results?${entriesForInput({ ...input, cursor })}`,
       { headers: { accept: 'application/json' } },
     );
-    if (!response.ok)
+    if (!response.ok) {
+      if (generation === deckGeneration)
+        staleCursor = staleCursorStatuses.has(response.status);
       throw new Error(
         `Could not load more opportunities (${response.status}).`,
       );
+    }
     const next = publicSearchResultsSchema.parse(await response.json());
     if (generation !== deckGeneration) return;
     const known = new Set(items.map((item) => item.id));
     items = [...items, ...next.items.filter((item) => !known.has(item.id))];
     nextCursor = next.next_cursor;
   } catch (error) {
-    if (generation === deckGeneration)
+    if (generation === deckGeneration) {
       failure =
         error instanceof Error
           ? error.message
           : 'Could not load more opportunities.';
+      pagingRecovery = {
+        message: failure,
+        mode: staleCursor ? 'restart' : 'next',
+      };
+    }
+  } finally {
+    loadingNext = false;
+  }
+}
+// An invalidated cursor cannot be reused, so begin a fresh snapshot of the
+// current search. Rows already shown stay until the new first page arrives.
+async function restartSearch() {
+  if (loadingNext) return;
+  const generation = deckGeneration;
+  loadingNext = true;
+  failure = '';
+  try {
+    const response = await fetch(
+      `/opportunities/results?${entriesForInput({ ...input, cursor: undefined })}`,
+      { headers: { accept: 'application/json' } },
+    );
+    if (!response.ok)
+      throw new Error(`Could not restart the search (${response.status}).`);
+    const next = publicSearchResultsSchema.parse(await response.json());
+    if (generation !== deckGeneration) return;
+    items = [...next.items];
+    nextCursor = next.next_cursor;
+    current = 0;
+    pagingRecovery = null;
+  } catch (error) {
+    if (generation === deckGeneration) {
+      failure =
+        error instanceof Error
+          ? error.message
+          : 'Could not restart the search.';
+      pagingRecovery = { message: failure, mode: 'restart' };
+    }
   } finally {
     loadingNext = false;
   }
 }
 function retry() {
+  // Only a failure raised by pagination itself gets a pagination recovery.
+  if (pagingRecovery && pagingRecovery.message === failure)
+    return void (pagingRecovery.mode === 'next' ? getNext() : restartSearch());
   seenIds.clear();
   if (client) void loadClient(client);
 }
