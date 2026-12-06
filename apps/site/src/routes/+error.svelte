@@ -115,6 +115,10 @@ const detail = $derived(
     border-color: var(--accent);
     color: #fff;
   }
+  :global(:root[data-color-scheme='dark']) .actions a.primary {
+    /* White on the lighter dark-mode accent is 2.6:1; dark ink clears AA. */
+    color: var(--bg);
+  }
   .help {
     margin: 0;
     max-inline-size: 36rem;
