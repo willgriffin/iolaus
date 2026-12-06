@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  addApplicationMaterialComments as addCommentsForSubject,
   approveApplicationForSubmission as approveApplicationForSubject,
   finalApplicationApprovalMaterialsAreCurrent as finalApprovalForSubject,
   loadApplicationReviewPageData as loadReviewForSubject,
@@ -27,6 +28,10 @@ const markApplicationMaterialReviewed = (
   request: Request,
   _actor?: { id?: string },
 ) => markReviewedForSubject(applicationId, request, subject);
+const addApplicationMaterialComments = (
+  applicationId: string,
+  request: Request,
+) => addCommentsForSubject(applicationId, request, subject);
 const approveApplicationForSubmission = (
   applicationId: string,
   request: Request,
@@ -683,6 +688,43 @@ describe('application review materials', () => {
       applications.records[0],
       subject,
     );
+  });
+
+  it('returns a serializable result when saving comments without a status change', async () => {
+    const applications = collection([
+      record({
+        id: 'app-1',
+        resumeAssetId: 'resume-app',
+        status: 'awaiting_user',
+      }),
+    ]);
+    const assets = collection([
+      record({
+        applicationId: 'app-1',
+        assetType: 'resume',
+        id: 'resume-app',
+        markdownPath: 'application-packages/app-1/resume.md',
+        title: 'Application resume',
+      }),
+    ]);
+    const comments = collection();
+    mocks.collections.set('Application', applications);
+    mocks.collections.set('ApplicationMaterialComment', comments);
+    mocks.collections.set('ResumeAsset', assets);
+
+    const form = new FormData();
+    form.set('comment:resume', 'Looks good overall.');
+    const result = await addApplicationMaterialComments(
+      'app-1',
+      new Request('http://localhost/admin/applications/app-1', {
+        body: form,
+        method: 'POST',
+      }),
+    );
+
+    expect(comments.records).toHaveLength(1);
+    expect(result).toEqual({ commentsCreated: 1, status: 'saved' });
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
   });
 
   it('does not reopen submitted applications for material tweaks', async () => {
