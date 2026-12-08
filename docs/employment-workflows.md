@@ -143,6 +143,10 @@ or source jobs:
   schema fields are applied with `pnpm --filter @willgriffin/iolaus-site db:migrate`;
   existing approval records without the dedicated marker intentionally fail
   closed until reviewed again.
+- The application review page shows the approver and approval time as soon as
+  final approval succeeds. With current approval, it offers submission recording
+  and hides approval and packet-regeneration controls. Material changes that
+  invalidate the approval return the application to review.
 - Final approval, background status changes, and completed-submission recording
   use the same optimistic-concurrency fence over application-scoped materials
   and approval fields. A stale writer cannot restore cleared approval or move a

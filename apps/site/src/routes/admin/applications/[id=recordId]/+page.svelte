@@ -11,6 +11,11 @@ import Send from '@lucide/svelte/icons/send';
 import { enhance } from '$app/forms';
 import ApplicationOpportunityOverview from '$lib/components/admin/ApplicationOpportunityOverview.svelte';
 import { renderSafeMarkdown } from '$lib/markdown-preview';
+import {
+  applicationApprovalShouldInvalidate,
+  applicationMaterialsAreLockedOrLeased,
+  hasFinalApplicationApproval,
+} from '$lib/objects/application-approval-scope';
 
 type RecordLike = Record<string, unknown> & { id?: string };
 type ReviewMaterial = {
@@ -76,6 +81,7 @@ let { data } = $props<{
       roles: WorkflowOption[];
     };
     submissionTaskId: string;
+    user?: { id: string } | null;
   };
 }>();
 
@@ -185,23 +191,20 @@ const resumeMaterial = $derived(
 const applicationStatus = $derived(
   value(data.application, 'status') || 'draft',
 );
-// Mirrors applicationMaterialsAreLocked: packets stay editable up to the
-// moment a submission is recorded.
 const canGeneratePacket = $derived(
-  [
-    'draft',
-    'application_drafting',
-    'awaiting_user',
-    'approved',
-    'submitting',
-    'manual_submission',
-  ].includes(applicationStatus),
+  !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application) &&
+    !applicationApprovalShouldInvalidate(applicationStatus),
 );
 const canRecordSubmission = $derived(
-  ['approved', 'submitting', 'manual_submission'].includes(applicationStatus) &&
-    value(data.application, 'finalApprovalKind') === 'final_submission' &&
-    Boolean(value(data.application, 'finalApprovedByUserId')) &&
-    data.finalApprovalMaterialsCurrent,
+  applicationApprovalShouldInvalidate(applicationStatus) &&
+    data.finalApprovalMaterialsCurrent &&
+    hasFinalApplicationApproval(data.application),
+);
+const finalApproverId = $derived(
+  value(data.application, 'finalApprovedByUserId'),
+);
+const finalApproverLabel = $derived(
+  finalApproverId === data.user?.id ? 'you' : finalApproverId,
 );
 const defaultSubmissionMethod = $derived.by(() => {
   const mapped = submissionMethodFromApplyMethod(
@@ -504,17 +507,37 @@ $effect(() => {
 	      aria-label="Review decision"
 	    >
 	      <h2>Decision</h2>
+        <div
+          class="decision-status"
+          class:empty={!canRecordSubmission}
+          role="status"
+        >
+          {#if canRecordSubmission}
+            <p class="decision-note">
+              <CheckCircle2 size={14} strokeWidth={2.2} />
+              <span>
+                Approved for submission at
+                <time datetime={value(data.application, 'finalApprovalAt')}>
+                  {dateValue(data.application, 'finalApprovalAt')}
+                </time>
+                by {finalApproverLabel}.
+              </span>
+            </p>
+          {/if}
+        </div>
 	      <div class="decision-actions">
-	        <button
-	          class="primary-button"
-	          type="submit"
-	          formaction="?/approveFinal"
-	          name="finalSubmissionIntent"
-	          value="final_submission"
-	        >
-	          <CheckCircle2 size={16} strokeWidth={2.2} />
-	          <span>Approve final submission</span>
-	        </button>
+          {#if !canRecordSubmission}
+            <button
+              class="primary-button"
+              type="submit"
+              formaction="?/approveFinal"
+              name="finalSubmissionIntent"
+              value="final_submission"
+            >
+              <CheckCircle2 size={16} strokeWidth={2.2} />
+              <span>Approve final submission</span>
+            </button>
+          {/if}
 	        {#if activeMaterialType !== 'opportunity'}
 	        <input name="materialType" type="hidden" value={activeMaterialType} />
 	        <button class="secondary-button" type="submit" formaction="?/reviewMaterial">
@@ -533,14 +556,16 @@ $effect(() => {
 	        </button>
         {/if}
 	      </div>
-	      <label>
-	        <span>Final approval notes</span>
-	        <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
-	      </label>
-	      <p class="decision-note">
-	        <MessageSquareText size={14} strokeWidth={2.2} />
-	        <span>Material review and comments stay scoped to the selected artifact. Only final submission approval authorizes submission.</span>
-	      </p>
+        {#if !canRecordSubmission}
+          <label>
+            <span>Final approval notes</span>
+            <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
+          </label>
+          <p class="decision-note">
+            <MessageSquareText size={14} strokeWidth={2.2} />
+            <span>Material review and comments stay scoped to the selected artifact. Only final submission approval authorizes submission.</span>
+          </p>
+        {/if}
 	    </form>
 
       {#if canGeneratePacket && data.preflight.requiresOverride}
@@ -1151,6 +1176,10 @@ $effect(() => {
   .review-decision h2 {
     margin: 0;
     font: var(--smrt-typography-title-medium-font);
+  }
+
+  .decision-status.empty {
+    position: absolute;
   }
 
   .review-decision label {
