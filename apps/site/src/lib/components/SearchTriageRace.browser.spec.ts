@@ -210,3 +210,183 @@ describe('SearchTriage delayed mutations', () => {
     expect(button('Undo last choice').disabled).toBe(true);
   });
 });
+
+describe('SearchTriage pagination recovery', () => {
+  const filtered = {
+    q: '',
+    skills: ['typescript'],
+    location: 'Sydney',
+    seniority: [],
+    function: [],
+    work_mode: [],
+    employment_type: [],
+    country: [],
+    limit: 20,
+    sort: 'newest' as const,
+  };
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      headers: { 'content-type': 'application/json' },
+      status,
+    });
+  // Only result-page requests count; card-detail reads are answered neutrally.
+  function mockPaging(...responses: Array<() => Response | Promise<Response>>) {
+    const pageRequests: URL[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const request = new URL(url, 'http://localhost');
+        if (request.pathname !== '/opportunities/results') return json({}, 404);
+        pageRequests.push(request);
+        return responses.shift()?.() ?? json({}, 500);
+      }),
+    );
+    return pageRequests;
+  }
+  async function mountList(items = [opportunity('A')]) {
+    client.load.mockResolvedValue([]);
+    client.mergeGuest.mockResolvedValue(undefined);
+    client.mutate.mockResolvedValue(undefined);
+    target = document.createElement('div');
+    document.body.append(target);
+    const mounted = mount(Harness, { props: { input: filtered }, target });
+    component = mounted;
+    mounted.replaceDeck(items, 'cursor-1');
+    await settle();
+    button('List view').click();
+    await tick();
+    return mounted;
+  }
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve));
+    await tick();
+    flushSync();
+  }
+
+  it('retries the same page request after a transient pagination failure', async () => {
+    const retry = deferred();
+    const requests = mockPaging(
+      () => json({}, 503),
+      async () => {
+        await retry.promise;
+        return json({
+          items: [opportunity('A'), opportunity('B'), opportunity('B')],
+          next_cursor: null,
+        });
+      },
+    );
+    await mountList();
+
+    button('Load more opportunities').click();
+    await settle();
+    expect(target.textContent).toContain('Could not load more opportunities');
+    expect(target.textContent).toContain('Role A');
+
+    button('Retry').click();
+    await settle();
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.searchParams.get('cursor')).toBe('cursor-1');
+    expect(requests[1]?.href).toBe(requests[0]?.href);
+    expect(target.textContent).toContain('Role A');
+
+    retry.resolve();
+    await settle();
+    expect(target.textContent?.match(/Role A/g)).toHaveLength(1);
+    expect(target.textContent?.match(/Role B/g)).toHaveLength(1);
+    expect(target.textContent).not.toContain('Could not load more');
+  });
+
+  it('restarts with current filters after a rejected cursor and replaces rows on success', async () => {
+    const restart = deferred();
+    const requests = mockPaging(
+      () => json({}, 400),
+      () => json({}, 503),
+      async () => {
+        await restart.promise;
+        return json({
+          items: [opportunity('A'), opportunity('C')],
+          next_cursor: 'cursor-2',
+        });
+      },
+      () => json({ items: [opportunity('D')], next_cursor: null }),
+    );
+    await mountList([opportunity('A'), opportunity('B')]);
+
+    button('Load more opportunities').click();
+    await settle();
+    expect(target.textContent).toContain('Role A');
+    expect(target.textContent).toContain('Role B');
+
+    button('Retry').click();
+    await settle();
+    expect(target.textContent).toContain('Could not restart the search');
+    expect(target.textContent).toContain('Role B');
+
+    button('Retry').click();
+    await settle();
+    expect(requests).toHaveLength(3);
+    expect(requests[0]?.searchParams.get('cursor')).toBe('cursor-1');
+    for (const request of requests.slice(1)) {
+      expect(request.searchParams.has('cursor')).toBe(false);
+      expect(request.searchParams.getAll('skills')).toEqual(['typescript']);
+      expect(request.searchParams.get('location')).toBe('Sydney');
+      expect(request.searchParams.get('sort')).toBe('newest');
+    }
+    expect(target.textContent).toContain('Role A');
+    expect(target.textContent).toContain('Role B');
+
+    restart.resolve();
+    await settle();
+    expect(target.textContent?.match(/Role A/g)).toHaveLength(1);
+    expect(target.textContent).not.toContain('Role B');
+    expect(target.textContent).toContain('Role C');
+    expect(target.textContent).not.toContain('Could not restart the search');
+
+    button('Load more opportunities').click();
+    await settle();
+    expect(requests).toHaveLength(4);
+    expect(requests[3]?.searchParams.get('cursor')).toBe('cursor-2');
+    expect(target.textContent).toContain('Role D');
+  });
+
+  it('ignores an obsolete restart while allowing the replacement deck to load more', async () => {
+    const olderRestart = deferred();
+    const newerPage = deferred();
+    const requests = mockPaging(
+      () => json({}, 400),
+      async () => {
+        await olderRestart.promise;
+        return json({ items: [opportunity('B')], next_cursor: null });
+      },
+      async () => {
+        await newerPage.promise;
+        return json({ items: [opportunity('D')], next_cursor: null });
+      },
+    );
+    const mounted = await mountList();
+
+    button('Load more opportunities').click();
+    await settle();
+    button('Retry').click();
+    await settle();
+    expect(requests).toHaveLength(2);
+
+    mounted.replaceDeck([opportunity('C')], 'cursor-3');
+    await settle();
+    button('Load more opportunities').click();
+    await settle();
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.searchParams.get('cursor')).toBe('cursor-3');
+
+    olderRestart.resolve();
+    await settle();
+    expect(target.textContent).not.toContain('Role B');
+    expect(target.textContent).toContain('Role C');
+    expect(button('Loading more opportunities…').disabled).toBe(true);
+
+    newerPage.resolve();
+    await settle();
+    expect(target.textContent).toContain('Role C');
+    expect(target.textContent).toContain('Role D');
+  });
+});
