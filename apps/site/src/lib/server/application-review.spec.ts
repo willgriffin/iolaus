@@ -1,4 +1,9 @@
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { MembershipStatus } from '@happyvertical/smrt-users';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { deserialize } from '$app/forms';
+import { actions } from '../../routes/admin/applications/[id=recordId]/+page.server';
 import {
   approveApplicationForSubmission as approveApplicationForSubject,
   finalApplicationApprovalMaterialsAreCurrent as finalApprovalForSubject,
@@ -91,8 +96,17 @@ vi.mock('@happyvertical/smrt-core', async (importOriginal) => ({
   resolveDatabase: vi.fn(async () => ({ update: mocks.databaseUpdate })),
 }));
 
-vi.mock('./workspace-subject.js', () => ({
+vi.mock('./workspace-subject.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./workspace-subject.js')>()),
   requireCurrentWorkspaceSubject: () => subject,
+}));
+
+vi.mock('./admin-resource-route.js', () => ({
+  archiveApplicationAction: vi.fn(),
+}));
+
+vi.mock('./application-package.js', () => ({
+  generateApplicationPackage: vi.fn(),
 }));
 
 vi.mock('./smrt.js', () => ({
@@ -114,9 +128,11 @@ vi.mock('./resume-files.js', () => ({
 }));
 
 vi.mock('./application-workflow.js', () => ({
+  recordApplicationFormAnswers: vi.fn(),
   recordAgentAudit: mocks.recordAgentAudit,
   recordApplicationSubmission: vi.fn(async () => ({})),
   recordApplicationSubmissionBlocker: vi.fn(async () => ({})),
+  revokeReusableAnswerByLabelKey: vi.fn(),
   syncApplicationWorkflowTasks: mocks.syncApplicationWorkflowTasks,
 }));
 
@@ -683,6 +699,110 @@ describe('application review materials', () => {
       applications.records[0],
       subject,
     );
+  });
+
+  it('returns an enhanced action success and includes the saved Answers comment in refreshed review data', async () => {
+    class ApplicationModel {}
+    const application = Object.assign(
+      new ApplicationModel(),
+      record({
+        id: 'app-1',
+        status: 'awaiting_user',
+      }),
+    );
+    const comments = collection();
+    mocks.collections.set('Application', collection([application]));
+    mocks.collections.set('ApplicationMaterialComment', comments);
+    mocks.collections.set('ResumeAsset', collection());
+
+    // Load the framework's JSON action handler from the installed Kit copy.
+    // A JSON.stringify check drops model methods and misses action wire errors.
+    const kitEntry = pathToFileURL(
+      createRequire(import.meta.url).resolve('@sveltejs/kit/package.json'),
+    );
+    const {
+      handle_action_json_request: handleAction,
+    }: {
+      handle_action_json_request: (
+        event: Partial<Parameters<(typeof actions)['addComments']>[0]>,
+        state: object,
+        options: {
+          hooks: {
+            handleError: (input: { error: unknown }) => void;
+            transport: object;
+          };
+        },
+        server: { actions: typeof actions },
+      ) => Promise<Response>;
+    } = await import(
+      new URL('src/runtime/server/page/actions.js', kitEntry).pathname
+    );
+    const { set_app: setApp } = await import(
+      new URL('src/runtime/server/app.js', kitEntry).pathname
+    );
+    setApp({ decoders: {} });
+    const handleError = vi.fn();
+    const postComment = (profileId: string) => {
+      const form = new FormData();
+      form.set('comment:answers', 'Looks good overall.');
+      const request = new Request(
+        'http://localhost/admin/applications/app-1?/addComments',
+        {
+          body: form,
+          headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+          method: 'POST',
+        },
+      );
+      return handleAction(
+        {
+          locals: {
+            membership: {
+              roleId: 'role-1',
+              status: MembershipStatus.ACTIVE,
+              tenantId: subject.tenantId,
+              userId: subject.userId,
+            },
+            tenantId: subject.tenantId,
+            user: { id: subject.userId },
+            workspaceSubject: { ...subject, profileId },
+          } as App.Locals,
+          params: { id: 'app-1' },
+          request,
+          route: { id: '/admin/applications/[id=recordId]' },
+        },
+        {},
+        { hooks: { handleError, transport: {} } },
+        { actions },
+      );
+    };
+
+    const denied = await postComment('profile-foreign');
+    expect(denied.status).toBe(404);
+    expect(comments.create).not.toHaveBeenCalled();
+
+    const response = await postComment(subject.profileId);
+    expect(comments.create).toHaveBeenCalledTimes(1);
+    expect(comments.records[0]?.save).toHaveBeenCalledOnce();
+    expect(handleError).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(deserialize(await response.text())).toEqual({
+      data: { commentsCreated: 1, status: 'saved' },
+      status: 200,
+      type: 'success',
+    });
+
+    const refreshed = await loadApplicationReviewPageData('app-1');
+    expect(refreshed.application.status).toBe('awaiting_user');
+    expect(refreshed.finalApprovalMaterialsCurrent).toBe(false);
+    expect(refreshed.comments).toEqual([
+      expect.objectContaining({
+        applicationId: 'app-1',
+        body: 'Looks good overall.',
+        materialType: 'answers',
+        ownerUserId: subject.userId,
+        status: 'open',
+      }),
+    ]);
   });
 
   it('does not reopen submitted applications for material tweaks', async () => {

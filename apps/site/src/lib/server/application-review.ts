@@ -1161,10 +1161,10 @@ export async function addApplicationMaterialComments(
   subject: WorkspaceSubject,
 ) {
   const form = await request.formData();
-  return {
-    ...(await saveCommentsFromForm(applicationId, form, subject)),
-    status: 'saved',
-  };
+  // Return only plain data: the loaded review state holds model instances,
+  // which SvelteKit cannot serialize as form action data.
+  const { created } = await saveCommentsFromForm(applicationId, form, subject);
+  return { commentsCreated: created, status: 'saved' };
 }
 
 export async function requestApplicationMaterialTweaks(
