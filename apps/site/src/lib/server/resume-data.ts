@@ -843,8 +843,8 @@ async function listRecords(
   orderBy = 'updated_at ASC',
   subject?: WorkspaceSubject,
 ): Promise<ResumeRecord[]> {
-  const collection = await getCollection(className);
   const scopedSubject = privateReadSubject(subject);
+  const collection = await getCollection(className);
   const records = await collection.list({
     limit: 1000,
     orderBy,
@@ -950,24 +950,30 @@ export async function loadAdminResumeSource(
 
 /**
  * The published resume for the active default profile, or for one explicit
- * profile key. Callers selecting by key must validate it against
- * `listPublishedResumeProfiles()` first: an unknown key assembles nothing and
- * would otherwise fall through to the bundled legacy resume.
+ * profile key. A candidate-scoped read uses only database records. Anonymous
+ * reads in local and private mode can fall back to the bundled resume.
  */
 export async function loadPublishedResumeSource(
   selection?: ResumeProfileSelection,
+  subject?: WorkspaceSubject,
 ): Promise<ResumeSource> {
+  if (subject) {
+    return (
+      (await loadAdminResumeSource(selection, subject)) ??
+      emptyPublishedResumeSource()
+    );
+  }
   if (isSharedHosted()) return emptyPublishedResumeSource();
   return (await loadAdminResumeSource(selection)) ?? loadLegacyResumeSource();
 }
 
 /** The selectable candidate profiles, without contact facts. */
-export async function listPublishedResumeProfiles(): Promise<
-  ResumeProfileSummary[]
-> {
-  if (isSharedHosted()) return [];
+export async function listPublishedResumeProfiles(
+  subject?: WorkspaceSubject,
+): Promise<ResumeProfileSummary[]> {
+  if (isSharedHosted() && !subject) return [];
   return resumeProfileSummaries(
-    await listRecords('CandidateProfile', 'profileKey ASC'),
+    await listRecords('CandidateProfile', 'profileKey ASC', subject),
   );
 }
 
