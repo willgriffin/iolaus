@@ -1091,6 +1091,40 @@ describe('loadPublishedResumeSource', () => {
     expect(mocks.executeCollectionReadPlan).not.toHaveBeenCalled();
   });
 
+  it.each([
+    false,
+    true,
+  ])('returns a neutral resume if the verified candidate has no rows (shared hosted: %s)', async (sharedHosted) => {
+    mocks.isSharedHosted.mockReturnValue(sharedHosted);
+    mocks.executeCollectionReadPlan.mockImplementation(async (plan) =>
+      emptyReadPlanResult(plan),
+    );
+    const subject = {
+      profileId: 'profile-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+
+    await expect(
+      loadPublishedResumeSource(undefined, subject),
+    ).resolves.toEqual({
+      experience: { education: [], other: [], positions: [] },
+      profile: { email: '', links: [], name: '', summary: '', title: '' },
+      skills: { groups: [], skillGroups: [] },
+    });
+    expect(mocks.executeCollectionReadPlan).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the bundled fallback for unscoped local or private reads', async () => {
+    mocks.executeCollectionReadPlan.mockImplementation(async (plan) =>
+      emptyReadPlanResult(plan),
+    );
+
+    await expect(loadPublishedResumeSource()).resolves.toEqual(
+      loadLegacyResumeSource(),
+    );
+  });
+
   it('does not hide current resume source load failures behind bundled legacy data', async () => {
     await expect(loadPublishedResumeSource()).rejects.toThrow(
       'database unavailable',

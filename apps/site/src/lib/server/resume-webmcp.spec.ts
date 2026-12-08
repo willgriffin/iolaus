@@ -1,6 +1,12 @@
 import type { ResumeSource } from '@willgriffin/iolaus-resume';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const subject = {
+  profileId: 'profile-1',
+  tenantId: 'tenant-1',
+  userId: 'user-1',
+};
+
 const mocks = vi.hoisted(() => ({
   configs: vi.fn(async () => [] as Record<string, unknown>[]),
   profiles: vi.fn(async () => [] as Record<string, unknown>[]),
@@ -122,10 +128,30 @@ describe('readJobSearchResume', () => {
     mocks.source.mockResolvedValue(source());
   });
 
+  it('passes the verified workspace subject to every private resume read', async () => {
+    const { readJobSearchResume } = await import('./resume-webmcp');
+    await readJobSearchResume({}, subject);
+
+    expect(mocks.profiles).toHaveBeenCalledWith(subject);
+    expect(mocks.source).toHaveBeenCalledWith(undefined, subject);
+    expect(mocks.configs).toHaveBeenCalledWith(subject);
+  });
+
+  it('requires a complete candidate subject before any resume read', async () => {
+    const { readJobSearchResume } = await import('./resume-webmcp');
+
+    await expect(readJobSearchResume({}, undefined as never)).rejects.toThrow(
+      'Invalid candidate profile ID.',
+    );
+    expect(mocks.profiles).not.toHaveBeenCalled();
+    expect(mocks.configs).not.toHaveBeenCalled();
+    expect(mocks.source).not.toHaveBeenCalled();
+  });
+
   it('returns the canonical structure without contact facts when no configs are stored', async () => {
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const result = await readJobSearchResume({});
+    const result = await readJobSearchResume({}, subject);
     const { excluded, ...payload } = result;
     const serialized = JSON.stringify(payload);
 
@@ -214,7 +240,10 @@ describe('readJobSearchResume', () => {
     ]);
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const tailored = await readJobSearchResume({ tailoring: 'acme-platform' });
+    const tailored = await readJobSearchResume(
+      { tailoring: 'acme-platform' },
+      subject,
+    );
     expect(tailored.tailoring).toMatchObject({
       slug: 'acme-platform',
       name: 'Acme platform',
@@ -230,7 +259,7 @@ describe('readJobSearchResume', () => {
     ).toEqual(['acme']);
     expect(tailored.experience.other).toEqual([]);
 
-    const canonical = await readJobSearchResume({});
+    const canonical = await readJobSearchResume({}, subject);
     expect(canonical.tailoring).toMatchObject({
       slug: 'canonical',
       source: 'stored',
@@ -241,9 +270,9 @@ describe('readJobSearchResume', () => {
   it('assembles the default profile when no key is requested and lists the selectable profiles', async () => {
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const result = await readJobSearchResume({});
+    const result = await readJobSearchResume({}, subject);
 
-    expect(mocks.source).toHaveBeenCalledWith(undefined);
+    expect(mocks.source).toHaveBeenCalledWith(undefined, subject);
     expect(result.profileKey).toBe('default');
     expect(result.profiles).toEqual([
       {
@@ -277,9 +306,15 @@ describe('readJobSearchResume', () => {
     });
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const result = await readJobSearchResume({ profileKey: 'consulting' });
+    const result = await readJobSearchResume(
+      { profileKey: 'consulting' },
+      subject,
+    );
 
-    expect(mocks.source).toHaveBeenCalledWith({ profileKey: 'consulting' });
+    expect(mocks.source).toHaveBeenCalledWith(
+      { profileKey: 'consulting' },
+      subject,
+    );
     expect(result.profileKey).toBe('consulting');
     expect(result.profile).toEqual({
       name: 'Example (Consulting)',
@@ -293,13 +328,13 @@ describe('readJobSearchResume', () => {
     const { readJobSearchResume } = await import('./resume-webmcp');
 
     await expect(
-      readJobSearchResume({ profileKey: 'missing' }),
+      readJobSearchResume({ profileKey: 'missing' }, subject),
     ).rejects.toMatchObject({
       status: 404,
       body: { message: 'Resume profile not found.' },
     });
     await expect(
-      readJobSearchResume({ profileKey: 'x'.repeat(121) }),
+      readJobSearchResume({ profileKey: 'x'.repeat(121) }, subject),
     ).rejects.toMatchObject({ status: 400 });
     expect(mocks.source).not.toHaveBeenCalled();
   });
@@ -324,7 +359,7 @@ describe('readJobSearchResume', () => {
     ]);
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const result = await readJobSearchResume({});
+    const result = await readJobSearchResume({}, subject);
     const serialized = JSON.stringify(result.profiles);
 
     for (const secret of [
@@ -353,10 +388,10 @@ describe('readJobSearchResume', () => {
     const { readJobSearchResume } = await import('./resume-webmcp');
 
     await expect(
-      readJobSearchResume({ tailoring: 'missing' }),
+      readJobSearchResume({ tailoring: 'missing' }, subject),
     ).rejects.toMatchObject({ status: 404 });
     await expect(
-      readJobSearchResume({ tailoring: 'x'.repeat(121) }),
+      readJobSearchResume({ tailoring: 'x'.repeat(121) }, subject),
     ).rejects.toMatchObject({ status: 400 });
   });
 
@@ -393,7 +428,7 @@ describe('readJobSearchResume', () => {
     ]);
     const { readJobSearchResume } = await import('./resume-webmcp');
 
-    const result = await readJobSearchResume({});
+    const result = await readJobSearchResume({}, subject);
 
     expect(result.profile.summary.length).toBeLessThanOrEqual(3_001);
     expect(result.experience.positions).toHaveLength(30);

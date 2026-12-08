@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspaceSubject } from '$lib/server/workspace-subject';
 
 const mocks = vi.hoisted(() => ({
   effectivePermissions: [] as string[],
@@ -151,6 +152,10 @@ function event({
   user?: { id: string } | null;
 }) {
   mocks.effectivePermissions = [...permissions];
+  const workspaceSubject: WorkspaceSubject | undefined =
+    tenantId && user
+      ? { profileId: 'profile-1', tenantId, userId: user.id }
+      : undefined;
   return {
     locals: {
       membership: {
@@ -163,10 +168,7 @@ function event({
       sessionId: 'session-1',
       tenantId,
       user,
-      workspaceSubject:
-        tenantId && user
-          ? { profileId: 'profile-1', tenantId, userId: user.id }
-          : undefined,
+      workspaceSubject,
     },
     params: { action },
     request: new Request(`https://iolaus.localhost/api/job-search/${action}`, {
@@ -1013,7 +1015,10 @@ describe('job-search WebMCP route', () => {
       event({ action: 'read-resume', query: '?tailoring=canonical' }) as never,
     );
     expect(allowed.status).toBe(200);
-    expect(mocks.readResume).toHaveBeenCalledWith({ tailoring: 'canonical' });
+    expect(mocks.readResume).toHaveBeenCalledWith(
+      { tailoring: 'canonical' },
+      { profileId: 'profile-1', tenantId: 'tenant-1', userId: 'user-1' },
+    );
 
     for (const denied of ['workflow.profile.manage']) {
       const refused = await GET(
@@ -1027,6 +1032,25 @@ describe('job-search WebMCP route', () => {
     expect(mocks.readResume).toHaveBeenCalledTimes(1);
   }, 30_000);
 
+  it('denies resume reads without a verified candidate workspace subject', async () => {
+    const { GET } = await import('./+server');
+    const withoutSubject = event({ action: 'read-resume' });
+    withoutSubject.locals.workspaceSubject = undefined;
+    const withoutProfile = event({ action: 'read-resume' });
+    withoutProfile.locals.workspaceSubject = {
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+
+    const unverified = await GET(withoutSubject as never);
+    expect(unverified.status).toBe(403);
+    await expect(GET(withoutProfile as never)).rejects.toMatchObject({
+      status: 403,
+      body: { message: 'A candidate profile is required.' },
+    });
+    expect(mocks.readResume).not.toHaveBeenCalled();
+  });
+
   it('passes a bounded profile key through to the resume read', async () => {
     const { GET } = await import('./+server');
 
@@ -1037,10 +1061,10 @@ describe('job-search WebMCP route', () => {
       }) as never,
     );
     expect(selected.status).toBe(200);
-    expect(mocks.readResume).toHaveBeenCalledWith({
-      profileKey: 'consulting',
-      tailoring: 'canonical',
-    });
+    expect(mocks.readResume).toHaveBeenCalledWith(
+      { profileKey: 'consulting', tailoring: 'canonical' },
+      { profileId: 'profile-1', tenantId: 'tenant-1', userId: 'user-1' },
+    );
 
     const oversized = await GET(
       event({

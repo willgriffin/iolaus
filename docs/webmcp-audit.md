@@ -114,8 +114,11 @@ Sixteen application-owned definitions provide the curated workflow surface:
   plus the final-approval marker and whether its material snapshot is still
   current, and submission evidence when present. Material bodies are not
   returned. Approval cannot be recorded through this tool.
-- `job_search_read_resume` returns the tailored resume structure: profile
-  name/title/summary (profile links are excluded), at most 20 skill groups of 60
+- `job_search_read_resume` uses the server-verified workspace subject for
+  private resume reads. The active tenant, user, and profile bound the profile
+  and tailoring inventories. Public résumé reads use the public source and
+  stay separate from the workspace lookup. The tailored resume includes the
+  profile name, title, and summary, at most 20 skill groups of 60
   skills, at most 30 positions with 20 projects, 20 achievements, and 20 duties
   each, 30 other roles, and 20 education entries, with per-field character
   caps. An optional `tailoring` slug selects one stored active
