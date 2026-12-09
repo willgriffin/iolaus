@@ -10,6 +10,7 @@ vi.mock('./db.js', () => ({
 
 import {
   completeSourceCrawl,
+  createSourceCrawlWatchdogRunner,
   failSourceCrawl,
   finalizeSourceCrawl,
   getSourceCrawlWatchdogStatus,
@@ -334,6 +335,145 @@ describe('source crawl watchdog', () => {
     expect(String((context as { error?: unknown }).error ?? '')).toHaveLength(
       240,
     );
+    diagnostic.mockRestore();
+  });
+
+  function backlogDatabase(crawlIds: string[], irrecoverable: Set<string>) {
+    const query = vi.fn(async (sql: string, parameters?: unknown[]) => {
+      if (sql.includes('ORDER BY crawl.created_at ASC, crawl.id ASC')) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (sql.includes('ORDER BY crawl.started_at ASC, crawl.id ASC')) {
+        return {
+          rowCount: crawlIds.length,
+          rows: crawlIds.map((id) => ({ id })),
+        };
+      }
+      if (sql.includes('WHERE CAST(crawl.id AS TEXT) = ?')) {
+        return { rowCount: 1, rows: [{ id: parameters?.[0] }] };
+      }
+      if (sql.includes('FROM source_crawl_items AS item')) {
+        return irrecoverable.has(String(parameters?.[0]))
+          ? {
+              rowCount: 1,
+              rows: [
+                {
+                  itemId: 'item-ambiguous',
+                  itemStatus: 'pending',
+                  opportunityId: 'opportunity-1',
+                },
+              ],
+            }
+          : { rowCount: 0, rows: [] };
+      }
+      if (sql.includes('WITH stale_crawls')) {
+        return { rowCount: 1, rows: [{ id: parameters?.[0] }] };
+      }
+      if (sql.includes('SELECT id FROM source_crawls WHERE id = ?')) {
+        return { rowCount: 1, rows: [{ id: parameters?.[0] }] };
+      }
+      if (sql.includes('COUNT(*)')) {
+        return { rowCount: 1, rows: [emptyAccounting] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    return {
+      query,
+      transaction: async (work: (db: { query: typeof query }) => unknown) =>
+        await work({ query }),
+    };
+  }
+  const reapedCrawls = (query: ReturnType<typeof vi.fn>) =>
+    query.mock.calls
+      .filter(([sql]) => String(sql).includes('WITH stale_crawls'))
+      .map(([, parameters]) => (parameters as unknown[])[0]);
+
+  it('skips an irrecoverable crawl on later passes so it neither repeats nor starves newer crawls', async () => {
+    const database = backlogDatabase(
+      ['crawl-bad', 'crawl-good'],
+      new Set(['crawl-bad']),
+    );
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await reapStaleSourceCrawls(database as never);
+    await reapStaleSourceCrawls(database as never);
+
+    expect(diagnostic).toHaveBeenCalledTimes(1);
+    expect(reapedCrawls(database.query)).toEqual(['crawl-good', 'crawl-good']);
+    const itemChecks = database.query.mock.calls.filter(
+      ([sql, parameters]) =>
+        String(sql).includes('FROM source_crawl_items AS item') &&
+        (parameters as unknown[])[0] === 'crawl-bad',
+    );
+    expect(itemChecks).toHaveLength(1);
+    diagnostic.mockRestore();
+  });
+
+  it('retries an irrecoverable crawl after its skip window expires', async () => {
+    const database = backlogDatabase(['crawl-bad'], new Set(['crawl-bad']));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const options = { irrecoverableRetryMs: 0 };
+
+    await reapStaleSourceCrawls(database as never, new Date(), options);
+    await reapStaleSourceCrawls(database as never, new Date(), options);
+
+    expect(diagnostic).toHaveBeenCalledTimes(2);
+    diagnostic.mockRestore();
+  });
+
+  it('stops starting recoveries once the pass budget is spent and resumes on the next pass', async () => {
+    const database = backlogDatabase(
+      ['crawl-1', 'crawl-2', 'crawl-3'],
+      new Set(),
+    );
+
+    await reapStaleSourceCrawls(database as never, new Date(), { budgetMs: 0 });
+    expect(reapedCrawls(database.query)).toEqual([]);
+
+    await expect(reapStaleSourceCrawls(database as never)).resolves.toEqual({
+      timedOut: 3,
+    });
+    expect(reapedCrawls(database.query)).toEqual([
+      'crawl-1',
+      'crawl-2',
+      'crawl-3',
+    ]);
+  });
+
+  it('runs watchdog passes without overlap and without rejecting', async () => {
+    let release: () => void = () => {};
+    const reap = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ timedOut: number }>((resolve) => {
+            release = () => resolve({ timedOut: 0 });
+          }),
+      )
+      .mockRejectedValueOnce(new Error('database unavailable'))
+      .mockResolvedValue({ timedOut: 0 });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const runner = createSourceCrawlWatchdogRunner({} as never, {
+      budgetMs: 5,
+      reap,
+    });
+
+    const first = runner.run();
+    await runner.run();
+    expect(reap).toHaveBeenCalledTimes(1);
+    expect(reap).toHaveBeenCalledWith(expect.anything(), expect.any(Date), {
+      budgetMs: 5,
+    });
+
+    release();
+    await first;
+    await expect(runner.run()).resolves.toBeUndefined();
+    expect(diagnostic).toHaveBeenCalledWith(
+      'Source crawl watchdog failed:',
+      expect.any(Error),
+    );
+    await runner.run();
+    expect(reap).toHaveBeenCalledTimes(3);
     diagnostic.mockRestore();
   });
 

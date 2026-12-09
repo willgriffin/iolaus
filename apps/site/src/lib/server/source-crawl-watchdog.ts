@@ -29,6 +29,22 @@ export const SOURCE_CRAWL_TIMEOUT_STATUS = 'timed_out';
 export const SOURCE_CRAWL_TIMEOUT_ERROR =
   'Source crawl exceeded its configured execution timeout and was stopped by the watchdog.';
 export const SOURCE_CRAWL_RECONCILIATION_BATCH_SIZE = 100;
+/** How long a crawl that could not be recovered is skipped before a retry. */
+export const SOURCE_CRAWL_IRRECOVERABLE_RETRY_MS = 60 * 60_000;
+
+export interface ReapStaleSourceCrawlsOptions {
+  /**
+   * Stop starting new crawl recoveries once this many milliseconds have
+   * elapsed. Remaining crawls are picked up by the next pass.
+   */
+  budgetMs?: number;
+  /** Override how long an irrecoverable crawl is skipped (milliseconds). */
+  irrecoverableRetryMs?: number;
+}
+
+// Crawls whose recovery failed are skipped for a while in this process, so one
+// run neither retries (and re-logs) them every pass nor starves later crawls.
+const irrecoverableCrawls = new WeakMap<object, Map<string, number>>();
 
 export interface SourceCrawlWatchdogStatus {
   active: number;
@@ -599,8 +615,28 @@ async function reapStaleSourceCrawl(
 export async function reapStaleSourceCrawls(
   database?: SmrtDatabase,
   now = new Date(),
+  options: ReapStaleSourceCrawlsOptions = {},
 ): Promise<{ timedOut: number }> {
   const db = database ?? (await resolveDatabase(getDbConfig()));
+  const startedAt = Date.now();
+  const retryMs =
+    options.irrecoverableRetryMs ?? SOURCE_CRAWL_IRRECOVERABLE_RETRY_MS;
+  let quarantine = irrecoverableCrawls.get(db);
+  if (!quarantine) {
+    quarantine = new Map();
+    irrecoverableCrawls.set(db, quarantine);
+  }
+  const skipped = quarantine;
+  const shouldSkip = (crawlId: string): boolean => {
+    const until = skipped.get(crawlId);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    skipped.delete(crawlId);
+    return false;
+  };
+  const overBudget = (): boolean =>
+    options.budgetMs !== undefined &&
+    Date.now() - startedAt >= options.budgetMs;
   const deadline = new Date(now.getTime() - SOURCE_CRAWL_TIMEOUT_MS);
   if (typeof db.transaction !== 'function') {
     throw new Error('Source crawl watchdog requires database transactions.');
@@ -641,9 +677,12 @@ export async function reapStaleSourceCrawls(
     ],
   );
   for (const crawlId of sourceCrawlIds(interruptedQueued.rows)) {
+    if (shouldSkip(crawlId)) continue;
+    if (overBudget()) break;
     try {
       await reconcileInterruptedQueuedSourceCrawl(db, crawlId, now);
     } catch (error) {
+      skipped.set(crawlId, Date.now() + retryMs);
       reportIsolatedSourceCrawlRecoveryFailure('queued', crawlId, error);
     }
   }
@@ -682,9 +721,12 @@ export async function reapStaleSourceCrawls(
   );
   let timedOut = 0;
   for (const crawlId of sourceCrawlIds(stale.rows)) {
+    if (shouldSkip(crawlId)) continue;
+    if (overBudget()) break;
     try {
       timedOut += await reapStaleSourceCrawl(db, crawlId, deadline, now);
     } catch (error) {
+      skipped.set(crawlId, Date.now() + retryMs);
       reportIsolatedSourceCrawlRecoveryFailure('timeout', crawlId, error);
     }
   }
@@ -896,5 +938,42 @@ export async function getSourceCrawlWatchdogStatus(
       })),
     staleRunning: count(row.stale_running),
     timedOut: count(row.timed_out),
+  };
+}
+
+export interface SourceCrawlWatchdogRunner {
+  /** Run one bounded pass; resolves immediately when a pass is in flight. */
+  run(): Promise<void>;
+}
+
+/**
+ * Wrap the stale-crawl reaper so a pass never overlaps the previous one, never
+ * rejects, and never runs longer than its budget. Worker startup and the
+ * periodic watchdog share it, so recovery can never block readiness.
+ */
+export function createSourceCrawlWatchdogRunner(
+  database: SmrtDatabase,
+  {
+    budgetMs = 30_000,
+    reap = reapStaleSourceCrawls,
+  }: {
+    budgetMs?: number;
+    reap?: typeof reapStaleSourceCrawls;
+  } = {},
+): SourceCrawlWatchdogRunner {
+  let inFlight: Promise<void> | undefined;
+  return {
+    run() {
+      if (inFlight) return Promise.resolve();
+      inFlight = reap(database, new Date(), { budgetMs })
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          console.error('Source crawl watchdog failed:', error);
+        })
+        .finally(() => {
+          inFlight = undefined;
+        });
+      return inFlight;
+    },
   };
 }

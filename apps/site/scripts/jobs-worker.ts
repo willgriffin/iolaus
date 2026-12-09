@@ -9,7 +9,7 @@ import { startMatchingWorker } from '../src/lib/server/matching-projection-worke
 import { assertDeployedSchemaReady } from '../src/lib/server/deployment/schema.js';
 import { ensureSourceScheduleTable, SCHEDULED_SOURCE_QUEUE, SOURCE_CRAWL_QUEUE } from '../src/lib/server/source-schedules.js';
 import {
-  reapStaleSourceCrawls,
+  createSourceCrawlWatchdogRunner,
   reconcileFailedSourceCrawlJob,
 } from '../src/lib/server/source-crawl-watchdog.js';
 import { repairQueuedResumeImports } from '../src/lib/server/resume-import-runtime.js';
@@ -47,7 +47,9 @@ const releaseProtocol = releaseDeploymentProtocolEnabled();
 const db = await resolveDatabase(getDbConfig());
 if (releaseProtocol && getDbConfig().type === 'postgres') await assertDeployedSchemaReady(db);
 else await ensureSourceScheduleTable(db);
-await reapStaleSourceCrawls(db);
+// Stale-crawl recovery is bounded and runs after the heartbeat starts, so a
+// large backlog can never keep the worker from becoming ready.
+const sourceCrawlWatchdogRunner = createSourceCrawlWatchdogRunner(db);
 void repairQueuedResumeImports(db).catch(() => {
   console.error('Resume import recovery failed.');
 });
@@ -104,15 +106,14 @@ await taskRunner.initialize(db);
 await scheduleRunner.initialize(db);
 await startTaskWorker(taskRunner);
 const stopHeartbeat = await startWorkerHeartbeat({ kind: 'task' });
+void sourceCrawlWatchdogRunner.run();
 const matchingDialect = getDbConfig().type === 'sqlite' ? 'sqlite' : 'postgres';
 const stopMatching = startMatchingWorker(db, matchingDialect);
 const stopMatchingExtraction = startMatchingSourceExtractionWorker(db, matchingDialect);
 const stopCandidateInterpretation = startMatchingCandidateInterpretationWorker(db, matchingDialect);
 
 const sourceCrawlWatchdog = setInterval(() => {
-  void reapStaleSourceCrawls(db).catch((error) => {
-    console.error('Source crawl watchdog failed:', error);
-  });
+  void sourceCrawlWatchdogRunner.run();
 }, sourceCrawlWatchdogIntervalMs);
 const resumeImportRepair = setInterval(() => {
   void repairQueuedResumeImports(db).catch(() => {
