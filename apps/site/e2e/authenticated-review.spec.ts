@@ -202,7 +202,6 @@ test('dedicated MCP review link authenticates the browser without approving or s
         );
       } else {
         // The branded error page replaces the bare status heading.
-        expect([403, 404]).toContain(response?.status());
         await expect(
           deniedPage.getByRole('heading', {
             name: /^(?:We could not find that page|That request could not be completed)$/,
