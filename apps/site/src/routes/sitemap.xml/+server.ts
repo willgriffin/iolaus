@@ -1,5 +1,9 @@
-import { listPublicSitemapEntries } from '$lib/server/public-search/index.js';
+import { isHttpError } from '@sveltejs/kit';
 import { preparePublicPage } from '$lib/server/public-search/page.js';
+import {
+  loadSitemapRows,
+  type SitemapRows,
+} from '$lib/server/public-search/sitemap.js';
 import type { RequestHandler } from './$types';
 
 const escapeXml = (value: string) =>
@@ -8,9 +12,29 @@ const escapeXml = (value: string) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
+
 export const GET: RequestHandler = async ({ url, setHeaders }) => {
-  await preparePublicPage(setHeaders, 10);
-  const rows = await listPublicSitemapEntries();
+  let rows: SitemapRows;
+  try {
+    await preparePublicPage(setHeaders, 10);
+    rows = await loadSitemapRows();
+  } catch (cause) {
+    // Never let a crawler cache an error as a sitemap: a failure is a real
+    // 4xx/5xx with no body that looks like XML.
+    if (isHttpError(cause)) throw cause;
+    console.error(
+      'sitemap.xml failed',
+      cause instanceof Error ? cause.name : typeof cause,
+    );
+    return new Response('Sitemap temporarily unavailable.', {
+      status: 503,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'retry-after': '60',
+      },
+    });
+  }
   const paths = new Map<string, string | null>([
     ['/', null],
     ['/opportunities', null],

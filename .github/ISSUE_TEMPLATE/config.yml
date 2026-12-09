@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://github.com/willgriffin/iolaus/discussions
+    about: Ask how-to and setup questions in Discussions so answers stay searchable. Community support is best-effort.
+  - name: Report a security vulnerability
+    url: https://github.com/willgriffin/iolaus/blob/main/SECURITY.md
+    about: Do not open a public issue. Follow SECURITY.md to report privately.
