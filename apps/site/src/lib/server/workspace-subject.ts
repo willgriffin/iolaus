@@ -472,9 +472,10 @@ const PROFILE_OPTIONAL_ADMIN_PATHS = [
 ];
 
 /**
- * Where to send a signed-in hosted user who has no candidate profile yet, or
- * null when the request may proceed. Only shared hosted mode is affected:
- * private and local installs keep their existing behaviour. The subject is the
+ * Where to send a signed-in user who has no candidate profile yet, or null
+ * when the request may proceed. Shared hosted mode and the local profile are
+ * affected: a local owner has no profile between `/setup` and onboarding.
+ * Private hosted installs keep their existing behaviour. The subject is the
  * hook-verified one, so a profile is never inferred across users.
  */
 export function candidateProfileOnboardingRedirect(
@@ -483,7 +484,7 @@ export function candidateProfileOnboardingRedirect(
 ): string | null {
   const configuration = getAppConfig();
   if (
-    configuration.runtimeProfile === 'local' ||
+    configuration.runtimeProfile !== 'local' &&
     configuration.workspaceMode !== 'shared'
   ) {
     return null;
