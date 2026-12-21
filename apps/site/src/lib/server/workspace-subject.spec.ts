@@ -494,15 +494,22 @@ describe('workspace subject', () => {
       ).toBeNull();
     });
 
-    it('leaves private hosted and local modes unchanged', () => {
+    it('leaves private hosted mode unchanged', () => {
       mocks.privateHosted = true;
       expect(
         candidateProfileOnboardingRedirect(noProfile, '/admin'),
       ).toBeNull();
-      mocks.privateHosted = false;
-      mocks.sharedHosted = false;
+    });
+
+    it('redirects a local owner who has not finished onboarding', () => {
+      expect(candidateProfileOnboardingRedirect(noProfile, '/admin')).toBe(
+        '/admin/onboarding',
+      );
       expect(
-        candidateProfileOnboardingRedirect(noProfile, '/admin'),
+        candidateProfileOnboardingRedirect(noProfile, '/admin/career/import'),
+      ).toBe('/admin/onboarding');
+      expect(
+        candidateProfileOnboardingRedirect(noProfile, '/admin/onboarding'),
       ).toBeNull();
     });
 
