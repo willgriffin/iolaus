@@ -741,6 +741,81 @@ describe('createAdminRecord combo fields', () => {
     });
   });
 
+  it('saves a generic candidate profile edit whose protected fields are unchanged', async () => {
+    const profiles = mockCollection([
+      {
+        active: true,
+        email: 'owner@example.test',
+        id: 'profile-1',
+        isDefault: true,
+        name: 'Owner',
+        profileKey: 'default',
+        summary: 'Old summary',
+        title: 'Old title',
+      },
+    ]);
+    smrtMock.collections.set('CandidateProfile', profiles);
+    const resource = getAdminResource('candidate-profiles');
+    if (!resource) throw new Error('candidate-profiles resource missing');
+    // The generic form posts every configured field, including the profile
+    // key and the active/default flags the write allow-list protects.
+    const form = new FormData();
+    form.set('id', 'profile-1');
+    form.set('profileKey', 'default');
+    form.set('name', 'Owner');
+    form.set('title', 'New title');
+    form.set('email', 'owner@example.test');
+    form.set('summary', 'New summary');
+    form.set('active', 'on');
+    form.set('isDefault', 'on');
+
+    await updateAdminRecord(resource, form);
+
+    const saved = await profiles.get('profile-1');
+    expect(saved).toMatchObject({
+      active: true,
+      isDefault: true,
+      profileKey: 'default',
+      summary: 'New summary',
+      title: 'New title',
+    });
+    expect(saved?.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects a generic candidate profile edit that changes a protected field', async () => {
+    const profiles = mockCollection([
+      {
+        active: true,
+        email: 'owner@example.test',
+        id: 'profile-1',
+        isDefault: true,
+        name: 'Owner',
+        profileKey: 'default',
+        summary: 'Summary',
+        title: 'Title',
+      },
+    ]);
+    smrtMock.collections.set('CandidateProfile', profiles);
+    const resource = getAdminResource('candidate-profiles');
+    if (!resource) throw new Error('candidate-profiles resource missing');
+    const form = new FormData();
+    form.set('id', 'profile-1');
+    form.set('profileKey', 'other');
+    form.set('name', 'Owner');
+    form.set('title', 'Title');
+    form.set('email', 'owner@example.test');
+    form.set('summary', 'Summary');
+    form.set('active', 'on');
+
+    await expect(updateAdminRecord(resource, form)).rejects.toMatchObject({
+      body: {
+        message: expect.stringContaining('rejected: isDefault, profileKey'),
+      },
+      status: 400,
+    });
+    expect((await profiles.get('profile-1'))?.save).not.toHaveBeenCalled();
+  });
+
   it('rejects generic admin creation or ownership transfer of application materials', async () => {
     const assetResource = getAdminResource('resume-assets');
     if (!assetResource) throw new Error('Expected resume assets resource.');

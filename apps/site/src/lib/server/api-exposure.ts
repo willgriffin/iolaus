@@ -29,6 +29,12 @@ export interface ExposedResource {
   className: string;
   /** Standard actions the `mcp` config includes; empty means not on MCP. */
   mcpActions: ReadonlySet<ApiAction>;
+  /**
+   * The registry's package-qualified name for this exact registration. Scopes
+   * consumers that walk the whole registry (the MCP generator) to this class
+   * rather than to every class sharing its simple name.
+   */
+  qualifiedName: string;
   /** Canonical REST slug: the registry collection, identical to the CLI. */
   slug: string;
   /** Snake_case table name, accepted as an alternate slug spelling. */
@@ -162,6 +168,7 @@ function walkRegistry(): ExposedResource[] {
       apiActions: resolveStandardActions(config.api),
       className,
       mcpActions: resolveStandardActions(config.mcp),
+      qualifiedName: registered.qualifiedName ?? className,
       slug: registered.collection ?? defaultCollectionSlug(className),
       tableName,
     });
