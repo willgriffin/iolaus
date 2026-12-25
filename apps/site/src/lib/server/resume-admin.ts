@@ -346,9 +346,13 @@ function withTargetSkillEmphasis(
     ...skills.map((skill) => skill.id),
     ...source.experience.positions.flatMap((position) => [
       ...position.achievements.flatMap((achievement) => achievement.tags),
-      ...(position.projects ?? []).flatMap((project) =>
-        project.achievements.flatMap((achievement) => achievement.tags),
-      ),
+      // Project-level and duty tags decide which projects keep their slot
+      // under the per-position project cap, so they are candidates too.
+      ...(position.projects ?? []).flatMap((project) => [
+        ...(project.tags ?? []),
+        ...(project.duties ?? []).flatMap((duty) => duty.tags ?? []),
+        ...project.achievements.flatMap((achievement) => achievement.tags),
+      ]),
     ]),
   ]);
   const emphasizeTags = [...existingTags].filter(

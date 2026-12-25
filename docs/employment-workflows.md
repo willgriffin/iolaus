@@ -203,6 +203,16 @@ These are explicit operations an agent or Will can request:
   tailoring config/overrides as resume generator input, and writes generated
   Markdown, text, HTML, and PDF paths back to the variant. The generated variant
   remains preparation material; it does not approve or submit the application.
+- Unless the tailoring config or variant sets its own `emphasizeTags`, the
+  posting's required and preferred skills are matched against the candidate's
+  existing tags and used as the emphasis. Emphasis orders achievements and
+  skills, and when `maxProjectsPerPosition` leaves room for only some of a
+  role's projects it keeps the projects that carry the most emphasized tags
+  (project, duty, and rendered achievement tags) instead of the first by sort
+  order. A project holding a pinned achievement keeps its slot first, a project
+  with no rendered bullets never displaces one with content, and excluded tags
+  earn nothing. Kept projects still render in authored order, and a resume with
+  no emphasis is unchanged. This selection is deterministic and uses no model.
 - Local resume PDF generation uses an installed Chrome or Chromium. For a
   custom browser location, set `PUPPETEER_EXECUTABLE_PATH` to its executable
   path and restart Iolaus.
