@@ -721,4 +721,175 @@ describe('applyTailoring', () => {
       tailored.experience.positions[0]?.projects?.map((project) => project.id),
     ).toEqual(['one', 'two']);
   });
+
+  function sourceWithProjects(
+    projects: Array<{
+      achievementTags?: string[];
+      dutyTags?: string[];
+      id: string;
+      tags?: string[];
+    }>,
+  ): ResumeSource {
+    const projectSource = JSON.parse(JSON.stringify(source)) as ResumeSource;
+    const position = projectSource.experience.positions[0];
+    if (!position) throw new Error('expected fixture position');
+    position.achievements = [];
+    position.projects = projects.map((project) => ({
+      achievements: [
+        {
+          body: `Delivered ${project.id}.`,
+          tags: project.achievementTags ?? [],
+          title: project.id,
+        },
+      ],
+      duties: project.dutyTags
+        ? [{ body: `Ran ${project.id}.`, tags: project.dutyTags }]
+        : undefined,
+      id: project.id,
+      name: project.id,
+      tags: project.tags,
+    }));
+    return projectSource;
+  }
+
+  function tailoredProjectIds(
+    projectSource: ResumeSource,
+    config: Parameters<typeof applyTailoring>[3],
+  ) {
+    return applyTailoring(
+      projectSource.profile,
+      projectSource.experience,
+      projectSource.skills,
+      config,
+    ).experience.positions[0]?.projects?.map((project) => project.id);
+  }
+
+  it('keeps the projects that match the emphasized tags when the project cap truncates', () => {
+    const projectSource = sourceWithProjects([
+      { id: 'storefront', achievementTags: ['php'] },
+      { id: 'newsletter', tags: ['email'] },
+      { id: 'intranet', achievementTags: ['php'] },
+      { id: 'framework', tags: ['agents'], achievementTags: ['typescript'] },
+      { id: 'sdk', dutyTags: ['agents'] },
+      { id: 'control-plane', achievementTags: ['agents', 'kubernetes'] },
+    ]);
+
+    // Selection follows relevance, but the survivors render in authored order.
+    expect(
+      tailoredProjectIds(projectSource, {
+        emphasizeTags: ['agents', 'kubernetes', 'typescript'],
+        maxProjectsPerPosition: 3,
+      }),
+    ).toEqual(['framework', 'sdk', 'control-plane']);
+    // Ties between equally relevant projects fall back to authored order.
+    expect(
+      tailoredProjectIds(projectSource, {
+        emphasizeTags: ['agents', 'kubernetes', 'typescript'],
+        maxProjectsPerPosition: 2,
+      }),
+    ).toEqual(['framework', 'control-plane']);
+    // Unmatched projects fill the remaining slots in authored order.
+    expect(
+      tailoredProjectIds(projectSource, {
+        emphasizeTags: ['kubernetes'],
+        maxProjectsPerPosition: 3,
+      }),
+    ).toEqual(['storefront', 'newsletter', 'control-plane']);
+  });
+
+  it('leaves project selection in authored order without matching emphasis', () => {
+    const projectSource = sourceWithProjects([
+      { id: 'storefront', achievementTags: ['php'] },
+      { id: 'newsletter', tags: ['email'] },
+      { id: 'framework', tags: ['agents'] },
+    ]);
+
+    for (const emphasizeTags of [undefined, [], ['rust']]) {
+      expect(
+        tailoredProjectIds(projectSource, {
+          emphasizeTags,
+          maxProjectsPerPosition: 2,
+        }),
+      ).toEqual(['storefront', 'newsletter']);
+    }
+    // No cap means no selection: every project stays, in authored order.
+    expect(
+      tailoredProjectIds(projectSource, { emphasizeTags: ['agents'] }),
+    ).toEqual(['storefront', 'newsletter', 'framework']);
+  });
+
+  it('does not let excluded or dropped evidence earn a project its slot', () => {
+    const projectSource = sourceWithProjects([
+      { id: 'storefront', achievementTags: ['php'] },
+      { id: 'legacy-agents', achievementTags: ['agents', 'internal'] },
+      { id: 'framework', achievementTags: ['agents'] },
+    ]);
+
+    expect(
+      tailoredProjectIds(projectSource, {
+        emphasizeTags: ['agents'],
+        excludeTags: ['internal'],
+        maxProjectsPerPosition: 1,
+      }),
+    ).toEqual(['framework']);
+    expect(
+      tailoredProjectIds(projectSource, {
+        droppedAchievementTitles: { 'legacy-agents': ['legacy-agents'] },
+        emphasizeTags: ['agents'],
+        maxProjectsPerPosition: 1,
+      }),
+    ).toEqual(['framework']);
+    // An excluded tag earns nothing from project or duty tags either.
+    expect(
+      tailoredProjectIds(
+        sourceWithProjects([
+          { id: 'storefront', achievementTags: ['php'] },
+          { id: 'internal-tool', tags: ['internal'], dutyTags: ['internal'] },
+        ]),
+        {
+          emphasizeTags: ['internal'],
+          excludeTags: ['internal'],
+          maxProjectsPerPosition: 1,
+        },
+      ),
+    ).toEqual(['storefront']);
+  });
+
+  it('never lets a project with no rendered bullets displace one with content', () => {
+    const projectSource = sourceWithProjects([
+      { id: 'storefront', achievementTags: ['php'] },
+      { id: 'showcase', tags: ['agents'] },
+    ]);
+    const showcase = projectSource.experience.positions[0]?.projects?.[1];
+    if (!showcase) throw new Error('expected fixture project');
+    showcase.achievements = [];
+
+    const tailored = applyTailoring(
+      projectSource.profile,
+      projectSource.experience,
+      projectSource.skills,
+      { emphasizeTags: ['agents'], maxProjectsPerPosition: 1 },
+    );
+
+    // Keeping the bare project would have removed the whole position.
+    expect(
+      tailored.experience.positions[0]?.projects?.map((project) => project.id),
+    ).toEqual(['storefront']);
+  });
+
+  it('keeps a project holding a pinned achievement ahead of emphasized ones', () => {
+    const projectSource = sourceWithProjects([
+      { id: 'storefront', achievementTags: ['php'] },
+      { id: 'framework', achievementTags: ['agents'] },
+      { id: 'sdk', achievementTags: ['agents'] },
+    ]);
+
+    expect(
+      tailoredProjectIds(projectSource, {
+        emphasizeTags: ['agents'],
+        maxProjectsPerPosition: 2,
+        pinnedAchievementTitles: { storefront: ['storefront'] },
+      }),
+    ).toEqual(['storefront', 'framework']);
+  });
 });
