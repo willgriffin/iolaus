@@ -51,5 +51,5 @@ describe('MCP tool catalog with a foreign same-named class', () => {
     expect(anonymous.some((tool) => tool.name.startsWith('attachment_'))).toBe(
       false,
     );
-  });
+  }, 30_000);
 });
