@@ -339,6 +339,47 @@ describe('ashbySubmitter.fetchFormSchema', () => {
     expect(schema?.questions).toHaveLength(5);
   });
 
+  it('does not accept an empty board result as a schema', async () => {
+    // No visible fields, or field keys the adapter no longer recognizes, must
+    // read as "schema unknown", never as "the form asks nothing".
+    const emptyForm = {
+      data: {
+        jobPosting: {
+          applicationForm: {
+            sections: [{ fieldEntries: [{ field: { renamed: 'x' } }] }],
+          },
+        },
+      },
+    };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockResolvedValueOnce(htmlResponse(JSON.stringify(emptyForm)));
+
+    await expect(
+      ashbySubmitter.fetchFormSchema({
+        applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+        fetchImpl,
+      }),
+    ).resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when the board query is refused', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockResolvedValueOnce(htmlResponse('forbidden', false));
+
+    await expect(
+      ashbySubmitter.fetchFormSchema({
+        applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+        fetchImpl,
+      }),
+    ).resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('returns null when neither source yields a form', async () => {
     const fetchImpl = vi
       .fn()

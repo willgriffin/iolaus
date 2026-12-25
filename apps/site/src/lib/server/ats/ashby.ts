@@ -38,6 +38,9 @@ import type {
 
 const ASHBY_HOST = 'jobs.ashbyhq.com';
 
+/** Bound each board request so a stalled connection cannot hold packet generation. */
+const ASHBY_REQUEST_TIMEOUT_MS = 15_000;
+
 /** ATS question types that carry a file artifact rather than a scalar answer. */
 const FILE_QUESTION_TYPES = new Set(['File']);
 
@@ -261,6 +264,7 @@ async function fetchQuestionsFromPostingPage(
     const response = await fetchImpl(postingPageUrl(parts), {
       headers: { accept: 'text/html' },
       redirect: 'follow',
+      signal: AbortSignal.timeout(ASHBY_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) return null;
     return extractAshbyQuestions(await response.text());
@@ -292,6 +296,7 @@ async function fetchQuestionsFromBoardQuery(
         method: 'POST',
         // The board is a fixed first-party host; never follow it elsewhere.
         redirect: 'error',
+        signal: AbortSignal.timeout(ASHBY_REQUEST_TIMEOUT_MS),
       },
     );
     if (!response.ok) return null;
@@ -311,9 +316,13 @@ async function fetchFormSchema(
   // An empty question list from the page is not a schema: fall through so
   // the board query can supply the real form.
   const embedded = await fetchQuestionsFromPostingPage(parts, fetchImpl);
-  const questions = embedded?.length
-    ? embedded
-    : ((await fetchQuestionsFromBoardQuery(parts, fetchImpl)) ?? embedded);
+  let questions = embedded;
+  if (!embedded?.length) {
+    // Likewise an empty board result (no visible fields, or field keys this
+    // adapter no longer recognizes) must not pass as "the form asks nothing".
+    const rendered = await fetchQuestionsFromBoardQuery(parts, fetchImpl);
+    if (rendered?.length) questions = rendered;
+  }
   if (!questions) return null;
 
   return {
