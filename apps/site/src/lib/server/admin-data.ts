@@ -17,6 +17,7 @@ import {
 } from '$lib/admin/resources';
 import {
   AgentFieldContractError,
+  agentWritableFields,
   normalizeAgentWritablePayload,
 } from '$lib/objects/agent-field-contract';
 import {
@@ -678,6 +679,33 @@ function assertAdminAccountStatusPayload(
   }
 }
 
+function sameStoredValue(submitted: unknown, stored: unknown): boolean {
+  if (typeof submitted === 'boolean') {
+    return submitted === (stored === true || stored === 1 || stored === '1');
+  }
+  return String(submitted ?? '') === String(stored ?? '');
+}
+
+/**
+ * The generic edit form posts every configured field and the update path adds
+ * the ownership scope, so a class with a write allow-list (`CandidateProfile`)
+ * would reject every submission on fields the owner never touched. A value
+ * equal to the stored one is not a write: drop it, and leave any real change
+ * to a protected field for the allow-list to reject.
+ */
+function dropUnchangedProtectedFields(
+  resource: AdminResource,
+  payload: AdminRecord,
+  current: AdminRecord,
+): void {
+  const allowed = agentWritableFields(resource.className);
+  if (!allowed) return;
+  for (const key of Object.keys(payload)) {
+    if (allowed.includes(key)) continue;
+    if (sameStoredValue(payload[key], current[key])) delete payload[key];
+  }
+}
+
 function normalizeAdminAgentPayload(
   resource: AdminResource,
   payload: AdminRecord,
@@ -916,6 +944,7 @@ export async function updateAdminRecord(
   );
   await resolveComboFields(resource, payload);
   await assertWorkspaceReferences(resource, payload);
+  dropUnchangedProtectedFields(resource, payload, serializeRecord(record));
   normalizeAdminAgentPayload(resource, payload);
   if (resource.className === 'ResumeAsset') {
     assertAdminResumeAssetIsWritable(serializeRecord(record), payload);
