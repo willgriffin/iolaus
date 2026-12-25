@@ -24,6 +24,13 @@ export const SOURCE_CRAWL_TERMINAL_OUTCOMES = [
 export type SourceCrawlTerminalOutcome =
   (typeof SOURCE_CRAWL_TERMINAL_OUTCOMES)[number];
 
+/**
+ * Status of a pending attempt that has not recorded any intent. Creating and
+ * preparing an attempt both write it; recording an intent replaces it with
+ * `pending_<intent>:<detail>` before any Opportunity or terminal write.
+ */
+export const SOURCE_CRAWL_ATTEMPT_NO_INTENT_STATUS = 'pending';
+
 export interface SourceCrawlAttemptRecord {
   attemptKey: string;
   duplicateOfSourceCrawlItemId: string;
@@ -537,6 +544,17 @@ export async function recoverPendingSourceCrawlAttempts(
   }
   let recovered = 0;
   for (const [itemId, item] of byItem) {
+    // No intent was recorded, so this attempt never reached persistence: the
+    // crawler commits an intent before it touches an existing Opportunity, and
+    // a created Opportunity commits in one transaction with its intent and
+    // terminal outcome. Whatever matched was persisted by an earlier crawl. On
+    // a re-crawl almost every posting matches one, so refusing here would make
+    // any interrupted crawl irrecoverable. Leave the attempt pending and
+    // uncredited; the caller records it as failed. (Preparing an attempt
+    // resets its status, so this relies on an attempt being processed once
+    // per crawl. Re-entering a crawl would at worst leave a reused posting
+    // uncredited here, never credit one falsely.)
+    if (item.itemStatus === SOURCE_CRAWL_ATTEMPT_NO_INTENT_STATUS) continue;
     const [intentStatus = '', intendedOpportunityId = ''] =
       item.itemStatus.split(':', 2);
     const outcome = intentStatus.startsWith('pending_')

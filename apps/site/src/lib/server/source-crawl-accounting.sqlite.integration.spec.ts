@@ -8,6 +8,7 @@ import {
   finalizeSourceCrawlAttempt,
   recordSourceCrawlAttemptPersistenceIntent,
   recordSourceCrawlAttemptTerminalIntent,
+  recoverSourceCrawlAttempt,
 } from './source-crawl-accounting.js';
 import {
   completeSourceCrawl,
@@ -281,6 +282,174 @@ describe.each([false, true])('native crawl accounting: %s', (native) => {
         status: 'filtered',
       },
     ]);
+  });
+
+  it('fails an interrupted crawl whose pending attempt recorded no intent for an already known posting', async () => {
+    const sourceCrawlId = 'crawl-no-intent';
+    await database.query(
+      `INSERT INTO source_crawls (id, source_id) VALUES (?, 'source-1')`,
+      [sourceCrawlId],
+    );
+    // Earlier crawls already persisted this posting, twice over for the
+    // second attempt. Neither match can belong to an attempt that never
+    // recorded an intent, because intent is recorded before any write.
+    await database.query(
+      `INSERT INTO opportunities (id, source_id, external_id)
+       VALUES ('known', 'source-1', 'external-known'),
+              ('known-a', 'source-1', 'external-twice'),
+              ('known-b', 'source-1', 'external-twice')`,
+    );
+    await createSourceCrawlAttempt(database as never, {
+      attemptKey: '1',
+      externalId: 'external-known',
+      sourceCrawlId,
+    });
+    await createSourceCrawlAttempt(database as never, {
+      attemptKey: '2',
+      externalId: 'external-twice',
+      sourceCrawlId,
+    });
+    await createSourceCrawlAttempt(database as never, {
+      attemptKey: '3',
+      externalId: 'external-known',
+      sourceCrawlId,
+    });
+    await recordSourceCrawlAttemptPersistenceIntent(database as never, {
+      attemptKey: '3',
+      intent: 'reused',
+      opportunityId: 'known',
+      sourceCrawlId,
+    });
+    const crawl = {
+      finishedAt: null as Date | null,
+      id: sourceCrawlId,
+      jobAttempt: 0,
+      jobId: '',
+      status: 'running',
+    };
+
+    await expect(
+      failSourceCrawl(crawl, 'worker lost', database as never),
+    ).resolves.toBe(true);
+
+    const result = await database.query(
+      `SELECT crawl.status AS "crawlStatus", crawl.pending_count AS "pendingCount",
+              crawl.failed_persistence_count AS "failedPersistenceCount",
+              crawl.reused_count AS "reusedCount",
+              item.attempt_key AS "attemptKey", item.outcome, item.status,
+              item.opportunity_id AS "opportunityId"
+       FROM source_crawl_items AS item
+       JOIN source_crawls AS crawl ON item.source_crawl_id = crawl.id
+       WHERE crawl.id = ? ORDER BY item.attempt_key`,
+      [sourceCrawlId],
+    );
+    const parent = {
+      crawlStatus: 'failed',
+      failedPersistenceCount: 2,
+      pendingCount: 0,
+      reusedCount: 1,
+    };
+    expect(result.rows).toEqual([
+      {
+        ...parent,
+        attemptKey: '1',
+        opportunityId: null,
+        outcome: 'failed_persistence',
+        status: 'persistence_error',
+      },
+      {
+        ...parent,
+        attemptKey: '2',
+        opportunityId: null,
+        outcome: 'failed_persistence',
+        status: 'persistence_error',
+      },
+      {
+        ...parent,
+        attemptKey: '3',
+        opportunityId: 'known',
+        outcome: 'reused',
+        status: 'duplicate',
+      },
+    ]);
+    // The earlier crawls' postings are untouched.
+    const opportunities = await database.query(
+      'SELECT id FROM opportunities ORDER BY id',
+    );
+    expect(opportunities.rows.map((row) => row.id)).toEqual([
+      'known',
+      'known-a',
+      'known-b',
+    ]);
+  });
+
+  it('leaves an in-flight attempt with no intent pending so the crawl can record its real failure', async () => {
+    const sourceCrawlId = 'crawl-in-flight';
+    await database.query(
+      `INSERT INTO source_crawls (id, source_id) VALUES (?, 'source-1')`,
+      [sourceCrawlId],
+    );
+    await database.query(
+      `INSERT INTO opportunities (id, source_id, external_id)
+       VALUES ('known', 'source-1', 'external-known')`,
+    );
+    await createSourceCrawlAttempt(database as never, {
+      attemptKey: '1',
+      externalId: 'external-known',
+      sourceCrawlId,
+    });
+
+    await expect(
+      recoverSourceCrawlAttempt(database as never, {
+        attemptKey: '1',
+        sourceCrawlId,
+      }),
+    ).resolves.toBeNull();
+
+    const item = await database.query(
+      `SELECT outcome, status, opportunity_id AS "opportunityId"
+       FROM source_crawl_items WHERE source_crawl_id = ?`,
+      [sourceCrawlId],
+    );
+    expect(item.rows).toEqual([
+      { opportunityId: null, outcome: 'pending', status: 'pending' },
+    ]);
+  });
+
+  it('still fails closed when a recorded intent is not one recovery understands', async () => {
+    const sourceCrawlId = 'crawl-unknown-intent';
+    await database.query(
+      `INSERT INTO source_crawls (id, source_id) VALUES (?, 'source-1')`,
+      [sourceCrawlId],
+    );
+    await database.query(
+      `INSERT INTO opportunities (id, source_id, external_id)
+       VALUES ('known', 'source-1', 'external-known')`,
+    );
+    await createSourceCrawlAttempt(database as never, {
+      attemptKey: '1',
+      externalId: 'external-known',
+      sourceCrawlId,
+    });
+    await database.query(
+      `UPDATE source_crawl_items SET status = 'pending_merged:known'
+       WHERE source_crawl_id = ?`,
+      [sourceCrawlId],
+    );
+
+    await expect(
+      failSourceCrawl(
+        {
+          finishedAt: null as Date | null,
+          id: sourceCrawlId,
+          jobAttempt: 0,
+          jobId: '',
+          status: 'running',
+        },
+        'worker lost',
+        database as never,
+      ),
+    ).rejects.toThrow('no unambiguous persistence intent');
   });
 
   it('uses the exact attempt fence for direct terminal writes', async () => {

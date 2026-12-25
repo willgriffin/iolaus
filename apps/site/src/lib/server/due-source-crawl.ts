@@ -81,6 +81,14 @@ export interface CrawlableDueSource extends DueSourceCandidate {
   save?: () => Promise<unknown>;
 }
 
+const DEFAULT_ABORT_GRACE_MS = 15_000;
+
+interface CrawlSummary {
+  candidates: number;
+  created: number;
+  errors: string[];
+}
+
 export interface CrawlDueSourceDependencies<S extends CrawlableDueSource> {
   crawl: (
     source: S,
@@ -90,6 +98,12 @@ export interface CrawlDueSourceDependencies<S extends CrawlableDueSource> {
   get: (id: string) => Promise<S | null | undefined>;
   now?: () => Date;
   timeoutMs: number;
+  /**
+   * How long to wait, after a timed-out crawl is aborted, for it to stop and
+   * record its own terminal state. Defaults to 15 seconds. A crawl that is
+   * still hung after that is left to the stale-crawl watchdog.
+   */
+  abortGraceMs?: number;
 }
 
 export interface CrawlDueSourceResult {
@@ -105,6 +119,17 @@ function stillDue(source: DueSourceCandidate | null | undefined): boolean {
     source.sourceRole === 'root' &&
     !source.parentSourceId
   );
+}
+
+function crawledResult(summary: CrawlSummary): CrawlDueSourceResult {
+  // Board reconciliation needs a verified workspace subject in shared mode and
+  // is reported as an error; a crawl that still saw postings is a success.
+  const failed = summary.candidates === 0 && summary.errors.length > 0;
+  return {
+    candidates: summary.candidates,
+    created: summary.created,
+    outcome: failed ? 'failed' : 'crawled',
+  };
 }
 
 /**
@@ -124,6 +149,7 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
   }
   let result: CrawlDueSourceResult;
   const controller = new AbortController();
+  let crawl: Promise<CrawlSummary> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_resolve, reject) => {
@@ -134,27 +160,40 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
         controller.abort();
       }, dependencies.timeoutMs);
     });
-    const summary = await Promise.race([
-      dependencies.crawl(source, controller.signal),
-      timeout,
-    ]);
-    // Board reconciliation needs a verified workspace subject in shared mode and
-    // is reported as an error; a crawl that still saw postings is a success.
-    const failed = summary.candidates === 0 && summary.errors.length > 0;
-    result = {
-      candidates: summary.candidates,
-      created: summary.created,
-      outcome: failed ? 'failed' : 'crawled',
-    };
+    crawl = dependencies.crawl(source, controller.signal);
+    const summary = await Promise.race([crawl, timeout]);
+    result = crawledResult(summary);
   } catch (error) {
-    result = {
-      candidates: 0,
-      created: 0,
-      outcome:
-        error instanceof Error && error.message === 'timed out'
-          ? 'timed-out'
-          : 'failed',
-    };
+    const timedOut = error instanceof Error && error.message === 'timed out';
+    let late: CrawlSummary | undefined;
+    if (timedOut && crawl) {
+      // The abort only asks the crawl to stop. Give it a bounded moment to
+      // finish or fail its own crawl record, so the caller does not exit and
+      // leave that record running for the watchdog to find.
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      late = await Promise.race([
+        crawl.then(
+          (summary) => summary,
+          () => undefined,
+        ),
+        new Promise<undefined>((resolve) => {
+          grace = setTimeout(
+            () => resolve(undefined),
+            dependencies.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS,
+          );
+        }),
+      ]);
+      if (grace) clearTimeout(grace);
+    }
+    // A crawl that was already past its last abort check can still complete
+    // inside the grace period. That is a finished crawl, not a timeout.
+    result = late
+      ? crawledResult(late)
+      : {
+          candidates: 0,
+          created: 0,
+          outcome: timedOut ? 'timed-out' : 'failed',
+        };
   } finally {
     if (timer) clearTimeout(timer);
   }
