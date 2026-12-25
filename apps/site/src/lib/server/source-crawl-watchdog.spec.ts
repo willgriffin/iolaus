@@ -266,12 +266,17 @@ describe('source crawl watchdog', () => {
       if (sql.includes('FROM source_crawl_items AS item')) {
         if (parameters?.[0] === ambiguousCrawlId) {
           return {
-            rowCount: 1,
+            rowCount: 2,
             rows: [
               {
                 itemId: 'item-ambiguous',
-                itemStatus: 'pending',
+                itemStatus: 'pending_reused:opportunity-1',
                 opportunityId: 'opportunity-1',
+              },
+              {
+                itemId: 'item-ambiguous',
+                itemStatus: 'pending_reused:opportunity-1',
+                opportunityId: 'opportunity-2',
               },
             ],
           };
@@ -327,7 +332,9 @@ describe('source crawl watchdog', () => {
       expect.stringContaining('left the crawl unchanged'),
       expect.objectContaining({
         crawlId: expect.stringMatching(/^crawl-/),
-        error: expect.stringContaining('no unambiguous persistence intent'),
+        error: expect.stringContaining(
+          'matches multiple durable opportunities',
+        ),
         phase: 'timeout',
       }),
     );
@@ -355,12 +362,17 @@ describe('source crawl watchdog', () => {
       if (sql.includes('FROM source_crawl_items AS item')) {
         return irrecoverable.has(String(parameters?.[0]))
           ? {
-              rowCount: 1,
+              rowCount: 2,
               rows: [
                 {
                   itemId: 'item-ambiguous',
-                  itemStatus: 'pending',
+                  itemStatus: 'pending_reused:opportunity-1',
                   opportunityId: 'opportunity-1',
+                },
+                {
+                  itemId: 'item-ambiguous',
+                  itemStatus: 'pending_reused:opportunity-1',
+                  opportunityId: 'opportunity-2',
                 },
               ],
             }

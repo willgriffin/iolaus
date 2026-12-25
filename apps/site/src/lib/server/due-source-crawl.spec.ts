@@ -171,4 +171,59 @@ describe('crawlDueSource', () => {
     expect(aborted).toBe(true);
     expect(saves).toHaveLength(1);
   });
+
+  it('lets an aborted crawl record its own failure before reporting the timeout', async () => {
+    const { record } = make();
+    let recordedFailure = false;
+    const result = await crawlDueSource('s1', {
+      abortGraceMs: 1000,
+      crawl: (_source, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              recordedFailure = true;
+              reject(new Error('aborted'));
+            }, 20);
+          });
+        }),
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 20,
+    });
+    expect(result.outcome).toBe('timed-out');
+    expect(recordedFailure).toBe(true);
+  });
+
+  it('reports a crawl that completes inside the grace period as crawled', async () => {
+    const { record } = make();
+    const result = await crawlDueSource('s1', {
+      abortGraceMs: 1000,
+      crawl: () =>
+        new Promise((resolve) => {
+          setTimeout(
+            () => resolve({ candidates: 4, created: 1, errors: [] }),
+            60,
+          );
+        }),
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 20,
+    });
+    expect(result).toEqual({ candidates: 4, created: 1, outcome: 'crawled' });
+  });
+
+  it('stops waiting for a crawl that stays hung after the abort', async () => {
+    const { record, saves } = make();
+    const started = Date.now();
+    const result = await crawlDueSource('s1', {
+      abortGraceMs: 30,
+      crawl: () => new Promise(() => {}),
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 20,
+    });
+    expect(result.outcome).toBe('timed-out');
+    expect(Date.now() - started).toBeLessThan(900);
+    expect(saves).toHaveLength(1);
+  });
 });

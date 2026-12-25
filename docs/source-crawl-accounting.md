@@ -43,11 +43,20 @@ pending attempt. If the worker disappears after the
 Opportunity commit but before terminal accounting, the watchdog resolves those
 identities under the parent lock and restores the intended outcome only when
 the attributed Opportunity id committed. A later crawl's same-identity record
-cannot be credited to the interrupted attempt. Multiple matching Opportunities,
-or a match without an
-explicit intent, fail closed and leave the crawl retryable instead of inventing
-an outcome. `failed_persistence` is used only when no durable Opportunity can be
-resolved.
+cannot be credited to the interrupted attempt. An attempt with a recorded
+intent that matches multiple Opportunities, or whose recorded intent is not one
+recovery understands, fails closed and leaves the crawl retryable instead of
+inventing an outcome.
+
+A pending attempt that recorded no intent never reached persistence: the
+crawler commits an intent before it updates an existing Opportunity, and a
+created Opportunity commits in one transaction with its intent and terminal
+outcome. Any Opportunity matching such an attempt was therefore persisted by an
+earlier crawl, which is the normal case when a board is crawled again. Recovery
+credits it nothing and leaves it pending, and the path that ends the crawl
+records it as `failed_persistence`. `failed_persistence` therefore means no
+durable Opportunity is attributable to the attempt, not that none exists for
+the posting. Any new write path must keep recording its intent first.
 
 `skipped` and within-crawl `duplicate` decisions also persist their exact
 intended outcome and status before the terminal write. An uncertain write or
@@ -165,7 +174,9 @@ IDs as text for the change feed on both databases.
 ## Quarantining one ambiguous pending item
 
 An operator may quarantine one explicitly selected pending item when recovery
-cannot prove a terminal persistence intent. Inspection is read-only by default
+cannot prove a terminal persistence intent. An attempt that recorded no intent
+no longer needs this: recovery leaves it uncredited and the crawl ends on its
+own (see above). Inspection is read-only by default
 and returns only bounded identifiers, status, eligibility, and the SHA-256 of
 the complete crawl/item before state:
 

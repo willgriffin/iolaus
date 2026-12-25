@@ -9,6 +9,7 @@ import {
 } from '../src/lib/server/due-source-crawl.js';
 import { crawlOpportunitySource } from '../src/lib/server/opportunity-source-crawler.js';
 import { getCollection } from '../src/lib/server/smrt.js';
+import { SOURCE_CRAWL_TIMEOUT_MS } from '../src/lib/server/source-schedules.js';
 
 const usage = `Usage: pnpm --filter @willgriffin/iolaus-site sources:crawl-due -- [--max N] [--budget-minutes M] [--dry-run]
 
@@ -66,7 +67,10 @@ const totals = {
   skippedForBudget: 0,
   timedOut: 0,
 };
-const PER_SOURCE_TIMEOUT_MS = 10 * 60_000;
+// One limit for every crawl. The stale-crawl watchdog and the deployment
+// monitor already treat a crawl older than this as abandoned, so a longer
+// limit here would have the watchdog time a crawl out while it still runs.
+const PER_SOURCE_TIMEOUT_MS = SOURCE_CRAWL_TIMEOUT_MS;
 for (const candidate of due) {
   if (dryRun) continue;
   if (Date.now() - started > budgetMs) {

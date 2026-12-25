@@ -18,6 +18,7 @@ import {
   reconcileSourceCrawlAccounting,
   recordSourceCrawlAttemptPersistenceIntent,
   recordSourceCrawlAttemptTerminalIntent,
+  recoverPendingSourceCrawlAttempts,
   recoverSourceCrawlAttempt,
 } from './source-crawl-accounting.js';
 import { ensureSourceCrawlOpportunityGuard } from './source-crawl-opportunity-integrity.js';
@@ -783,12 +784,21 @@ describe.runIf(runPostgresCoverage)(
       expect(state.rows[0]).toEqual({ outcome: 'pending', status: 'running' });
     });
 
-    it('fails closed when a durable match has no recorded persistence intent', async () => {
+    it("does not credit an earlier crawl's posting to an interrupted attempt that recorded no intent", async () => {
       if (!primary) throw new Error('Missing primary session.');
       const crawlId = randomUUID();
+      const knownOpportunityId = randomUUID();
       await primary.query(
         'INSERT INTO source_crawls (id, source_id, started_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
         [crawlId, 'source-missing-intent'],
+      );
+      // An earlier crawl persisted this posting. The interrupted attempt
+      // resolved the same identity but never recorded an intent, so it never
+      // reached persistence.
+      await primary.query(
+        `INSERT INTO opportunities (id, source_id, external_id)
+         VALUES (?, 'source-missing-intent', 'missing-intent-identity')`,
+        [knownOpportunityId],
       );
       await createSourceCrawlAttempt(transactionalSession(primary), {
         attemptKey: 'missing-intent',
@@ -799,28 +809,79 @@ describe.runIf(runPostgresCoverage)(
         externalId: 'missing-intent-identity',
         sourceCrawlId: crawlId,
       });
+
+      // Recovery credits nothing and leaves the attempt pending, so the
+      // caller that owns the crawl's terminal state records it as failed.
+      await expect(
+        transactionalSession(primary).transaction?.(
+          async (transaction) =>
+            await recoverPendingSourceCrawlAttempts(
+              transaction as never,
+              crawlId,
+            ),
+        ),
+      ).resolves.toBe(0);
+      const state = await primary.query(
+        `SELECT item.outcome, item.status AS "itemStatus",
+                item.opportunity_id AS "opportunityId"
+         FROM source_crawl_items AS item
+         WHERE item.source_crawl_id = ?`,
+        [crawlId],
+      );
+      expect(state.rows[0]).toEqual({
+        itemStatus: 'pending',
+        opportunityId: null,
+        outcome: 'pending',
+      });
+      const opportunities = await primary.query(
+        `SELECT CAST(id AS TEXT) AS id FROM opportunities
+         WHERE source_id = 'source-missing-intent'`,
+      );
+      expect(opportunities.rows).toEqual([{ id: knownOpportunityId }]);
+    });
+
+    it('fails closed when a recorded intent is not one recovery understands', async () => {
+      if (!primary) throw new Error('Missing primary session.');
+      const crawlId = randomUUID();
+      await primary.query(
+        'INSERT INTO source_crawls (id, source_id, started_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+        [crawlId, 'source-unknown-intent'],
+      );
+      await createSourceCrawlAttempt(transactionalSession(primary), {
+        attemptKey: 'unknown-intent',
+        sourceCrawlId: crawlId,
+      });
+      await prepareSourceCrawlAttempt(transactionalSession(primary), {
+        attemptKey: 'unknown-intent',
+        externalId: 'unknown-intent-identity',
+        sourceCrawlId: crawlId,
+      });
+      await primary.query(
+        `UPDATE source_crawl_items SET status = 'pending_merged:elsewhere'
+         WHERE source_crawl_id = ?`,
+        [crawlId],
+      );
       await primary.query(
         `INSERT INTO opportunities (id, source_id, external_id)
-         VALUES (?, 'source-missing-intent', 'missing-intent-identity')`,
+         VALUES (?, 'source-unknown-intent', 'unknown-intent-identity')`,
         [randomUUID()],
       );
 
       await expect(
-        failSourceCrawl(
-          { id: crawlId, status: 'running' },
-          'missing intent recovery',
-          transactionalSession(primary),
+        transactionalSession(primary).transaction?.(
+          async (transaction) =>
+            await recoverPendingSourceCrawlAttempts(
+              transaction as never,
+              crawlId,
+            ),
         ),
       ).rejects.toThrow('no unambiguous persistence intent');
       const state = await primary.query(
-        `SELECT crawl.status, item.outcome
-         FROM source_crawls AS crawl
-         JOIN source_crawl_items AS item
-           ON item.source_crawl_id = CAST(crawl.id AS TEXT)
-         WHERE crawl.id = ?`,
+        `SELECT item.outcome FROM source_crawl_items AS item
+         WHERE item.source_crawl_id = ?`,
         [crawlId],
       );
-      expect(state.rows[0]).toEqual({ outcome: 'pending', status: 'running' });
+      expect(state.rows[0]).toEqual({ outcome: 'pending' });
     });
 
     it('does not credit a foreign later-crawl Opportunity to a pre-save created intent', async () => {
