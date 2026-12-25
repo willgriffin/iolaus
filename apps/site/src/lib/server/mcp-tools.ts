@@ -155,9 +155,20 @@ export const sourceReadMcpTools = [
   },
 ] satisfies MCPTool[];
 
+/**
+ * The generator is scoped by qualified name to the classes this application
+ * exposes on MCP. Unscoped, it walks every registered class, so a dependency
+ * that registers its own class under an application class's simple name
+ * (`@happyvertical/smrt-messages:Attachment`, loaded with smrt-chat) collides
+ * on the generated tool names and fails the whole catalog -- and with it the
+ * owner principal's derived allow-list.
+ */
 export function createGenerator(user?: Pick<User, 'id'> | null): MCPGenerator {
   return new MCPGenerator(
     {
+      classNames: listMcpExposedResources().map(
+        (resource) => resource.qualifiedName,
+      ),
       description: `SMRT MCP server for ${getAppConfig().appName} employment-search data.`,
       name: getConfiguredMcpServerName(),
       version: '0.1.0',
