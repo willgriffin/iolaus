@@ -6,10 +6,15 @@ import {
 } from './resume-source-refresh';
 
 const mocks = vi.hoisted(() => ({
+  isSharedHosted: vi.fn(() => false),
   refreshPublishedCanonicalResumeAsset: vi.fn(async () => ({
     asset: { id: 'fresh-canonical' },
     updatedApplications: 2,
   })),
+}));
+
+vi.mock('./app-config.js', () => ({
+  isSharedHosted: mocks.isSharedHosted,
 }));
 
 vi.mock('./resume-admin.js', () => ({
@@ -20,6 +25,7 @@ vi.mock('./resume-admin.js', () => ({
 beforeEach(() => {
   resetPublishedCanonicalRefreshQueueForTests();
   mocks.refreshPublishedCanonicalResumeAsset.mockClear();
+  mocks.isSharedHosted.mockReturnValue(false);
   mocks.refreshPublishedCanonicalResumeAsset.mockResolvedValue({
     asset: { id: 'fresh-canonical' },
     updatedApplications: 2,
@@ -79,6 +85,26 @@ describe('queuePublishedCanonicalRefresh', () => {
 
       await vi.advanceTimersByTimeAsync(1);
       expect(mocks.refreshPublishedCanonicalResumeAsset).toHaveBeenCalledOnce();
+    } finally {
+      resetPublishedCanonicalRefreshQueueForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not queue the installation-wide refresh on a shared hosted deployment', async () => {
+    // The canonical asset belongs to the single-owner profile. A hosted
+    // candidate's save has no installation-wide resume to regenerate, and
+    // the queued job has no workspace subject, so it could only fail.
+    mocks.isSharedHosted.mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      expect(queuePublishedCanonicalRefresh(100)).toEqual({
+        debounceMs: 100,
+        queued: false,
+      });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(mocks.refreshPublishedCanonicalResumeAsset).not.toHaveBeenCalled();
     } finally {
       resetPublishedCanonicalRefreshQueueForTests();
       vi.useRealTimers();

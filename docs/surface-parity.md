@@ -111,7 +111,11 @@ per-class CRUD grants the hosted member role does not hold. The UI edits them th
 `setDefaultProfile`) and `/admin/candidate-profile-links` (`save`). Admin
 writes invalidate the published-résumé cache and queue the canonical refresh
 (`admin-data.ts` `queueResumeRefreshAfterSourceWrite`,
-`career-management.ts`); the same side effect must run for agent writes.
+`career-management.ts`); the same side effect must run for agent writes. The
+canonical refresh regenerates the installation-wide resume of the single-owner
+profile, so `queuePublishedCanonicalRefresh` queues nothing on a shared hosted
+deployment; a hosted candidate's public PDF is rendered when a public profile
+is prepared.
 
 | Capability | UI route / action | CLI | REST | MCP | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- |

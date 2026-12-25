@@ -1,3 +1,4 @@
+import { isSharedHosted } from './app-config.js';
 import {
   type PublishedCanonicalRefreshResult,
   refreshPublishedCanonicalResumeAsset,
@@ -77,9 +78,20 @@ function runQueuedCanonicalRefresh(): void {
     });
 }
 
+/**
+ * Queue a debounced refresh of the installation's canonical resume asset
+ * after a resume source write.
+ *
+ * The canonical asset belongs to the single-owner profile. On a shared hosted
+ * deployment a candidate's save must never regenerate an installation-wide
+ * resume or repoint other owners' applications, and the queued job carries no
+ * workspace subject, so it is not queued there at all.
+ */
 export function queuePublishedCanonicalRefresh(
   debounceMs = DEFAULT_CANONICAL_REFRESH_DEBOUNCE_MS,
-): { debounceMs: number; queued: true } {
+): { debounceMs: number; queued: boolean } {
+  if (isSharedHosted()) return { debounceMs, queued: false };
+
   if (queuedCanonicalRefreshTimer) {
     clearTimeout(queuedCanonicalRefreshTimer);
   }
