@@ -27,8 +27,29 @@ describe('restricted monitor database contract', () => {
   });
 
   it('reads only the source-crawl columns granted to the monitor role', () => {
+    // Everything left after removing literals, output aliases, the table name
+    // and SQL keywords is a column reference the monitor role must be granted.
+    const keywords = new Set([
+      'select',
+      'count',
+      'filter',
+      'where',
+      'in',
+      'and',
+      'or',
+      'is',
+      'null',
+      'coalesce',
+      'from',
+    ]);
     const columns = new Set(
-      sourceCrawlMonitorQuery.toLowerCase().match(/[a-z_]+_at|\bstatus\b/g),
+      sourceCrawlMonitorQuery
+        .toLowerCase()
+        .replace(/'[^']*'/g, '')
+        .replace(/\bas\s+[a-z_]+/g, '')
+        .replace(/\bfrom\s+source_crawls\b/, '')
+        .match(/[a-z_]+/g)
+        ?.filter((word) => !keywords.has(word)),
     );
     expect([...columns].sort()).toEqual([
       'finished_at',

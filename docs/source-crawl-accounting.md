@@ -288,7 +288,8 @@ rows.
 
 A timeout is dated by the crawl's start time, falling back to its finish time
 when no start was recorded. The watchdog stamps the finish time as it reaps, so
-a crawl recovered from an old backlog is not a new fault. A source that keeps
-timing out keeps producing recent rows and keeps the monitor degraded. The
-query reads only `status`, `started_at` and `finished_at`, the columns granted
+a crawl recovered from an old backlog is not a new fault. Only the watchdog and
+operator parent recovery write `timed_out`, for a crawl that was abandoned
+while running; a crawl that hits its limit and records its own failure is
+`failed` and does not affect the monitor. The query reads only `status`, `started_at` and `finished_at`, the columns granted
 to the monitor role.

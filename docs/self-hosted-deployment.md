@@ -147,8 +147,11 @@ own heartbeat; pod running status alone is not accepted as worker health.
 The monitor emits only queue/status counts and source-crawl aggregates. Its SQL
 never selects crawl identifiers, URLs, errors, or payloads; bind its reader role
 to protected aggregate-only views where supported, otherwise grant the exact
-column-level `SELECT` contract above. It fails on stale or timed-out
-provider work. Alert from the cluster's job-failure
+column-level `SELECT` contract above. It fails on stale running crawls or
+a crawl that started in the last 24 hours and timed out; the historical
+timed-out total is reported but does not fail it (see
+[source crawl accounting](source-crawl-accounting.md#deployment-monitor)).
+Alert from the cluster's job-failure
 metric and retain its logs under the deployment's normal restricted log policy.
 Establish queue-depth and provider-error alert thresholds from the isolated
 rehearsal; they are intentionally not guessed in the generic manifest.

@@ -2,8 +2,8 @@
  * How long a timed-out crawl counts as an actionable provider fault. Timed-out
  * rows are kept for audit, and recovering a backlog adds one per stale crawl,
  * so the monitor alerts on the crawls that started inside this window rather
- * than on every timeout in history. A day covers a daily operator look; a
- * source that keeps timing out keeps producing fresh rows and stays visible.
+ * than on every timeout in history. A day covers a daily operator look, and
+ * crawls that keep being abandoned keep producing fresh rows.
  */
 export const SOURCE_CRAWL_TIMEOUT_ALERT_WINDOW_MS = 24 * 60 * 60_000;
 
