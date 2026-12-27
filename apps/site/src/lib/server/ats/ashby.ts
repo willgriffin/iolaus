@@ -7,17 +7,18 @@
 // API key, which we do not hold for arbitrary employers.
 //
 // The required-question schema is, however, served unauthenticated by Ashby's
-// own hosted board: the posting page embeds the complete application form
-// definition in its SSR payload (`window.__appData`), the same public board
-// data their frontend hydrates from. We read that:
-//   GET https://jobs.ashbyhq.com/{board}/{jobId}
-//   → window.__appData.posting.applicationForm.formDefinition.sections[].fields[]
-// (We do NOT use the board's internal `non-user-graphql` endpoint: its
-// `applicationForm` field is a `FormRender` type that does not expose the form
-// definition, so replaying it would mean maintaining a reverse-engineered
-// selection set against an undocumented schema. The embedded SSR payload is the
-// same source, fully formed, and mirrors how opportunity-source-crawler already
-// reads `jobPostings` from the board page.)
+// own hosted board, the same public data their frontend renders the form from.
+// Two shapes have been observed, and we read both:
+//   1. GET https://jobs.ashbyhq.com/{board}/{jobId}
+//      → window.__appData.posting.applicationForm.formDefinition.sections[].fields[]
+//      (embedded SSR payload; Ashby stopped embedding the form in late 2026).
+//   2. POST https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting
+//      → jobPosting.applicationForm.sections[].fieldEntries[]
+//      (the query the board page itself sends after render). We send the
+//      smallest selection that yields each field's path, title, type and
+//      required flag, so a schema change elsewhere in the type cannot break it.
+// The second is an undocumented endpoint, so it is only the fallback and every
+// failure degrades to "no schema" rather than an error.
 //
 // The live POST is intentionally a guarded stub: Ashby's certified submission
 // path (endpoint + wire format) is not pinned, so it refuses rather than risk a
@@ -36,6 +37,9 @@ import type {
 } from './types.js';
 
 const ASHBY_HOST = 'jobs.ashbyhq.com';
+
+/** Bound each board request so a stalled connection cannot hold packet generation. */
+const ASHBY_REQUEST_TIMEOUT_MS = 15_000;
 
 /** ATS question types that carry a file artifact rather than a scalar answer. */
 const FILE_QUESTION_TYPES = new Set(['File']);
@@ -64,6 +68,36 @@ interface AshbyFormSection {
 interface AshbyApplicationForm {
   formDefinition?: { sections?: AshbyFormSection[] };
 }
+
+interface AshbyRenderedFieldEntry {
+  field?: AshbyFieldDef;
+  isRequired?: unknown;
+  isHidden?: unknown;
+}
+
+interface AshbyRenderedSection {
+  fieldEntries?: AshbyRenderedFieldEntry[];
+  isHidden?: unknown;
+}
+
+const ASHBY_FORM_QUERY = `query ApiJobPosting($organizationHostedJobsPageName: String!, $jobPostingId: String!) {
+  jobPosting(
+    organizationHostedJobsPageName: $organizationHostedJobsPageName
+    jobPostingId: $jobPostingId
+  ) {
+    id
+    applicationForm {
+      sections {
+        isHidden
+        fieldEntries {
+          field
+          isRequired
+          isHidden
+        }
+      }
+    }
+  }
+}`;
 
 export interface AshbyUrlParts {
   boardToken: string;
@@ -165,20 +199,111 @@ export function extractAshbyQuestions(html: unknown): AtsFormQuestion[] | null {
   const questions: AtsFormQuestion[] = [];
   for (const section of sections) {
     for (const formField of section.fields ?? []) {
-      const def = formField.field ?? {};
-      // The `path` is the wire submission key (e.g. `_systemfield_resume` or a
-      // custom-field UUID); fall back to the field id only if path is absent.
-      const id = stringValue(def.path) || stringValue(def.id);
-      if (!id) continue;
-      questions.push({
-        id,
-        label: stringValue(def.title) || stringValue(def.humanReadablePath),
-        required: formField.isRequired === true,
-        type: stringValue(def.type) || 'String',
-      });
+      const question = questionFromField(
+        formField.field ?? {},
+        formField.isRequired,
+      );
+      if (question) questions.push(question);
     }
   }
   return questions;
+}
+
+function questionFromField(
+  def: AshbyFieldDef,
+  isRequired: unknown,
+): AtsFormQuestion | null {
+  // The `path` is the wire submission key (e.g. `_systemfield_resume` or a
+  // custom-field UUID); fall back to the field id only if path is absent.
+  const id = stringValue(def.path) || stringValue(def.id);
+  if (!id) return null;
+  return {
+    id,
+    label: stringValue(def.title) || stringValue(def.humanReadablePath),
+    required: isRequired === true,
+    type: stringValue(def.type) || 'String',
+  };
+}
+
+/**
+ * Pull the application form questions out of the board's `ApiJobPosting`
+ * response. Hidden sections and entries are not shown to the applicant and are
+ * left out. Returns null when the response carries no application form. Pure.
+ */
+export function extractAshbyQuestionsFromPosting(
+  payload: unknown,
+): AtsFormQuestion[] | null {
+  const sections = (
+    payload as {
+      data?: {
+        jobPosting?: {
+          applicationForm?: { sections?: AshbyRenderedSection[] } | null;
+        } | null;
+      };
+    } | null
+  )?.data?.jobPosting?.applicationForm?.sections;
+  if (!Array.isArray(sections)) return null;
+
+  const questions: AtsFormQuestion[] = [];
+  for (const section of sections) {
+    if (section?.isHidden === true) continue;
+    for (const entry of section?.fieldEntries ?? []) {
+      if (entry?.isHidden === true) continue;
+      const question = questionFromField(entry?.field ?? {}, entry?.isRequired);
+      if (question) questions.push(question);
+    }
+  }
+  return questions;
+}
+
+async function fetchQuestionsFromPostingPage(
+  parts: AshbyUrlParts,
+  fetchImpl: FetchLike,
+): Promise<AtsFormQuestion[] | null> {
+  try {
+    const response = await fetchImpl(postingPageUrl(parts), {
+      headers: { accept: 'text/html' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(ASHBY_REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    return extractAshbyQuestions(await response.text());
+  } catch {
+    return null;
+  }
+}
+
+async function fetchQuestionsFromBoardQuery(
+  parts: AshbyUrlParts,
+  fetchImpl: FetchLike,
+): Promise<AtsFormQuestion[] | null> {
+  try {
+    const response = await fetchImpl(
+      `https://${ASHBY_HOST}/api/non-user-graphql?op=ApiJobPosting`,
+      {
+        body: JSON.stringify({
+          operationName: 'ApiJobPosting',
+          query: ASHBY_FORM_QUERY,
+          variables: {
+            jobPostingId: parts.jobId,
+            organizationHostedJobsPageName: parts.boardToken,
+          },
+        }),
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+        },
+        method: 'POST',
+        // The board is a fixed first-party host; never follow it elsewhere.
+        redirect: 'error',
+        signal: AbortSignal.timeout(ASHBY_REQUEST_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return null;
+    return extractAshbyQuestionsFromPosting(JSON.parse(await response.text()));
+  } catch {
+    return null;
+  }
 }
 
 async function fetchFormSchema(
@@ -188,25 +313,16 @@ async function fetchFormSchema(
   if (!parts) return null;
   const fetchImpl: FetchLike = input.fetchImpl ?? fetch;
 
-  let response: Awaited<ReturnType<FetchLike>>;
-  try {
-    response = await fetchImpl(postingPageUrl(parts), {
-      headers: { accept: 'text/html' },
-      redirect: 'follow',
-    });
-  } catch {
-    return null;
+  // An empty question list from the page is not a schema: fall through so
+  // the board query can supply the real form.
+  const embedded = await fetchQuestionsFromPostingPage(parts, fetchImpl);
+  let questions = embedded;
+  if (!embedded?.length) {
+    // Likewise an empty board result (no visible fields, or field keys this
+    // adapter no longer recognizes) must not pass as "the form asks nothing".
+    const rendered = await fetchQuestionsFromBoardQuery(parts, fetchImpl);
+    if (rendered?.length) questions = rendered;
   }
-  if (!response.ok) return null;
-
-  let html: string;
-  try {
-    html = await response.text();
-  } catch {
-    return null;
-  }
-
-  const questions = extractAshbyQuestions(html);
   if (!questions) return null;
 
   return {

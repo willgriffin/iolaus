@@ -104,12 +104,16 @@ When a required ATS question has no answer:
 - **Ashby (dry-run landed):** Ashby has **no** unauthenticated public form-schema
   API — the public posting API carries metadata only, and the documented
   `jobPosting.info` form definition requires the employer's API key. The
-  required-question schema is instead read from the hosted posting page's
-  embedded SSR payload (`GET jobs.ashbyhq.com/{board}/{jobId}` →
-  `window.__appData.posting.applicationForm.formDefinition`), the same
-  unauthenticated board data their frontend hydrates from. The board's internal
-  `non-user-graphql` endpoint is deliberately avoided: its `applicationForm`
-  field is a `FormRender` type that does not expose the form definition. Payload
+  required-question schema is instead read from the hosted board, the same
+  unauthenticated data their frontend renders the form from: first the posting
+  page's embedded SSR payload (`GET jobs.ashbyhq.com/{board}/{jobId}` →
+  `window.__appData.posting.applicationForm.formDefinition`), and, because
+  Ashby stopped embedding the form there in late 2026, otherwise the query the
+  board page sends itself (`POST jobs.ashbyhq.com/api/non-user-graphql`,
+  `ApiJobPosting` → `jobPosting.applicationForm.sections[].fieldEntries[]`)
+  with the smallest selection that yields each visible field's path, title,
+  type and required flag. That endpoint is undocumented, so any failure
+  degrades to an application without a question schema. Payload
   shape mirrors Greenhouse; `submit()` is a guarded stub (live endpoint + wire
   format unpinned — a live-blocker).
 - **Lever (dry-run landed):** like Ashby, Lever's public postings API
