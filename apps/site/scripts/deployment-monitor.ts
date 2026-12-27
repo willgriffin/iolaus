@@ -4,6 +4,7 @@ import { getDbConfig } from '../src/lib/server/db.js';
 import { projectDeploymentMonitor } from '../src/lib/server/deployment-monitor.js';
 import {
   jobMonitorQuery,
+  sourceCrawlMonitorParameters,
   sourceCrawlMonitorQuery,
 } from '../src/lib/server/deployment-monitor-query.js';
 import { OPPORTUNITY_INTELLIGENCE_QUEUE } from '../src/lib/server/opportunity-intelligence-job-schema.js';
@@ -21,13 +22,12 @@ const queues = [
 ];
 const placeholders = queues.map(() => '?').join(', ');
 const database = await resolveDatabase(getDbConfig());
-const sourceCrawlDeadline = new Date(Date.now() - SOURCE_CRAWL_TIMEOUT_MS);
 // This is deliberately aggregate-only: the monitor database role is permitted
 // to observe queue health, never crawl identifiers, URLs, errors, or payloads.
 const [sourceCrawls, jobs] = await Promise.all([
   database.query(
     sourceCrawlMonitorQuery,
-    [sourceCrawlDeadline, sourceCrawlDeadline],
+    sourceCrawlMonitorParameters(new Date(), SOURCE_CRAWL_TIMEOUT_MS),
   ),
   database.query(
     jobMonitorQuery(placeholders),
@@ -46,6 +46,7 @@ const report = projectDeploymentMonitor({
     queued: Number(sourceCrawls.rows?.[0]?.queued) || 0,
     staleRunning: Number(sourceCrawls.rows?.[0]?.stale_running) || 0,
     timedOut: Number(sourceCrawls.rows?.[0]?.timed_out) || 0,
+    timedOutRecent: Number(sourceCrawls.rows?.[0]?.timed_out_recent) || 0,
   },
 });
 console.log(JSON.stringify(report));

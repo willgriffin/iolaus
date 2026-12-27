@@ -275,3 +275,20 @@ reconciliation proves `pendingCount=0` does it set the parent to `timed_out`
 with an operator reason and finish timestamp. It never changes item outcomes,
 assigns an Opportunity, attributes success, or mutates the job. An exact retry
 returns the recorded repair result without another mutation.
+
+## Deployment monitor
+
+`apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and
+exits non-zero when its status is `degraded`. It is degraded when any crawl is
+stale running, or when a crawl that started in the last 24 hours timed out
+(`timedOutRecent`). `timedOut` is the total of timed-out crawls kept for audit;
+it is informational and does not change the status, because recovering a
+backlog marks each stale crawl timed out and no later crawl can clear those
+rows.
+
+A timeout is dated by the crawl's start time, falling back to its finish time
+when no start was recorded. The watchdog stamps the finish time as it reaps, so
+a crawl recovered from an old backlog is not a new fault. A source that keeps
+timing out keeps producing recent rows and keeps the monitor degraded. The
+query reads only `status`, `started_at` and `finished_at`, the columns granted
+to the monitor role.
