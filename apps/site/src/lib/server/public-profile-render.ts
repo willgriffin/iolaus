@@ -244,10 +244,11 @@ function link(label: string, url: string): string {
  * The document is one table so that Chromium repeats the `<thead>` running
  * header (name, left) at the top of every printed page; the masthead on page
  * one sits over the first instance with its own background so the name is not
- * shown twice there.  `.keep` wraps a heading with its date line and summary
- * so a heading never ends a page alone, while bullet lists are free to flow
- * across pages.  Section order (summary, skills, experience, education,
- * additional) and the type hierarchy are mirrored by `PublicProfileResume.svelte`.
+ * shown twice there.  `.keep` wraps a heading with its date line and summary,
+ * and a project's name with its summary, so neither ends a page alone or
+ * splits across pages, while bullet lists are free to flow across pages.
+ * Section order (summary, skills, experience, education, additional) and the
+ * type hierarchy are mirrored by `PublicProfileResume.svelte`.
  */
 export function renderPublicProfileBody(
   snapshot: PublicProfileSnapshotV1,
@@ -283,7 +284,7 @@ export function renderPublicProfileBody(
           ? `<ul class="projects">${position.projects
               .map((project) => {
                 const url = safePublicUrl(project.url);
-                return `<li><strong>${url ? link(project.name, url) : text(project.name)}</strong>${project.summary ? ` <span class="dash" aria-hidden="true">—</span> ${text(project.summary)}` : ''}${bullets(project.bullets)}</li>`;
+                return `<li><div class="keep"><strong>${url ? link(project.name, url) : text(project.name)}</strong>${project.summary ? ` <span class="dash" aria-hidden="true">—</span> ${text(project.summary)}` : ''}</div>${bullets(project.bullets)}</li>`;
               })
               .join('')}</ul>`
           : ''
@@ -370,7 +371,8 @@ export function renderPublicProfileHtml(
   /* En dash: inside the embedded latin subset, so no fallback face is needed. */
   ul ul li::before { content:"\\2013"; }
   ul.projects { padding-left:1.1em; margin-top:3pt; border-left:1px solid var(--profile-rule); }
-  /* A project item holds a sub-list, so it may paginate; the first bullet stays with the project line. */
+  /* A project item holds a sub-list, so it may paginate between bullets. Its name and summary sit in a
+     .keep block so they never split across pages, and the first bullet stays with that block. */
   ul.projects > li { padding-left:0; break-inside:auto; }
   ul.projects > li > ul { break-before:avoid; }
   ul.projects > li::before { content:none; }

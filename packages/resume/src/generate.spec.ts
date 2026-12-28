@@ -248,6 +248,36 @@ describe('renderResume', () => {
     expect(html).toContain('<h4>Internal Tool</h4>');
   });
 
+  it('keeps a project summary whole and attached to what follows it in print', () => {
+    const projectSource = JSON.parse(JSON.stringify(source)) as ResumeSource;
+    const position = projectSource.experience.positions[0];
+    if (!position) throw new Error('expected fixture position');
+    position.projects = [
+      {
+        achievements: [],
+        id: 'sdk',
+        name: 'Platform SDK',
+        summary: 'A summary long enough to wrap over several printed lines.',
+      },
+    ];
+
+    const html = renderResumeHtml(
+      projectSource.profile,
+      projectSource.experience,
+      projectSource.skills,
+    );
+    expect(html).toContain(
+      '<p class="project-summary">A summary long enough to wrap over several printed lines.</p>',
+    );
+    const rule = html.match(/\.project-summary \{[^}]*\}/u)?.[0] ?? '';
+    expect(rule).toContain('break-inside: avoid;');
+    expect(rule).toContain('break-after: avoid;');
+    // The project name already stays with the line after it.
+    expect(html.match(/\.project h4 \{[^}]*\}/u)?.[0]).toContain(
+      'break-after: avoid;',
+    );
+  });
+
   it('omits the skills section when hideSkills is set', () => {
     const html = renderResumeHtml(
       source.profile,
