@@ -609,6 +609,159 @@ describe('createAdminRecord combo fields', () => {
     expect(tags.create).not.toHaveBeenCalled();
   });
 
+  it('tells apart tags whose context, name and slug all read the same', async () => {
+    const resource: AdminResource = {
+      className: 'AchievementTag',
+      description: '',
+      fields: [
+        {
+          combo: {
+            allowCreate: false,
+            className: 'Tag',
+            displayKeys: ['context', 'name', 'slug'],
+            labelKey: 'name',
+            valueKey: 'id',
+          },
+          key: 'tagId',
+          kind: 'combo',
+          label: 'Tag',
+        },
+      ],
+      icon: 'tag',
+      label: 'Achievement tags',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'achievement tag',
+      slug: 'achievement-tags',
+      tableColumns: ['tagId'],
+    };
+    const tags = mockCollection([
+      { context: 'skill', id: 'aaaaaaaa-1111', name: 'Vue.js', slug: 'vue' },
+      { context: 'skill', id: 'bbbbbbbb-2222', name: 'vue.js', slug: 'vue' },
+      { context: 'skill', id: 'cccccccc-3333', name: 'Svelte', slug: 'svelte' },
+    ]);
+    const joins = mockCollection();
+    smrtMock.collections.set('Tag', tags);
+    smrtMock.collections.set('AchievementTag', joins);
+
+    const options = (await listComboOptions(resource)).tagId;
+    expect(options.map((option) => option.label)).toEqual([
+      'skill · Vue.js · vue · #aaaaaaaa',
+      'skill · vue.js · vue · #bbbbbbbb',
+      'skill · Svelte · svelte',
+    ]);
+    expect(new Set(options.map((option) => option.label)).size).toBe(3);
+
+    // Picking the second look-alike attaches the second tag, not the first.
+    const form = new FormData();
+    form.set('tagId', 'skill · vue.js · vue · #bbbbbbbb');
+    await createAdminRecord(resource, form);
+    expect(joins.created[0]).toMatchObject({ tagId: 'bbbbbbbb-2222' });
+
+    // A stored id still resolves to itself, as on an unchanged edit form.
+    const byId = new FormData();
+    byId.set('tagId', 'bbbbbbbb-2222');
+    await createAdminRecord(resource, byId);
+    expect(joins.created[1]).toMatchObject({ tagId: 'bbbbbbbb-2222' });
+    expect(tags.create).not.toHaveBeenCalled();
+  });
+
+  it('lists tags in the form select by context, name and slug', async () => {
+    const tags = mockCollection([
+      { context: 'skill', id: 'aaaaaaaa-1111', name: 'Vue.js', slug: 'vue' },
+      {
+        context: 'domain',
+        id: 'bbbbbbbb-2222',
+        name: 'Vue.js',
+        slug: 'vue-js',
+      },
+      {
+        context: 'domain',
+        id: 'cccccccc-3333',
+        name: 'Vue.js',
+        slug: 'vue-js',
+      },
+    ]);
+    smrtMock.collections.set('Tag', tags);
+
+    const options = await listReferenceOptions({
+      className: 'AchievementTag',
+      description: '',
+      fields: [
+        {
+          combo: {
+            allowCreate: false,
+            className: 'Tag',
+            displayKeys: ['context', 'name', 'slug'],
+            labelKey: 'name',
+            valueKey: 'id',
+          },
+          key: 'tagId',
+          kind: 'combo',
+          label: 'Tag',
+        },
+      ],
+      icon: 'tag',
+      label: 'Achievement tags',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'achievement tag',
+      slug: 'achievement-tags',
+      tableColumns: ['tagId'],
+    });
+
+    expect(options.tagId.map((option) => [option.label, option.value])).toEqual(
+      [
+        ['domain · Vue.js · vue-js · #bbbbbbbb', 'bbbbbbbb-2222'],
+        ['domain · Vue.js · vue-js · #cccccccc', 'cccccccc-3333'],
+        ['skill · Vue.js · vue', 'aaaaaaaa-1111'],
+      ],
+    );
+  });
+
+  it('never creates a record named after a stale look-alike label', async () => {
+    const resource: AdminResource = {
+      className: 'Opportunity',
+      description: '',
+      fields: [
+        {
+          combo: { className: 'Company', labelKey: 'name' },
+          key: 'companyId',
+          kind: 'combo',
+          label: 'Company',
+        },
+      ],
+      icon: 'briefcase',
+      label: 'Opportunities',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'Opportunity',
+      slug: 'opportunities',
+      tableColumns: ['companyId'],
+    };
+    // The form offered "Acme · #aaaaaaaa" while two companies were named
+    // Acme; the other one has since been renamed.
+    const companies = mockCollection([
+      { id: 'aaaaaaaa-1111', name: 'Acme' },
+      { id: 'bbbbbbbb-2222', name: 'Acme Holdings' },
+    ]);
+    const opportunities = mockCollection();
+    smrtMock.collections.set('Company', companies);
+    smrtMock.collections.set('Opportunity', opportunities);
+
+    const survivor = new FormData();
+    survivor.set('companyId', 'Acme · #aaaaaaaa');
+    await createAdminRecord(resource, survivor);
+    expect(opportunities.created[0]).toMatchObject({
+      companyId: 'aaaaaaaa-1111',
+    });
+
+    const gone = new FormData();
+    gone.set('companyId', 'Acme · #cccccccc');
+    await expect(createAdminRecord(resource, gone)).rejects.toMatchObject({
+      body: { message: 'Company not found: Acme · #cccccccc' },
+      status: 400,
+    });
+    expect(companies.create).not.toHaveBeenCalled();
+  });
+
   it('loads reference labels and canonical hrefs for resource fields', async () => {
     const sources = mockCollection([{ id: 'source-1', name: 'Greenhouse' }]);
     smrtMock.collections.set('Source', sources);

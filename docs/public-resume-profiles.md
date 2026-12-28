@@ -14,6 +14,19 @@ anonymous delivery must resolve the current published revision through the
 application and must never expose an object-store URL. Pages and downloads use
 `Cache-Control: no-store` in the first release. The routes are `noindex`.
 
+## Preparing an update
+
+A first prepare starts with every contact field off and every section on. An
+update starts from the version the owner last reviewed: the prepared preview
+awaiting review, else the published revision. A revision stores its snapshot
+and not the choices that shaped it, so the form reads them back from the
+snapshot. A contact field starts on only when that version carried it, and a
+section starts on only when that version showed entries in it; a section that
+was on but had nothing to show starts off. An unpublished profile with no
+preview awaiting review starts from the first-prepare defaults. The PDF tailoring choice is not stored with a
+revision and is picked again on each prepare. The `public_profile_status`
+result carries the same choices as `previousVisibility`.
+
 ## Shaping the PDF with a tailoring config
 
 The page has no length limit; the PDF does. When preparing a revision the owner
