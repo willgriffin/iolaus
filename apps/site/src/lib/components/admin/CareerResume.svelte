@@ -267,17 +267,19 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
 {#snippet recordActions(entry: Entry)}
   {@const presentation = entry.record.presentation}
   {@const manuallyExcluded = presentation?.manuallyExcluded === true}
+  <!-- A record hidden only through its parent has nothing of its own to switch: hiding it here would keep it hidden after the parent is shown again. -->
+  {@const hiddenOnlyWithParent = presentation?.hiddenWithParent === true && !manuallyExcluded}
   {@const visibilityLabel = entry.section.key === 'profile'
     ? manuallyExcluded ? 'Show summary on resume' : 'Hide summary from resume'
     : manuallyExcluded ? 'Show on resume' : 'Hide from resume'}
   <div class="record-actions">
     <button id={'resume-record-' + entry.section.key + '-' + entry.record.id} class="record-action" type="button" aria-label={'Edit ' + (presentation?.title || entry.section.label)} title={'Edit ' + (presentation?.title || entry.section.label)} onclick={(event) => openEditor(entry, event)} disabled={saving}><Pencil size={18} aria-hidden="true" /></button>
-    <form method="POST" action="?/visibility" use:enhance={visibilitySubmit}>
+    {#if !hiddenOnlyWithParent}<form method="POST" action="?/visibility" use:enhance={visibilitySubmit}>
       <input type="hidden" name="section" value={entry.section.key} />
       <input type="hidden" name="id" value={entry.record.id} />
       <input type="hidden" name="visibility" value={manuallyExcluded ? 'visible' : 'hidden'} />
       <button class="record-action" type="submit" aria-label={visibilityLabel} title={visibilityLabel} onclick={() => { activeGroup = groupFor(entry); }} disabled={saving}>{#if manuallyExcluded}<Eye size={18} aria-hidden="true" />{:else}<EyeOff size={18} aria-hidden="true" />{/if}</button>
-    </form>
+    </form>{/if}
   </div>
 {/snippet}
 

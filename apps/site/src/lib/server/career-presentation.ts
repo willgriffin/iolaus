@@ -19,6 +19,8 @@ export interface CareerRecordPresentation {
   preview: string;
   inResume: boolean | null;
   manuallyExcluded?: boolean;
+  /** Hidden only because its experience or project is switched off. */
+  hiddenWithParent?: boolean;
   hiddenReason?: string;
   parentExperienceId?: string;
   parentProjectId?: string;
@@ -171,6 +173,8 @@ export function buildCareerPresentation(
       preview: short(text(row.summary)),
       kind: 'Project',
       inResume,
+      hiddenWithParent:
+        (inResume === false && hiddenWithExperience) || undefined,
       parentExperienceId: parent ? text(parent.id) : undefined,
       hiddenReason:
         inResume === false
@@ -227,6 +231,9 @@ export function buildCareerPresentation(
         preview: short(text(row.body)),
         kind: key === 'achievements' ? 'Achievement' : 'Responsibility',
         inResume,
+        hiddenWithParent:
+          (inResume === false && (hiddenWithExperience || hiddenWithProject)) ||
+          undefined,
         parentExperienceId: experience ? text(experience.id) : undefined,
         parentProjectId: project ? text(project.id) : undefined,
         dutySectionTitle:
