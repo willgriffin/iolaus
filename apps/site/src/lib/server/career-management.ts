@@ -29,7 +29,8 @@ type CareerField = {
 type SectionSpec = {
   className: string;
   label: string;
-  href: string;
+  /** The admin resource page for this record type; null when it has none. */
+  href: string | null;
   fields: readonly CareerField[];
 };
 export const CAREER_EDIT_SECTIONS = {
@@ -49,7 +50,7 @@ export const CAREER_EDIT_SECTIONS = {
   experiences: {
     className: 'Experience',
     label: 'Experience',
-    href: '/admin/experiences',
+    href: '/admin/experience',
     fields: [
       { key: 'summary', label: 'Experience summary', multiline: true },
       { key: 'url', label: 'Experience URL', type: 'url' },
@@ -97,7 +98,7 @@ export const CAREER_EDIT_SECTIONS = {
   other: {
     className: 'ResumeOtherRole',
     label: 'Other experience',
-    href: '/admin/resume-other-roles',
+    href: null,
     fields: [
       { key: 'role', label: 'Role' },
       { key: 'company', label: 'Company' },
@@ -134,7 +135,7 @@ export type CareerSectionKey = keyof typeof CAREER_EDIT_SECTIONS;
 export interface CareerEditorSection {
   key: CareerSectionKey;
   label: string;
-  href: string;
+  href: string | null;
   fields: readonly CareerField[];
   records: Array<{
     id: string;

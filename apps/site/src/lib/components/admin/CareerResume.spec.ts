@@ -46,6 +46,22 @@ describe('Resume progressive management', () => {
     expect(body).toContain('id="resume-tab-skills"');
     expect(body).not.toContain('Generate resume');
   });
+  it('offers no manage link for a section that has no admin page', () => {
+    const { body } = render(CareerResume, {
+      props: {
+        data: {
+          ...data,
+          sections: data.sections.map((section) =>
+            section.key === 'education' ? { ...section, href: null } : section,
+          ),
+        },
+      },
+    });
+    expect(body).not.toContain('href="/admin/education"');
+    expect(body).not.toContain('href="null"');
+    expect(body).not.toMatch(/<a[^>]*>Manage education/);
+    expect(body).toContain('href="/admin/candidate-profiles"');
+  });
   it('provides stable section focus targets even when a saved record leaves the default view', () => {
     const { body } = render(CareerResume, { props: { data } });
     expect(body).toContain('id="resume-hidden-education"');

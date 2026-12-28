@@ -44,6 +44,9 @@ const HIDDEN_WITH_PROJECT =
 const short = (value: string) =>
   value.length > 160 ? `${value.slice(0, 157)}…` : value;
 
+/** Skill memberships are the admin `skills` resource. */
+export const CAREER_SKILL_MEMBERSHIP_HREF = '/admin/skills';
+
 /** Presentation only: canonical assembly and record ownership remain in their existing services. */
 export function buildCareerPresentation(
   source: ResumeSource,
@@ -379,7 +382,7 @@ export function buildCareerPresentation(
       context:
         text(byId('skillCategories', member.categoryId)?.label) ||
         'Skill category',
-      href: '/admin/skill-category-members',
+      href: CAREER_SKILL_MEMBERSHIP_HREF,
     }));
   return { sections: enriched, skillExclusions, loadedComplete: complete };
 }

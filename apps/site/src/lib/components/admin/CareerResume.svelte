@@ -259,7 +259,7 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
       {/each}
       {#if localError}<p id="resume-editor-error" class="error" role="alert">{localError}</p>{/if}
       <div class="editor-actions"><button class="save" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button><button type="button" onclick={closeEditor} disabled={saving}>Cancel</button></div>
-      <a href={entry.section.href}>Manage detailed {entry.section.label.toLowerCase()} records</a>
+      {#if entry.section.href}<a href={entry.section.href}>Manage detailed {entry.section.label.toLowerCase()} records</a>{/if}
     </form>
   {/if}
 {/snippet}
@@ -373,7 +373,7 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
           {#each data.skillExclusions as skill (skill.id)}<div class="related-row readonly"><strong>{skill.title}</strong><p>{skill.context} · Excluded skill membership</p><a href={skill.href}>Manage inclusion in detailed records</a></div>{/each}
         {/if}
       </div>
-      <div class="manage-links">{#each data.sections.filter((section) => group.keys.includes(section.key)) as section (section.key)}<a href={section.href}>Manage {section.label.toLowerCase()}</a>{/each}{#if group.id === 'skills'}<a href="/admin/skills">Manage skills and memberships</a>{/if}</div>
+      <div class="manage-links">{#each data.sections.filter((section) => group.keys.includes(section.key)) as section (section.key)}{#if section.href}<a href={section.href}>Manage {section.label.toLowerCase()}</a>{/if}{/each}{#if group.id === 'skills'}<a href="/admin/skills">Manage skills and memberships</a>{/if}</div>
     </section>
   {/each}
   </div>

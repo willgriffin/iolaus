@@ -254,7 +254,7 @@ describe('Resume record presentation', () => {
         id: 'excluded-skill',
         title: 'Excluded skill',
         context: 'Languages',
-        href: '/admin/skill-category-members',
+        href: '/admin/skills',
       },
     ]);
   });
