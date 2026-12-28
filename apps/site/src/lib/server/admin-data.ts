@@ -293,13 +293,20 @@ function referenceFieldEntries(resource: AdminResource): ReferenceFieldEntry[] {
 function referenceOptionsFromRecords(
   reference: ReferenceFieldConfig,
   records: readonly AdminRecord[],
+  combo?: ComboFieldConfig,
 ): ReferenceOption[] {
+  // A picker whose field names the keys that tell its records apart (tags:
+  // context, name, slug) lists them by those keys, not by name alone.
+  const qualified = combo?.displayKeys
+    ? comboRecordLabels(combo, [...records])
+    : null;
   return records
     .map((record): ReferenceOption => {
       const value = stringRecordValue(record.id);
       return {
         href: referenceHref(reference, value),
-        label: referenceRecordLabel(reference, record),
+        label:
+          qualified?.get(record) || referenceRecordLabel(reference, record),
         value,
       };
     })
@@ -350,6 +357,7 @@ export async function listReferenceOptions(
               await (recordsByClass.get(
                 reference.className as string,
               ) as Promise<AdminRecord[]>),
+              field.combo,
             ),
           ] as const,
       ),
@@ -424,11 +432,10 @@ export async function listComboOptions(
         });
         return [
           field.key,
-          records
-            .map(serializeRecord)
-            .map((record) => ({
+          [...comboRecordLabels(combo, records.map(serializeRecord))]
+            .map(([record, label]) => ({
               fieldKey: field.key,
-              label: comboRecordLabel(combo, record),
+              label,
               value: String(record[combo.valueKey ?? 'id'] ?? record.id ?? ''),
             }))
             .filter((option) => option.label && option.value),
@@ -516,6 +523,35 @@ function comboRecordLabel(
   return values.join(' · ') || String(record.id ?? '');
 }
 
+/**
+ * Display labels for a picker, keyed by record. Records whose labels would
+ * read the same get a short id suffix, so every option names one record and
+ * the label submitted by the picker resolves back to the record that was
+ * picked.
+ */
+function comboRecordLabels(
+  combo: ComboFieldConfig,
+  records: AdminRecord[],
+): Map<AdminRecord, string> {
+  const counts = new Map<string, number>();
+  for (const record of records) {
+    const key = normalizeLabel(comboRecordLabel(combo, record));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return new Map(
+    records.map((record) => {
+      const label = comboRecordLabel(combo, record);
+      const id = String(record.id ?? '');
+      return [
+        record,
+        (counts.get(normalizeLabel(label)) ?? 0) > 1 && id && label !== id
+          ? `${label} · #${id.slice(0, 8)}`
+          : label,
+      ];
+    }),
+  );
+}
+
 function slugify(value: string): string {
   return value
     .toLowerCase()
@@ -582,21 +618,47 @@ async function resolveComboValue(
   })) as SmrtObject[];
   const serialized = records.map(serializeRecord);
   const normalizedRawValue = normalizeLabel(rawValue);
-  const existing = serialized.find((record) => {
-    const id = String(record.id ?? '');
-    const value = String(record[combo.valueKey ?? 'id'] ?? id);
-    const label = String(record[combo.labelKey] ?? '');
-    const displayLabel = comboRecordLabel(combo, record);
-    return (
-      id === rawValue ||
-      value === rawValue ||
-      normalizeLabel(label) === normalizedRawValue ||
-      normalizeLabel(displayLabel) === normalizedRawValue ||
-      normalizeLabel(value) === normalizedRawValue
-    );
-  });
+  const labels = comboRecordLabels(combo, serialized);
+  // A label the picker offered for a look-alike ends in a short id. The other
+  // look-alike may have been renamed or removed since the form was rendered,
+  // so after the exact pass the id part and the unsuffixed label are matched.
+  const offered = /^(.*) · #([^\s·#]{1,8})$/.exec(rawValue);
+  // An id or the exact label the picker offered names one record. Only when
+  // neither matches does a bare name or unqualified label pick the first
+  // record that carries it.
+  const existing =
+    serialized.find((record) => {
+      const id = String(record.id ?? '');
+      const value = String(record[combo.valueKey ?? 'id'] ?? id);
+      return (
+        id === rawValue ||
+        value === rawValue ||
+        normalizeLabel(labels.get(record) ?? '') === normalizedRawValue
+      );
+    }) ??
+    (offered
+      ? serialized.find(
+          (record) =>
+            String(record.id ?? '').slice(0, 8) === offered[2] &&
+            normalizeLabel(comboRecordLabel(combo, record)) ===
+              normalizeLabel(offered[1]),
+        )
+      : undefined) ??
+    serialized.find((record) => {
+      const value = String(record[combo.valueKey ?? 'id'] ?? record.id ?? '');
+      const label = String(record[combo.labelKey] ?? '');
+      const displayLabel = comboRecordLabel(combo, record);
+      return (
+        normalizeLabel(label) === normalizedRawValue ||
+        normalizeLabel(displayLabel) === normalizedRawValue ||
+        normalizeLabel(value) === normalizedRawValue
+      );
+    });
 
   if (existing?.id) return existing;
+
+  // A picker label whose record is gone is never created as a new name.
+  if (offered) error(400, `${combo.className} not found: ${rawValue}`);
 
   if (combo.allowCreate === false) {
     error(400, `${combo.className} not found: ${rawValue}`);
