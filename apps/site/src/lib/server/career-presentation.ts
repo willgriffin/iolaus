@@ -35,6 +35,12 @@ export interface CareerSkillExclusion {
 const text = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
 const identity = (row: Row, key: string) => text(row[key]) || text(row.id);
+/** The owner turned this record off; that is a known state, not a loading gap. */
+const hiddenByChoice = (row: Row | undefined) => row?.useOnResume === false;
+const HIDDEN_WITH_EXPERIENCE =
+  'Hidden because its experience is not shown on the resume.';
+const HIDDEN_WITH_PROJECT =
+  'Hidden because its project is not shown on the resume.';
 const short = (value: string) =>
   value.length > 160 ? `${value.slice(0, 157)}…` : value;
 
@@ -118,7 +124,7 @@ export function buildCareerPresentation(
       ? null
       : position
         ? true
-        : complete && (!role || !company)
+        : hiddenByChoice(row) || (complete && (!role || !company))
           ? false
           : null;
     metadata.set(`experiences:${row.id}`, {
@@ -145,13 +151,17 @@ export function buildCareerPresentation(
     const parentMeta = parent
       ? metadata.get(`experiences:${parent.id}`)
       : undefined;
+    const hiddenWithExperience =
+      hiddenByChoice(parent) && parentMeta?.inResume === false;
     const inResume = !unique('projects', 'projectKey', row)
       ? null
       : project
         ? true
-        : !complete || parentMeta?.inResume === null
-          ? null
-          : false;
+        : hiddenWithExperience || hiddenByChoice(row)
+          ? false
+          : !complete || parentMeta?.inResume === null
+            ? null
+            : false;
     metadata.set(`projects:${row.id}`, {
       title: text(row.name) || 'Untitled project',
       context: parentMeta?.title || 'No linked experience',
@@ -161,9 +171,11 @@ export function buildCareerPresentation(
       parentExperienceId: parent ? text(parent.id) : undefined,
       hiddenReason:
         inResume === false
-          ? parent
-            ? 'This project is not rendered under its linked experience.'
-            : 'Link this project to an experience in detailed records.'
+          ? hiddenWithExperience
+            ? HIDDEN_WITH_EXPERIENCE
+            : parent
+              ? 'This project is not rendered under its linked experience.'
+              : 'Link this project to an experience in detailed records.'
           : inResume === null
             ? 'Canonical membership is unavailable for the loaded data.'
             : undefined,
@@ -190,13 +202,19 @@ export function buildCareerPresentation(
       const rendered = (key === 'achievements' ? achievements : duties).has(
         text(row.id),
       );
+      const hiddenWithExperience =
+        hiddenByChoice(experience) && parentMeta?.inResume === false;
+      const hiddenWithProject =
+        hiddenByChoice(project) && projectMeta?.inResume === false;
       const inResume = rendered
         ? true
-        : !complete ||
-            parentMeta?.inResume === null ||
-            projectMeta?.inResume === null
-          ? null
-          : false;
+        : hiddenWithExperience || hiddenWithProject
+          ? false
+          : !complete ||
+              parentMeta?.inResume === null ||
+              projectMeta?.inResume === null
+            ? null
+            : false;
       metadata.set(`${key}:${row.id}`, {
         title:
           text(row.title) ||
@@ -212,7 +230,11 @@ export function buildCareerPresentation(
           key === 'duties' ? text(row.title) || undefined : undefined,
         hiddenReason:
           inResume === false
-            ? 'Not rendered at its current placement or relationship. Manage placement in detailed records.'
+            ? hiddenWithExperience
+              ? HIDDEN_WITH_EXPERIENCE
+              : hiddenWithProject
+                ? HIDDEN_WITH_PROJECT
+                : 'Not rendered at its current placement or relationship. Manage placement in detailed records.'
             : inResume === null
               ? 'Canonical membership is unavailable for the loaded data.'
               : undefined,
