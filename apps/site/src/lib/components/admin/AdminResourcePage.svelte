@@ -28,6 +28,7 @@ import { getContext, onDestroy, onMount, untrack } from 'svelte';
 import { enhance } from '$app/forms';
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
+import { formatAdminDate } from '$lib/admin/date-display';
 import {
   ADMIN_DOCK_CONTEXT,
   type AdminDockApi,
@@ -572,6 +573,15 @@ const datetimeColumns = $derived(
   ),
 );
 
+// Calendar dates: shown as the stored day, never shifted by the viewer's zone.
+const dateOnlyColumns = $derived(
+  new Set(
+    data.resource.fields
+      .filter((field: ResourceField) => field.kind === 'date')
+      .map((field: ResourceField) => field.key),
+  ),
+);
+
 $effect(() => {
   const context = {
     comboOptions: data.comboOptions,
@@ -1059,6 +1069,8 @@ function displayTitle(record: AdminRecord, key: string): string | undefined {
   if (!isDateColumn(key)) return undefined;
 
   const date = parseDateValue(record[key]);
+  if (date && dateOnlyColumns.has(key))
+    return formatAdminDate(date, { dateOnly: true });
   return date?.toLocaleString();
 }
 
