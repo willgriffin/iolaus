@@ -206,6 +206,46 @@ describe('public profile PDF tailoring', () => {
     ]);
   });
 
+  it('never shows an item the page truncated or dropped', () => {
+    const long = JSON.parse(JSON.stringify(source)) as ResumeSource;
+    const lead = long.experience.positions[0];
+    lead.duties = Array.from({ length: 10 }, (_, i) => ({ body: `Duty ${i}` }));
+    lead.achievements = Array.from({ length: 25 }, (_, i) =>
+      achievement(`Win ${i}`),
+    );
+    // Incomplete on the page (no end date), so it is not published at all.
+    long.experience.positions[1].end = '';
+    const published = projectPublicProfileSnapshot({
+      source: long,
+      visibility: all,
+    });
+    expect(published.experience).toHaveLength(1);
+    expect(published.experience[0].bullets).toHaveLength(30);
+    const shaped = projectPublicProfilePdfSnapshot({
+      source: long,
+      visibility: all,
+      tailoring: {
+        includeDuties: false,
+        compactExperienceIds: ['analyst'],
+        pinnedAchievementTitles: { lead: ['Win 24'] },
+      },
+    });
+    const allowed = new Set(published.experience[0].bullets);
+    expect(shaped.experience[0].bullets).toHaveLength(20);
+    for (const bullet of shaped.experience[0].bullets)
+      expect(allowed).toContain(bullet);
+    expect(shaped.other).toEqual(published.other);
+  });
+
+  it('treats a null config key as absent', () => {
+    expect(
+      pdf({
+        includePositionIds: null,
+        maxAchievementsPerPosition: null,
+      } as never),
+    ).toEqual(full);
+  });
+
   it('refuses a config key of the wrong shape instead of selecting nothing', () => {
     expect(() =>
       pdf({ droppedAchievementTitles: { lead: 7 } } as never),

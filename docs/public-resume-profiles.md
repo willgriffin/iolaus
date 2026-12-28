@@ -24,8 +24,10 @@ that revision is rendered from the record after the config's selection and
 caps. With no config picked, no tailoring runs and the PDF is the full record.
 
 - The tailored record passes through the same allowlisted projection, section
-  visibility and contact choices as the snapshot, so the PDF can only select
-  from what the page publishes.
+  visibility and contact choices as the snapshot, and is then limited to the
+  positions, bullets, projects, education, skills and additional entries the
+  snapshot carries. The PDF can only select from what the page publishes, even
+  for a record longer than the snapshot's own limits.
 - Selection and cap keys apply (`include*`/`exclude*` lists, `max*` caps,
   `pinnedAchievementTitles`, `droppedAchievementTitles`, `includeDuties`,
   `hideOtherExperience`, `hideSkills`, `emphasizeTags`, `excludeTags`,
@@ -36,7 +38,7 @@ caps. With no config picked, no tailoring runs and the PDF is the full record.
 - A position whose bullets are all removed stays in the PDF as its heading and
   blurb. Use `excludeExperienceIds` to remove a position. A project with no
   bullets prints as its name and summary.
-- A config key of the wrong shape is refused; a missing, inactive or foreign
+- A config key of the wrong shape is refused (a `null` key counts as absent); a missing, inactive or foreign
   config is refused before anything is reserved or rendered.
 
 Known limits of the existing knobs on this path: a cap of `0` means unlimited,

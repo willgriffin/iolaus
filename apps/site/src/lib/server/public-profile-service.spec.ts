@@ -380,6 +380,7 @@ describe('public profile PDF tailoring on prepare', () => {
   it.each([
     ['missing or foreign', null],
     ['inactive', { ...config, active: false }],
+    ['inactive (SQLite 0)', { ...config, active: 0 }],
   ])('refuses a %s tailoring config before reserving or rendering', async (_label, found) => {
     mocks.tailoring.mockResolvedValue(found);
     await expect(

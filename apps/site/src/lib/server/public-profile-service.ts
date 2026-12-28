@@ -139,6 +139,7 @@ export async function getPublicProfileManager(
         await getCollection('ResumeTailoringConfig')
       ).list({
         where: { ...candidateProfileWhere(subject), active: true },
+        orderBy: 'name ASC',
         limit: 1000,
       })
     )
@@ -147,7 +148,8 @@ export async function getPublicProfileManager(
         (record) =>
           record.tenantId === subject.tenantId &&
           record.ownerUserId === subject.userId &&
-          record.active === true &&
+          record.active !== false &&
+          record.active !== 0 &&
           profileIds.has(String(record.candidateProfileId)),
       )
       .map((record) => ({
@@ -232,18 +234,18 @@ export async function preparePublicProfile(
     };
     let pdfSnapshot: PublicProfileSnapshotV1 | undefined;
     if (tailoring) {
+      let projected: PublicProfileSnapshotV1;
       try {
-        pdfSnapshot = publicProfileSnapshotSchema.parse(
-          projectPublicProfilePdfSnapshot({
-            source,
-            visibility: parsed.visibility,
-            contacts,
-            tailoring: tailoring.config ?? {},
-          }),
-        );
+        projected = projectPublicProfilePdfSnapshot({
+          source,
+          visibility: parsed.visibility,
+          contacts,
+          tailoring: tailoring.config ?? {},
+        });
       } catch {
         error(400, 'This tailoring config could not be applied to the PDF.');
       }
+      pdfSnapshot = publicProfileSnapshotSchema.parse(projected);
     }
     const identity = await (await store()).reserve(subject, parsed.handle);
     const recent = await (await store()).listRevisions(subject);
