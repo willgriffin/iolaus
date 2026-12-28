@@ -6,11 +6,50 @@ candidate profile, then explicitly publishes an allowlisted immutable snapshot.
 Private edits, tailored application resumes, and changing the active workspace
 do not change an already published revision.
 
-The anonymous HTML page and PDF are derived from the same stored snapshot. The
+The anonymous HTML page, the public API and the assistant read the stored
+snapshot. The PDF is rendered once, at preparation, and stored with its hash
+and size. By default it is rendered from that same snapshot. The
 PDF is stored privately at `public-profiles/<identity-id>/<revision-id>/resume.pdf`;
 anonymous delivery must resolve the current published revision through the
 application and must never expose an object-store URL. Pages and downloads use
 `Cache-Control: no-store` in the first release. The routes are `noindex`.
+
+## Shaping the PDF with a tailoring config
+
+The page has no length limit; the PDF does. When preparing a revision the owner
+may pick one active tailoring config of the selected candidate profile
+(`pdfTailoringId`). The stored snapshot is unchanged by that choice: the page,
+the public API and the assistant keep the full visible record. Only the PDF of
+that revision is rendered from the record after the config's selection and
+caps. With no config picked, no tailoring runs and the PDF is the full record.
+
+- The tailored record passes through the same allowlisted projection, section
+  visibility and contact choices as the snapshot, so the PDF can only select
+  from what the page publishes.
+- Selection and cap keys apply (`include*`/`exclude*` lists, `max*` caps,
+  `pinnedAchievementTitles`, `droppedAchievementTitles`, `includeDuties`,
+  `hideOtherExperience`, `hideSkills`, `emphasizeTags`, `excludeTags`,
+  `compactExperienceIds`). The config's `title` and `summary` overrides and its
+  output, naming and footer keys are ignored.
+- `compactExperienceIds` applies only when both Experience and Additional
+  experience are published; otherwise it is ignored.
+- A position whose bullets are all removed stays in the PDF as its heading and
+  blurb. Use `excludeExperienceIds` to remove a position. A project with no
+  bullets prints as its name and summary.
+- A config key of the wrong shape is refused; a missing, inactive or foreign
+  config is refused before anything is reserved or rendered.
+
+Known limits of the existing knobs on this path: a cap of `0` means unlimited,
+so removing every bullet means listing each title under
+`droppedAchievementTitles`; bullets are matched by title, so untitled or
+same-titled bullets under one position or project cannot be told apart and a
+retitled bullet stops matching; duties are all-or-nothing through
+`includeDuties`.
+
+The revision records the PDF's path, SHA-256 and size, so the preview's PDF link
+and the published download serve the same stored file, and publishing re-reads
+and re-hashes it. The revision does not record which config was used, and the
+prepare form does not remember the choice.
 
 ## Publication and withdrawal
 

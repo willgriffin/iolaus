@@ -56,6 +56,28 @@ describe('public profile owner actions', () => {
     expect(result).toMatchObject({ status: 403, data: { ok: false } });
     expect(mocks.prepare).not.toHaveBeenCalled();
   });
+  it('passes a picked PDF tailoring config and omits an empty choice', async () => {
+    mocks.prepare.mockResolvedValue({ id: 'prepared-id' });
+    const prepare = async (body: string) => {
+      await expect(
+        actions.prepare({
+          locals,
+          request: request(body),
+          url: new URL('https://iolaus.test/admin/career/public-profile'),
+        } as never),
+      ).rejects.toMatchObject({ status: 303 });
+      return mocks.prepare.mock.calls.at(-1)?.[1];
+    };
+    expect(
+      await prepare('handle=candidate&profileId=profile&pdfTailoringId=short'),
+    ).toMatchObject({ pdfTailoringId: 'short' });
+    expect(
+      await prepare('handle=candidate&profileId=profile&pdfTailoringId='),
+    ).not.toHaveProperty('pdfTailoringId');
+    expect(
+      await prepare('handle=candidate&profileId=profile'),
+    ).not.toHaveProperty('pdfTailoringId');
+  });
   it('passes individual contact consent and redirects to the exact preview', async () => {
     mocks.prepare.mockResolvedValue({ id: 'prepared-id' });
     await expect(
