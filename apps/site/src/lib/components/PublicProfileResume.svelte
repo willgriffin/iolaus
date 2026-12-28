@@ -34,7 +34,7 @@ let { snapshot }: { snapshot: PublicProfileSnapshotV1 } = $props();
           {#if position.projects.length}
             <ul class="projects">
               {#each position.projects as project}
-                <li><div class="keep"><strong>{#if project.url}<a href={project.url} target="_blank" rel="noopener noreferrer">{project.name}</a>{:else}{project.name}{/if}</strong>{#if project.summary} <span class="dash" aria-hidden="true">—</span> {project.summary}{/if}</div>{#if project.bullets?.length}<ul>{#each project.bullets as bullet}<li>{bullet}</li>{/each}</ul>{/if}</li>
+                <li><div class="keep"><strong>{#if project.url}<a href={project.url} target="_blank" rel="noopener noreferrer">{project.name}</a>{:else}{project.name}{/if}</strong>{#if project.summary}{' '}<span class="dash" aria-hidden="true">—</span> {project.summary}{/if}</div>{#if project.bullets?.length}<ul>{#each project.bullets as bullet}<li>{bullet}</li>{/each}</ul>{/if}</li>
               {/each}
             </ul>
           {/if}
