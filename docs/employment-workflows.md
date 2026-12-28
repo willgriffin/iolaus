@@ -662,8 +662,10 @@ owner-principal tools, present on the legacy `/api/mcp/call` catalog (so
 1. `public_profile_status` — identity (handle, status, revision), the owned
    candidate profiles that can be published, the pending prepared preview and
    the public URL.
-2. `public_profile_prepare` `{ profileId, handle, visibility }` — captures the
-   current résumé facts, renders the PDF and stores a prepared revision;
+2. `public_profile_prepare` `{ profileId, handle, visibility, pdfTailoringId? }`
+   — captures the current résumé facts, renders the PDF (shaped by the optional
+   tailoring config; the snapshot stays the full record) and stores a prepared
+   revision;
    returns `revisionId`, `baseRevision`, `pdfBytes`, the snapshot and the
    admin `previewUrl`. At most 20 previews per 48 hours.
 3. `public_profile_publish` `{ revisionId, expectedRevision }` — publishes the

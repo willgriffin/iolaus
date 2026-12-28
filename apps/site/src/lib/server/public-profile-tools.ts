@@ -67,7 +67,7 @@ const outputSchema = { additionalProperties: true, type: 'object' } as const;
 export const publicProfileMcpTools = [
   {
     description:
-      'Prepare an immutable public résumé preview from one owned candidate profile: captures the current résumé facts, renders the PDF and stores a prepared revision. Nothing becomes public until public_profile_publish. At most 20 previews per 48 hours.',
+      'Prepare an immutable public résumé preview from one owned candidate profile: captures the current résumé facts, renders the PDF (optionally shaped by one tailoring config) and stores a prepared revision. Nothing becomes public until public_profile_publish. At most 20 previews per 48 hours.',
     inputSchema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       additionalProperties: false,
@@ -82,6 +82,13 @@ export const publicProfileMcpTools = [
         profileId: {
           description:
             'Owned CandidateProfile id to publish from (see candidateprofile_list).',
+          maxLength: 128,
+          minLength: 1,
+          type: 'string',
+        },
+        pdfTailoringId: {
+          description:
+            'Optional owned, active ResumeTailoringConfig id of the same candidate profile (see resumetailoringconfig_list). When set, only this revision’s PDF is rendered from the record after that config’s selection and caps; the snapshot behind the public page, public API and assistant stays the full visible record. The config’s title and summary overrides are ignored. Omit for a PDF of the full record.',
           maxLength: 128,
           minLength: 1,
           type: 'string',
@@ -135,7 +142,7 @@ export const publicProfileMcpTools = [
   },
   {
     description:
-      'Read the signed-in owner’s public résumé profile state: identity (handle, status, revision), the owned candidate profiles that can be published, the pending prepared preview, and the public URL.',
+      'Read the signed-in owner’s public résumé profile state: identity (handle, status, revision), the owned candidate profiles that can be published, their active tailoring configs (for public_profile_prepare pdfTailoringId), the pending prepared preview, and the public URL.',
     inputSchema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       additionalProperties: false,

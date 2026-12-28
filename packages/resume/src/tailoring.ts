@@ -209,11 +209,22 @@ function compactRoleFromPosition(position: Position) {
   };
 }
 
+export interface ApplyTailoringOptions {
+  /**
+   * Keep a selected position whose bullets were all tailored away. A renderer
+   * that prints the position's blurb on its own can still show it; the default
+   * drops it, because the application resume has nothing to print for it.
+   * Excluded and compacted positions are removed either way.
+   */
+  keepEmptyPositions?: boolean;
+}
+
 export function applyTailoring(
   profile: Profile,
   experience: Experience,
   skills: Skills,
   config: TailoringConfig | undefined,
+  options: ApplyTailoringOptions = {},
 ): ResumeSource {
   const tailoredProfile = cloneJson(profile);
   const tailoredExperience = cloneJson(experience);
@@ -290,7 +301,10 @@ export function applyTailoring(
       ),
       achievements: tailorAchievements(position, config),
     }))
-    .filter(positionHasRenderableContent);
+    .filter(
+      (position) =>
+        options.keepEmptyPositions || positionHasRenderableContent(position),
+    );
 
   if (config.hideOtherExperience) {
     tailoredExperience.other = [];
