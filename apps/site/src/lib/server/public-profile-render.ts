@@ -22,7 +22,8 @@ export interface PublicProfileProjectionInput {
 const MAX_TEXT = 4_000;
 const MAX_SHORT_TEXT = 240;
 const MAX_LINKS = 30;
-const MAX_POSITIONS = 40;
+/** Positions past this index are never published. */
+export const MAX_POSITIONS = 40;
 const MAX_BULLETS = 30;
 const MAX_PROJECTS = 20;
 const MAX_EDUCATION = 20;

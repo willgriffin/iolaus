@@ -237,6 +237,26 @@ describe('public profile PDF tailoring', () => {
     expect(shaped.other).toEqual(published.other);
   });
 
+  it('does not compact an unpublished stint that shares a published heading', () => {
+    const twice = JSON.parse(JSON.stringify(source)) as ResumeSource;
+    twice.experience.positions.push({
+      ...twice.experience.positions[1],
+      id: 'earlier',
+      end: '',
+      blurb: 'UNPUBLISHED_BLURB',
+    });
+    const shaped = projectPublicProfilePdfSnapshot({
+      source: twice,
+      visibility: all,
+      tailoring: { compactExperienceIds: ['earlier', 'analyst'] },
+    });
+    expect(JSON.stringify(shaped)).not.toContain('UNPUBLISHED_BLURB');
+    expect(shaped.other.map((entry) => entry.label)).toEqual([
+      'Analyst, Harbour Utilities',
+      'Volunteer, Food Bank',
+    ]);
+  });
+
   it('treats a null config key as absent', () => {
     expect(
       pdf({

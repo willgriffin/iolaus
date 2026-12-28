@@ -5,6 +5,7 @@ import {
 import { z } from 'zod';
 import type { PublicProfileSnapshotV1 } from '../public-profile-contract.js';
 import {
+  MAX_POSITIONS,
   type PublicProfileProjectionInput,
   projectPublicProfileSnapshot,
 } from './public-profile-render.js';
@@ -91,26 +92,55 @@ const positionKey = (position: {
   ]);
 
 /**
+ * The additional-experience entries the published positions compact to: the
+ * same positions the projection publishes (its window, all four heading
+ * fields present), compacted and projected the same way as the PDF document.
+ */
+function publishedCompactEntries(
+  input: PublicProfileProjectionInput,
+): Set<string> {
+  const { source } = input;
+  const positions = source.experience.positions
+    .slice(0, MAX_POSITIONS)
+    .filter((position) =>
+      [position.role, position.company, position.start, position.end].every(
+        (value) => typeof value === 'string' && value.trim(),
+      ),
+    );
+  const compactedOnly = applyTailoring(
+    source.profile,
+    { positions, other: [], education: [] },
+    source.skills,
+    { compactExperienceIds: positions.map((position) => position.id) },
+  );
+  return new Set(
+    // Compacting is only honoured when additional experience is published,
+    // so the caller's own visibility already shows these entries.
+    projectPublicProfileSnapshot({
+      ...input,
+      source: compactedOnly,
+    }).other.map((entry) => JSON.stringify(entry)),
+  );
+}
+
+/**
  * Keep only what the published snapshot also carries. The projection caps and
  * drops records after tailoring has run, so tailoring an over-long record can
  * otherwise move an item the page truncated into the PDF's window, and a
  * compacted position can reappear after the page dropped it as incomplete.
- * Compacted entries are admitted only for positions the snapshot publishes.
+ * Compacted entries are admitted only as the exact entry a published position
+ * compacts to.
  */
 function withinPublished(
   pdf: PublicProfileSnapshotV1,
   published: PublicProfileSnapshotV1,
+  compacted: ReadonlySet<string>,
 ): PublicProfileSnapshotV1 {
   const positions = new Map(
     published.experience.map((position) => [positionKey(position), position]),
   );
   const education = new Set(published.education.map((e) => JSON.stringify(e)));
   const other = new Set(published.other.map((entry) => JSON.stringify(entry)));
-  const compactLabels = new Set(
-    published.experience.map((position) =>
-      [position.role, position.company].join(', ').slice(0, 240),
-    ),
-  );
   const skills = new Map(
     published.skills.map((group) => [group.label, new Set(group.skills)]),
   );
@@ -144,7 +174,8 @@ function withinPublished(
     education: pdf.education.filter((e) => education.has(JSON.stringify(e))),
     other: pdf.other.filter(
       (entry) =>
-        other.has(JSON.stringify(entry)) || compactLabels.has(entry.label),
+        other.has(JSON.stringify(entry)) ||
+        compacted.has(JSON.stringify(entry)),
     ),
     skills: pdf.skills.flatMap((group) => {
       const allowed = skills.get(group.label);
@@ -177,6 +208,9 @@ export function projectPublicProfilePdfSnapshot(
   const snapshot = withinPublished(
     projectPublicProfileSnapshot({ ...rest, source: tailored }),
     projectPublicProfileSnapshot({ ...rest, source }),
+    selection.compactExperienceIds?.length
+      ? publishedCompactEntries({ ...rest, source })
+      : new Set(),
   );
   return selection.hideSkills ? { ...snapshot, skills: [] } : snapshot;
 }
