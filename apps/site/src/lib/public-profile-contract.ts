@@ -169,3 +169,41 @@ export const PUBLIC_PROFILE_RESERVED_HANDLES = new Set([
 export function normalizePublicProfileHandle(handle: string): string {
   return publicProfileHandleSchema.parse(handle);
 }
+
+/**
+ * Visibility choices to offer when preparing an update, read back from the
+ * revision the owner last reviewed. A revision stores its snapshot, not the
+ * choices that shaped it, so each choice is inferred from what the snapshot
+ * holds: a contact field is offered as on only when that revision carried it,
+ * and a section only when that revision showed entries in it. A section that
+ * was left on but had nothing to show therefore comes back off; the preview
+ * step still shows the result before anything is published.
+ */
+export function publicProfileVisibilityFromSnapshot(
+  snapshot: Pick<
+    PublicProfileSnapshotV1,
+    | 'email'
+    | 'phone'
+    | 'location'
+    | 'links'
+    | 'experience'
+    | 'education'
+    | 'other'
+    | 'skills'
+  >,
+): PublicProfileVisibility {
+  return {
+    contacts: {
+      email: Boolean(snapshot.email),
+      phone: Boolean(snapshot.phone),
+      location: Boolean(snapshot.location),
+      links: snapshot.links.length > 0,
+    },
+    sections: {
+      education: snapshot.education.length > 0,
+      experience: snapshot.experience.length > 0,
+      other: snapshot.other.length > 0,
+      skills: snapshot.skills.length > 0,
+    },
+  };
+}

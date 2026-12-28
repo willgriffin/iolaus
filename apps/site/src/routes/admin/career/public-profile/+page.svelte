@@ -8,6 +8,7 @@ import {
 } from '$lib/admin/header-actions';
 import { adminBackLink } from '$lib/admin/navigation';
 import AdminBackLink from '$lib/components/admin/AdminBackLink.svelte';
+import { PUBLIC_PROFILE_DEFAULT_VISIBILITY } from '$lib/public-profile-contract';
 
 let { data, form } = $props();
 let identity = $derived(data.identity);
@@ -19,6 +20,11 @@ let pickedProfile = $state<string | null>(null);
 let activeProfile = $derived(pickedProfile ?? selectedProfile);
 let pdfConfigs = $derived(
   data.tailoringConfigs.filter((config) => config.profileId === activeProfile),
+);
+// An update starts from the choices of the version last reviewed; a first
+// prepare keeps contact details off and every section on.
+let visibility = $derived(
+  data.previousVisibility ?? PUBLIC_PROFILE_DEFAULT_VISIBILITY,
 );
 let feedback = $derived(form as { error?: string } | null);
 let busy = $state<'prepare' | 'unpublish' | null>(null);
@@ -71,8 +77,8 @@ const submit: SubmitFunction = ({ cancel, submitter }) => {
       <label>Public handle <input name="handle" required minlength="3" maxlength="63" pattern={'[a-z][a-z0-9\\-]*'} value={identity?.handle ?? ''} readonly={!!identity} aria-describedby="handle-help" /></label><p id="handle-help">Lowercase letters, numbers, and single hyphens. Your first reserved handle cannot be changed.</p>
       <label>Resume source <select name="profileId" onchange={(event) => (pickedProfile = event.currentTarget.value)}>{#each data.profiles as profile}<option value={profile.id} selected={profile.id === activeProfile}>{profile.label}</option>{/each}</select></label>
       <label>PDF tailoring <select name="pdfTailoringId" aria-describedby="pdf-tailoring-help"><option value="">None: the PDF shows everything on the page</option>{#each pdfConfigs as config (config.id)}<option value={config.id}>{config.label}</option>{/each}</select></label><p id="pdf-tailoring-help">Optional. A tailoring config shortens the PDF only; your public page keeps the full record. Only its selection and limits apply, not its headline or summary.</p>
-      <fieldset><legend>Contact details</legend><label><input type="checkbox" name="email" /> Email</label><label><input type="checkbox" name="phone" /> Phone</label><label><input type="checkbox" name="location" /> Location</label><label><input type="checkbox" name="links" /> External links</label><p>Contact details are off by default.</p></fieldset>
-      <fieldset><legend>Sections</legend><label><input type="checkbox" name="experience" checked /> Experience</label><label><input type="checkbox" name="education" checked /> Education</label><label><input type="checkbox" name="skills" checked /> Skills</label><label><input type="checkbox" name="other" checked /> Additional experience</label></fieldset>
+      <fieldset><legend>Contact details</legend><label><input type="checkbox" name="email" checked={visibility.contacts.email} /> Email</label><label><input type="checkbox" name="phone" checked={visibility.contacts.phone} /> Phone</label><label><input type="checkbox" name="location" checked={visibility.contacts.location} /> Location</label><label><input type="checkbox" name="links" checked={visibility.contacts.links} /> External links</label><p>{data.previousVisibility ? 'Contact details start as they are in the version you last reviewed.' : 'Contact details are off by default.'}</p></fieldset>
+      <fieldset><legend>Sections</legend><label><input type="checkbox" name="experience" checked={visibility.sections.experience} /> Experience</label><label><input type="checkbox" name="education" checked={visibility.sections.education} /> Education</label><label><input type="checkbox" name="skills" checked={visibility.sections.skills} /> Skills</label><label><input type="checkbox" name="other" checked={visibility.sections.other} /> Additional experience</label>{#if data.previousVisibility}<p>Sections start as they are in the version you last reviewed. A section that had nothing to show starts off.</p>{/if}</fieldset>
       <button type="submit" disabled={busy !== null}>{busy === 'prepare' ? 'Generating preview…' : 'Generate preview'}</button>
     </form>
   {/if}

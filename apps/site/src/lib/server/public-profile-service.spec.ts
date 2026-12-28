@@ -300,6 +300,77 @@ describe('public profile service publication fences', () => {
   });
 });
 
+describe('public profile manager previous visibility', () => {
+  const shown = {
+    ...snapshot,
+    location: 'Synthetic City',
+    links: [{ label: 'Site', url: 'https://example.invalid/' }],
+    experience: [{ role: 'Nurse' }],
+    education: [{ school: 'College' }],
+    skills: [{ label: 'Clinical', skills: ['Triage'] }],
+  };
+  const fromShown = {
+    contacts: { email: false, phone: false, location: true, links: true },
+    sections: { experience: true, education: true, other: false, skills: true },
+  };
+
+  it('offers none before any version has been reviewed', async () => {
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toBeNull();
+  });
+
+  it('reads the published revision, not a newer superseded one', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 2,
+      currentRevisionId: 'published',
+    });
+    mocks.listRevisions.mockResolvedValue([
+      {
+        id: 'superseded',
+        status: 'prepared',
+        baseRevision: 1,
+        snapshot: { ...snapshot, email: 'nurse@example.invalid' },
+      },
+      {
+        id: 'published',
+        status: 'published',
+        baseRevision: 1,
+        snapshot: shown,
+      },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toEqual(fromShown);
+  });
+
+  it('prefers the prepared version awaiting review over the published one', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 2,
+      currentRevisionId: 'published',
+    });
+    mocks.listRevisions.mockResolvedValue([
+      { id: 'pending', status: 'prepared', baseRevision: 2, snapshot: shown },
+      { id: 'published', status: 'published', baseRevision: 1, snapshot },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toEqual(fromShown);
+  });
+
+  it('offers none for an unpublished profile with only old revisions', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 3,
+      currentRevisionId: null,
+    });
+    mocks.listRevisions.mockResolvedValue([
+      { id: 'old', status: 'published', baseRevision: 1, snapshot: shown },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toBeNull();
+  });
+});
+
 describe('public profile PDF tailoring on prepare', () => {
   const achievement = (title: string) => ({ title, body: 'done', tags: [] });
   const resume = {

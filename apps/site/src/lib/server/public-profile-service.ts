@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   type PublicProfileSnapshotV1,
   publicProfileSnapshotSchema,
+  publicProfileVisibilityFromSnapshot,
   publicProfileVisibilitySchema,
 } from '$lib/public-profile-contract.js';
 import { publicProfilesEnabled } from './app-config.js';
@@ -165,6 +166,16 @@ export async function getPublicProfileManager(
         revision.status === 'prepared' &&
         revision.baseRevision === identity?.revision,
     );
+    // Only a version the owner can still act on seeds the form: the prepared
+    // preview awaiting review, else the published revision. Older or
+    // superseded revisions never do.
+    const reviewed =
+      pending ??
+      (identity?.currentRevisionId
+        ? revisions.find(
+            (revision) => revision.id === identity.currentRevisionId,
+          )
+        : undefined);
     return {
       identity: identity
         ? {
@@ -190,6 +201,9 @@ export async function getPublicProfileManager(
             snapshot: pending.snapshot,
             baseRevision: pending.baseRevision,
           }
+        : null,
+      previousVisibility: reviewed
+        ? publicProfileVisibilityFromSnapshot(reviewed.snapshot)
         : null,
       publicUrl: identity
         ? `/people/${encodeURIComponent(identity.handle)}`
