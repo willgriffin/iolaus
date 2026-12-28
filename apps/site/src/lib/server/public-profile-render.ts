@@ -370,13 +370,18 @@ export function renderPublicProfileHtml(
   li::before { content:"\\2022"; position:absolute; left:.15em; color:var(--profile-muted); }
   /* En dash: inside the embedded latin subset, so no fallback face is needed. */
   ul ul li::before { content:"\\2013"; }
-  ul.projects { padding-left:1.1em; margin-top:3pt; border-left:1px solid var(--profile-rule); }
+  /* The side rule is drawn per project, not on the list: a list that continues on the next page
+     fills the rest of its page, and a rule on it would run through the blank space under the last
+     project. Items therefore touch (padding, not margin, between them) so the rule has no gaps. */
+  ul.projects { margin-top:3pt; }
   /* A project item holds a sub-list, so it may paginate between bullets. Its name and summary sit in a
      .keep block so they never split across pages, and the first bullet stays with that block. */
-  ul.projects > li { padding-left:0; break-inside:auto; }
+  ul.projects > li { margin-bottom:0; padding:0 0 2pt 1.1em; border-left:1px solid var(--profile-rule); break-inside:auto; }
   ul.projects > li > ul { break-before:avoid; }
   ul.projects > li::before { content:none; }
-  ul.projects > li { margin-bottom:2pt; }
+  /* The padding replaces the 2pt margin a project's last bullet used to collapse into. */
+  ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom:0; }
+  ul.projects > li:last-child { padding-bottom:0; margin-bottom:2pt; }
   ul.projects strong { font:600 10pt/1.3 var(--profile-sans); }
   ul.projects .dash { color:var(--profile-muted); }
   ul.projects ul { font-size:9.5pt; margin-top:1pt; }

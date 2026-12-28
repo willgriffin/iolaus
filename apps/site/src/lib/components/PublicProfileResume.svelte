@@ -132,4 +132,9 @@ let { snapshot }: { snapshot: PublicProfileSnapshotV1 } = $props();
      lines, a project's name and summary stay whole, lists flow.  The toggle selector must be repeated here so this
      rule ties its specificity and wins by source order. */
   @media print { .profile, :global(:root[data-color-scheme]) .profile { --profile-bg: #ffffff; --profile-ink: #1a1814; --profile-ink-soft: #3a3630; --profile-muted: #5c584f; --profile-rule: #d6d1c2; --profile-accent: #1a1814; } a { text-decoration: none; } h2, h3 { break-after: avoid; } .keep, li { break-inside: avoid; } ul.projects > li { break-inside: auto; } ul.projects > li > ul { break-before: avoid; } p { orphans: 2; widows: 2; } }
+  /* In print the side rule is drawn per project, as in the PDF: a list that
+     continues on the next page fills the rest of its page, and a rule on it
+     would run through the blank space under the last project.  Items touch
+     (padding, not margin, between them) so the rule has no gaps. */
+  @media print { ul.projects { padding-left: 0; border-left: 0; } ul.projects > li { margin-bottom: 0; padding: 0 0 .3rem 1.2em; border-left: 1px solid var(--profile-rule); } ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom: 0; } ul.projects > li:last-child { padding-bottom: 0; margin-bottom: .3rem; } }
 </style>

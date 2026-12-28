@@ -409,6 +409,16 @@ describe('public profile projection and rendering', () => {
     expect(styles).toContain('.keep { break-inside:avoid; }');
     // The first sub-bullet stays with the kept block above it.
     expect(styles).toContain('ul.projects > li > ul { break-before:avoid; }');
+    // The side rule belongs to each project, never to the list: a list that
+    // continues on the next page would carry it through blank space to the
+    // page foot. Items touch so the rule has no gaps between projects.
+    expect(styles).toContain('ul.projects { margin-top:3pt; }');
+    expect(styles).toContain(
+      'ul.projects > li { margin-bottom:0; padding:0 0 2pt 1.1em; border-left:1px solid var(--profile-rule); break-inside:auto; }',
+    );
+    expect(styles).toContain(
+      'ul.projects > li:last-child { padding-bottom:0; margin-bottom:2pt; }',
+    );
     const order = [
       '<h2>Profile</h2>',
       '<h2>Skills</h2>',
