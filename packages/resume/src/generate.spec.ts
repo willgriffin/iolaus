@@ -423,6 +423,52 @@ describe('renderResume', () => {
 });
 
 describe('applyTailoring', () => {
+  it('drops a position tailored down to no bullets unless asked to keep it', () => {
+    const position = source.experience.positions[0];
+    const dropAll = {
+      includeDuties: false,
+      droppedAchievementTitles: Object.fromEntries(
+        [position, ...(position.projects ?? [])].map((entry) => [
+          entry.id,
+          entry.achievements.map((achievement) => achievement.title),
+        ]),
+      ),
+    };
+    const dropped = applyTailoring(
+      source.profile,
+      source.experience,
+      source.skills,
+      dropAll,
+    );
+    expect(dropped.experience.positions.map((item) => item.id)).not.toContain(
+      position.id,
+    );
+
+    const kept = applyTailoring(
+      source.profile,
+      source.experience,
+      source.skills,
+      { ...dropAll, excludeExperienceIds: [] },
+      { keepEmptyPositions: true },
+    );
+    const survivor = kept.experience.positions.find(
+      (item) => item.id === position.id,
+    );
+    expect(survivor?.achievements).toEqual([]);
+    expect(survivor?.blurb).toBe(position.blurb);
+
+    const excluded = applyTailoring(
+      source.profile,
+      source.experience,
+      source.skills,
+      { ...dropAll, excludeExperienceIds: [position.id] },
+      { keepEmptyPositions: true },
+    );
+    expect(excluded.experience.positions.map((item) => item.id)).not.toContain(
+      position.id,
+    );
+  });
+
   it('filters education by configured title without changing the source', () => {
     const tailored = applyTailoring(
       source.profile,
