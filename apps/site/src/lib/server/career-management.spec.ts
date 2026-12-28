@@ -1,5 +1,6 @@
 import type { ResumeSource } from '@willgriffin/iolaus-resume';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { adminResources, getAdminResource } from '$lib/admin/resources';
 
 const mocks = vi.hoisted(() => ({
   getCollection: vi.fn(),
@@ -45,6 +46,7 @@ import {
   saveCareerSection,
   setCareerResumeVisibility,
 } from './career-management.js';
+import { CAREER_SKILL_MEMBERSHIP_HREF } from './career-presentation.js';
 
 const subject = { tenantId: 'tenant', userId: 'owner', profileId: 'profile' };
 const locals = { workspaceSubject: subject } as App.Locals;
@@ -118,6 +120,34 @@ beforeEach(() => {
     list: vi.fn(async () => records.get(className) ?? []),
   }));
   mocks.loadSource.mockResolvedValue(source);
+});
+
+describe('Career manage links', () => {
+  const resourceFor = (href: string) => {
+    expect(href).toMatch(/^\/admin\/[a-z-]+$/);
+    return getAdminResource(href.slice('/admin/'.length));
+  };
+
+  it.each(
+    Object.entries(CAREER_EDIT_SECTIONS),
+  )('links the %s section to a registered admin resource for its record type, or to nothing', (_key, spec) => {
+    if (spec.href === null) {
+      // No link is better than a link to a page that does not exist.
+      expect(
+        adminResources.some(
+          (resource) => resource.className === spec.className,
+        ),
+      ).toBe(false);
+      return;
+    }
+    expect(resourceFor(spec.href)?.className).toBe(spec.className);
+  });
+
+  it('links an excluded skill to the registered skill membership resource', () => {
+    expect(resourceFor(CAREER_SKILL_MEMBERSHIP_HREF)?.className).toBe(
+      'SkillCategoryMember',
+    );
+  });
 });
 
 describe('Career canonical management', () => {

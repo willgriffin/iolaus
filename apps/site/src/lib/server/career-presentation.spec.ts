@@ -254,7 +254,7 @@ describe('Resume record presentation', () => {
         id: 'excluded-skill',
         title: 'Excluded skill',
         context: 'Languages',
-        href: '/admin/skill-category-members',
+        href: '/admin/skills',
       },
     ]);
   });
@@ -490,6 +490,7 @@ describe('Resume record presentation', () => {
         ?.records.find((record) => record.id === id)?.presentation;
     const withExperience = {
       inResume: false,
+      hiddenWithParent: true,
       hiddenReason: 'Hidden because its experience is not shown on the resume.',
     };
     expect(presentation('experiences', 'off-experience')).toMatchObject({
@@ -514,7 +515,56 @@ describe('Resume record presentation', () => {
       presentation('achievements', 'bullet-under-off-project'),
     ).toMatchObject({
       inResume: false,
+      hiddenWithParent: true,
       hiddenReason: 'Hidden because its project is not shown on the resume.',
+    });
+    // Records that are switched off themselves, or simply shown, are not
+    // "hidden with a parent".
+    expect(
+      presentation('experiences', 'off-experience')?.hiddenWithParent,
+    ).toBeUndefined();
+    expect(
+      presentation('projects', 'off-project')?.hiddenWithParent,
+    ).toBeUndefined();
+    expect(
+      presentation('projects', 'raw-project')?.hiddenWithParent,
+    ).toBeUndefined();
+  });
+  it('keeps a record switched off on its own marked as manually excluded under a hidden experience', () => {
+    const f = fixture();
+    const add = (key: CareerSectionKey, row: Record<string, unknown>) => {
+      f.rows[key].push(row);
+      f.sections
+        .find((section) => section.key === key)
+        ?.records.push({ id: String(row.id), values: {} });
+    };
+    add('experiences', {
+      id: 'off-experience',
+      experienceKey: 'off-experience-key',
+      useOnResume: false,
+    });
+    add('achievements', {
+      id: 'off-bullet',
+      experienceId: 'off-experience',
+      body: 'Switched off itself, under a hidden experience',
+      useOnResume: false,
+    });
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    expect(
+      data.sections
+        .find((section) => section.key === 'achievements')
+        ?.records.find((record) => record.id === 'off-bullet')?.presentation,
+    ).toMatchObject({
+      inResume: false,
+      manuallyExcluded: true,
+      hiddenWithParent: true,
+      hiddenReason: 'Hidden from the canonical resume.',
     });
   });
   it('still reports an ambiguous experience and its records as unavailable when it is hidden', () => {

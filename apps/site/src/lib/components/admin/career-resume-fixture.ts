@@ -37,7 +37,7 @@ export const data: CareerManagementData = {
     {
       key: 'experiences',
       label: 'Experience',
-      href: '/admin/experiences',
+      href: '/admin/experience',
       fields: [
         { key: 'summary', label: 'Experience summary', multiline: true },
       ],

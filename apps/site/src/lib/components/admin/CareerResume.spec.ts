@@ -46,6 +46,60 @@ describe('Resume progressive management', () => {
     expect(body).toContain('id="resume-tab-skills"');
     expect(body).not.toContain('Generate resume');
   });
+  it('offers no hide button on a record that is hidden only with its parent, and keeps the show button when it is also switched off itself', () => {
+    // Server rendering shows only the first tab, and the component decides on
+    // the flags alone, so the record on that tab stands in for a hidden child.
+    const withFlags = (flags: {
+      hiddenWithParent?: boolean;
+      manuallyExcluded?: boolean;
+    }) => ({
+      ...data,
+      sections: data.sections.map((section) =>
+        section.key === 'profile'
+          ? {
+              ...section,
+              records: section.records.map((record) => ({
+                ...record,
+                presentation: record.presentation && {
+                  ...record.presentation,
+                  ...flags,
+                },
+              })),
+            }
+          : section,
+      ),
+    });
+    const plain = render(CareerResume, { props: { data } }).body;
+    const withParent = render(CareerResume, {
+      props: { data: withFlags({ hiddenWithParent: true }) },
+    }).body;
+    const both = render(CareerResume, {
+      props: {
+        data: withFlags({ hiddenWithParent: true, manuallyExcluded: true }),
+      },
+    }).body;
+    expect(plain).toContain('aria-label="Hide summary from resume"');
+    expect(withParent).not.toContain('action="?/visibility"');
+    expect(withParent).not.toContain('aria-label="Hide summary from resume"');
+    expect(withParent).toContain('aria-label="Edit Alex Rivera"');
+    expect(both).toContain('aria-label="Show summary on resume"');
+  });
+  it('offers no manage link for a section that has no admin page', () => {
+    const { body } = render(CareerResume, {
+      props: {
+        data: {
+          ...data,
+          sections: data.sections.map((section) =>
+            section.key === 'education' ? { ...section, href: null } : section,
+          ),
+        },
+      },
+    });
+    expect(body).not.toContain('href="/admin/education"');
+    expect(body).not.toContain('href="null"');
+    expect(body).not.toMatch(/<a[^>]*>Manage education/);
+    expect(body).toContain('href="/admin/candidate-profiles"');
+  });
   it('provides stable section focus targets even when a saved record leaves the default view', () => {
     const { body } = render(CareerResume, { props: { data } });
     expect(body).toContain('id="resume-hidden-education"');

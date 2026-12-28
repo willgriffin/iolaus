@@ -259,7 +259,7 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
       {/each}
       {#if localError}<p id="resume-editor-error" class="error" role="alert">{localError}</p>{/if}
       <div class="editor-actions"><button class="save" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button><button type="button" onclick={closeEditor} disabled={saving}>Cancel</button></div>
-      <a href={entry.section.href}>Manage detailed {entry.section.label.toLowerCase()} records</a>
+      {#if entry.section.href}<a href={entry.section.href}>Manage detailed {entry.section.label.toLowerCase()} records</a>{/if}
     </form>
   {/if}
 {/snippet}
@@ -267,17 +267,19 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
 {#snippet recordActions(entry: Entry)}
   {@const presentation = entry.record.presentation}
   {@const manuallyExcluded = presentation?.manuallyExcluded === true}
+  <!-- A record hidden only through its parent has nothing of its own to switch: hiding it here would keep it hidden after the parent is shown again. -->
+  {@const hiddenOnlyWithParent = presentation?.hiddenWithParent === true && !manuallyExcluded}
   {@const visibilityLabel = entry.section.key === 'profile'
     ? manuallyExcluded ? 'Show summary on resume' : 'Hide summary from resume'
     : manuallyExcluded ? 'Show on resume' : 'Hide from resume'}
   <div class="record-actions">
     <button id={'resume-record-' + entry.section.key + '-' + entry.record.id} class="record-action" type="button" aria-label={'Edit ' + (presentation?.title || entry.section.label)} title={'Edit ' + (presentation?.title || entry.section.label)} onclick={(event) => openEditor(entry, event)} disabled={saving}><Pencil size={18} aria-hidden="true" /></button>
-    <form method="POST" action="?/visibility" use:enhance={visibilitySubmit}>
+    {#if !hiddenOnlyWithParent}<form method="POST" action="?/visibility" use:enhance={visibilitySubmit}>
       <input type="hidden" name="section" value={entry.section.key} />
       <input type="hidden" name="id" value={entry.record.id} />
       <input type="hidden" name="visibility" value={manuallyExcluded ? 'visible' : 'hidden'} />
       <button class="record-action" type="submit" aria-label={visibilityLabel} title={visibilityLabel} onclick={() => { activeGroup = groupFor(entry); }} disabled={saving}>{#if manuallyExcluded}<Eye size={18} aria-hidden="true" />{:else}<EyeOff size={18} aria-hidden="true" />{/if}</button>
-    </form>
+    </form>{/if}
   </div>
 {/snippet}
 
@@ -373,7 +375,7 @@ const visibilitySubmit: SubmitFunction = ({ cancel }) => {
           {#each data.skillExclusions as skill (skill.id)}<div class="related-row readonly"><strong>{skill.title}</strong><p>{skill.context} · Excluded skill membership</p><a href={skill.href}>Manage inclusion in detailed records</a></div>{/each}
         {/if}
       </div>
-      <div class="manage-links">{#each data.sections.filter((section) => group.keys.includes(section.key)) as section (section.key)}<a href={section.href}>Manage {section.label.toLowerCase()}</a>{/each}{#if group.id === 'skills'}<a href="/admin/skills">Manage skills and memberships</a>{/if}</div>
+      <div class="manage-links">{#each data.sections.filter((section) => group.keys.includes(section.key)) as section (section.key)}{#if section.href}<a href={section.href}>Manage {section.label.toLowerCase()}</a>{/if}{/each}{#if group.id === 'skills'}<a href="/admin/skills">Manage skills and memberships</a>{/if}</div>
     </section>
   {/each}
   </div>

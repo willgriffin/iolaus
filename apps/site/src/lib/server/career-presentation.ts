@@ -19,6 +19,8 @@ export interface CareerRecordPresentation {
   preview: string;
   inResume: boolean | null;
   manuallyExcluded?: boolean;
+  /** Hidden only because its experience or project is switched off. */
+  hiddenWithParent?: boolean;
   hiddenReason?: string;
   parentExperienceId?: string;
   parentProjectId?: string;
@@ -43,6 +45,9 @@ const HIDDEN_WITH_PROJECT =
   'Hidden because its project is not shown on the resume.';
 const short = (value: string) =>
   value.length > 160 ? `${value.slice(0, 157)}…` : value;
+
+/** Skill memberships are the admin `skills` resource. */
+export const CAREER_SKILL_MEMBERSHIP_HREF = '/admin/skills';
 
 /** Presentation only: canonical assembly and record ownership remain in their existing services. */
 export function buildCareerPresentation(
@@ -168,6 +173,8 @@ export function buildCareerPresentation(
       preview: short(text(row.summary)),
       kind: 'Project',
       inResume,
+      hiddenWithParent:
+        (inResume === false && hiddenWithExperience) || undefined,
       parentExperienceId: parent ? text(parent.id) : undefined,
       hiddenReason:
         inResume === false
@@ -224,6 +231,9 @@ export function buildCareerPresentation(
         preview: short(text(row.body)),
         kind: key === 'achievements' ? 'Achievement' : 'Responsibility',
         inResume,
+        hiddenWithParent:
+          (inResume === false && (hiddenWithExperience || hiddenWithProject)) ||
+          undefined,
         parentExperienceId: experience ? text(experience.id) : undefined,
         parentProjectId: project ? text(project.id) : undefined,
         dutySectionTitle:
@@ -379,7 +389,7 @@ export function buildCareerPresentation(
       context:
         text(byId('skillCategories', member.categoryId)?.label) ||
         'Skill category',
-      href: '/admin/skill-category-members',
+      href: CAREER_SKILL_MEMBERSHIP_HREF,
     }));
   return { sections: enriched, skillExclusions, loadedComplete: complete };
 }
