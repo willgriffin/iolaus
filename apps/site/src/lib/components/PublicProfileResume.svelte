@@ -136,5 +136,9 @@ let { snapshot }: { snapshot: PublicProfileSnapshotV1 } = $props();
      continues on the next page fills the rest of its page, and a rule on it
      would run through the blank space under the last project.  Items touch
      (padding, not margin, between them) so the rule has no gaps. */
-  @media print { ul.projects { padding-left: 0; border-left: 0; } ul.projects > li { margin-bottom: 0; padding: 0 0 .3rem 1.2em; border-left: 1px solid var(--profile-rule); } ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom: 0; } ul.projects > li:last-child { padding-bottom: 0; margin-bottom: .3rem; } }
+  @media print { ul.projects { padding-left: 0; border-left: 0; } ul.projects > li { margin-bottom: 0; padding: 0 0 .3rem 1.2em; border-left: 1px solid var(--profile-rule); } ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom: 0; } ul.projects > li:last-child { padding-bottom: 0; margin-bottom: .3rem; }
+    /* An app-wide `.projects` rule makes this list a flex column with an 18px gap, which a
+       per-project rule cannot cover. In print the gap moves inside each project so the rule
+       is continuous and the spacing stays what it was. */
+    ul.projects { gap: 0; } ul.projects > li:not(:last-child) { padding-bottom: calc(.3rem + 18px); } }
 </style>
