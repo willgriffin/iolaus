@@ -27,6 +27,17 @@ unavailable canonical relationships and bounded incomplete reads are labeled
 unavailable rather than hidden. Excluded skill memberships link to existing detailed
 inclusion controls. Counts describe loaded entries, not an invented total.
 
+An experience and an other-experience entry are separate records with separate
+switches. Switching an experience off also leaves out an other-experience entry
+for the same role at the same company (compared without regard to case, spacing
+or punctuation), so the role does not stay on the resume through the second
+record. The entry's own switch is not changed: it comes back when the experience
+is shown again, and it stays while another shown experience has that role and
+company. The editor marks such an entry as left out, says why, and still offers
+the entry's own switch. An entry whose role or company is worded differently is
+not matched and has to be hidden on its own. Matching evidence reads
+other-experience entries by their own switch only and does not apply this rule.
+
 The server resolves identity from the authenticated request, rechecks native
 `workflow.profile.manage` permission and the active owned profile immediately
 before a write, and reads the target record again with the tenant/user/profile

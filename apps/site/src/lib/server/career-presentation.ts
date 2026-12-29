@@ -10,6 +10,7 @@ import type {
 import {
   isCanonicalEducationEntry,
   isCanonicalOtherRoleEntry,
+  roleAtCompanyKey,
 } from './resume-canonical-membership';
 
 type Row = Record<string, unknown>;
@@ -41,6 +42,8 @@ const identity = (row: Row, key: string) => text(row[key]) || text(row.id);
 const hiddenByChoice = (row: Row | undefined) => row?.useOnResume === false;
 const HIDDEN_WITH_EXPERIENCE =
   'Hidden because its experience is not shown on the resume.';
+const HIDDEN_WITH_SWITCHED_OFF_ROLE =
+  'Left out because the same role at this company is switched off under Experience. Show that experience, or change this entry, to bring it back.';
 const HIDDEN_WITH_PROJECT =
   'Hidden because its project is not shown on the resume.';
 const short = (value: string) =>
@@ -92,6 +95,12 @@ export function buildCareerPresentation(
       .map((item) => item.id)
       .filter(Boolean),
   );
+  const renderedOtherRoles = new Set(
+    source.experience.other.map((entry) =>
+      roleAtCompanyKey(entry.role, entry.company),
+    ),
+  );
+  const anyExperienceSwitchedOff = rows.experiences.some(hiddenByChoice);
   const categories = new Set(source.skills.groups.map((group) => group.id));
   const groups = new Set(source.skills.skillGroups.map((group) => group.id));
   const byId = (key: CareerSectionKey, id: unknown) =>
@@ -258,16 +267,38 @@ export function buildCareerPresentation(
       if (!presentation) {
         let inResume: boolean | null = true;
         let hiddenReason: string | undefined;
-        if (section.key === 'other')
-          inResume = isCanonicalOtherRoleEntry({
+        // The resume leaves out an entry for a role that is switched off as
+        // an experience. The entry's own switch is still on, so say why. The
+        // switch stays available: this section has no other place to hide an
+        // entry for good.
+        const roleKey =
+          section.key === 'other'
+            ? roleAtCompanyKey(row.role, row.company)
+            : '';
+        const hiddenWithSwitchedOffRole =
+          section.key === 'other' &&
+          complete &&
+          anyExperienceSwitchedOff &&
+          row.useOnResume !== false &&
+          Boolean(roleKey) &&
+          !renderedOtherRoles.has(roleKey) &&
+          isCanonicalOtherRoleEntry({
             role: text(row.role),
             company: text(row.company),
             period: text(row.period),
-          })
-            ? complete
-              ? true
-              : null
-            : false;
+          });
+        if (section.key === 'other')
+          inResume = hiddenWithSwitchedOffRole
+            ? false
+            : isCanonicalOtherRoleEntry({
+                  role: text(row.role),
+                  company: text(row.company),
+                  period: text(row.period),
+                })
+              ? complete
+                ? true
+                : null
+              : false;
         if (section.key === 'education')
           inResume = isCanonicalEducationEntry({
             title: text(row.title),
@@ -300,9 +331,11 @@ export function buildCareerPresentation(
           hiddenReason =
             section.key === 'education'
               ? 'Add a title and detail to render this education entry.'
-              : section.key === 'other'
-                ? 'Add a role, company and period to render this entry.'
-                : 'This entry is not rendered by the canonical resume. Manage its details below.';
+              : hiddenWithSwitchedOffRole
+                ? HIDDEN_WITH_SWITCHED_OFF_ROLE
+                : section.key === 'other'
+                  ? 'Add a role, company and period to render this entry.'
+                  : 'This entry is not rendered by the canonical resume. Manage its details below.';
         if (inResume === null)
           hiddenReason =
             'Canonical membership is unavailable for the loaded data.';

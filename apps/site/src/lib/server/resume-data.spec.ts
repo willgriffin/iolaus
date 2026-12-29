@@ -485,6 +485,123 @@ describe('assembleResumeSourceFromRecords', () => {
     ).not.toMatch(/email|phone|example\.com/);
   });
 
+  describe('other-experience entries for a switched-off experience', () => {
+    function recordsWithDuplicate() {
+      const records = normalizedRecordsFromSource(loadLegacyResumeSource());
+      const position =
+        assembleResumeSourceFromRecords(records)?.experience.positions[0];
+      const experience = records.experiences[0];
+      if (!position || !experience) throw new Error('expected a position');
+      records.otherRoles.push(
+        {
+          body: 'Same role, typed differently',
+          company: `  ${position.company.toUpperCase()}.  `,
+          id: 'duplicate-other',
+          period: '2001',
+          role: position.role.toLowerCase(),
+          sortOrder: 900,
+        },
+        {
+          body: 'Another role at the same company',
+          company: position.company,
+          id: 'different-role-other',
+          period: '2002',
+          role: 'Seasonal Synthetic Role',
+          sortOrder: 901,
+        },
+      );
+      return { experience, position, records };
+    }
+    const otherBodies = (
+      records: Parameters<typeof assembleResumeSourceFromRecords>[0],
+    ) =>
+      assembleResumeSourceFromRecords(records)?.experience.other.map(
+        (role) => role.body,
+      );
+
+    it('keeps the entry while the experience is shown', () => {
+      const { records } = recordsWithDuplicate();
+
+      expect(otherBodies(records)).toEqual(
+        expect.arrayContaining([
+          'Same role, typed differently',
+          'Another role at the same company',
+        ]),
+      );
+    });
+
+    it('leaves the entry out once the experience is switched off, and keeps other roles at that company', () => {
+      const { experience, position, records } = recordsWithDuplicate();
+      experience.useOnResume = false;
+
+      const assembled = assembleResumeSourceFromRecords(records);
+
+      expect(
+        assembled?.experience.positions.map((entry) => entry.id),
+      ).not.toContain(position.id);
+      expect(otherBodies(records)).not.toContain(
+        'Same role, typed differently',
+      );
+      expect(otherBodies(records)).toContain(
+        'Another role at the same company',
+      );
+    });
+
+    it('does not match on a missing role or company, or across titles that differ by a symbol', () => {
+      const { experience, position, records } = recordsWithDuplicate();
+      const experienceId = String(experience.id);
+      experience.useOnResume = false;
+      // The switched-off experience no longer names a company.
+      records.experienceCompanies = records.experienceCompanies.filter(
+        (row) => row.experienceId !== experienceId,
+      );
+      expect(otherBodies(records)).toContain('Same role, typed differently');
+
+      const symbols = recordsWithDuplicate();
+      symbols.experience.useOnResume = false;
+      symbols.records.otherRoles.push({
+        body: 'Title that differs by a symbol',
+        company: position.company,
+        id: 'symbol-other',
+        period: '2003',
+        role: `${position.role}++`,
+        sortOrder: 902,
+      });
+      expect(otherBodies(symbols.records)).toContain(
+        'Title that differs by a symbol',
+      );
+      expect(otherBodies(symbols.records)).not.toContain(
+        'Same role, typed differently',
+      );
+    });
+
+    it('keeps the entry when the same role is still shown by another experience', () => {
+      const { experience, records } = recordsWithDuplicate();
+      const experienceId = String(experience.id);
+      // A second, switched-off experience with the same role and company.
+      records.experiences.push({
+        ...experience,
+        experienceKey: 'second-stint',
+        id: 'second-stint',
+        useOnResume: false,
+      });
+      for (const joins of [
+        records.experienceCompanies,
+        records.experienceRoles,
+      ]) {
+        const join = joins.find((row) => row.experienceId === experienceId);
+        if (!join) throw new Error('expected a join');
+        joins.push({
+          ...join,
+          experienceId: 'second-stint',
+          id: `${join.id}-2`,
+        });
+      }
+
+      expect(otherBodies(records)).toContain('Same role, typed differently');
+    });
+  });
+
   it('omits normalized skill members marked as hidden from the resume', () => {
     const records = normalizedRecordsFromSource(loadLegacyResumeSource());
     const hiddenSkill = records.skillCategoryMembers[0];
