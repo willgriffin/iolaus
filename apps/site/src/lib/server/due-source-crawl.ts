@@ -1,4 +1,9 @@
 import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
+import {
+  createSourceCrawlTimer,
+  type SourceCrawlTimer,
+  type SourceCrawlTimingSnapshot,
+} from './source-crawl-timing.js';
 import { cronForSourceCadence, nextRunForCron } from './source-schedules.js';
 
 /**
@@ -91,9 +96,14 @@ interface CrawlSummary {
 }
 
 export interface CrawlDueSourceDependencies<S extends CrawlableDueSource> {
+  /**
+   * Runs the crawl. It should hand `timer` to the crawler, which fills it as
+   * it goes, so that a crawl cut off at the limit is still measured.
+   */
   crawl: (
     source: S,
     signal: AbortSignal,
+    timer: SourceCrawlTimer,
   ) => Promise<{ candidates: number; created: number; errors: string[] }>;
   /** Fresh read of one source; the startup snapshot is never trusted. */
   get: (id: string) => Promise<S | null | undefined>;
@@ -118,6 +128,12 @@ export interface CrawlDueSourceResult {
    * cancelled keeps the process busy, so the caller should stop.
    */
   stopped?: boolean;
+  /**
+   * Where the crawl spent its time, on every result but a skipped one. It is
+   * read from the timer, not from the crawl's return value, so a crawl that
+   * was cut off, or is still hung, reports what it had done so far.
+   */
+  timing?: SourceCrawlTimingSnapshot;
 }
 
 /**
@@ -131,6 +147,26 @@ export function dueSourceRunExitCode(totals: {
 }): 0 | 1 {
   if (totals.timedOut > 0) return 1;
   return totals.attempted > 0 && totals.failed === totals.attempted ? 1 : 0;
+}
+
+export type DueSourceCrawlLogEntry = SourceCrawlTimingSnapshot & {
+  outcome: CrawlDueSourceResult['outcome'];
+  stopped?: boolean;
+};
+
+/**
+ * One crawl's line in the run's log: its outcome and its timing. Counts and
+ * durations only. A source that was skipped ran no crawl and has no entry.
+ */
+export function dueSourceCrawlLogEntry(
+  result: CrawlDueSourceResult,
+): DueSourceCrawlLogEntry | null {
+  if (result.outcome === 'skipped' || !result.timing) return null;
+  return {
+    outcome: result.outcome,
+    ...(result.stopped === undefined ? {} : { stopped: result.stopped }),
+    ...result.timing,
+  };
 }
 
 function stillDue(source: DueSourceCandidate | null | undefined): boolean {
@@ -169,19 +205,20 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
     return { candidates: 0, created: 0, outcome: 'skipped' };
   }
   let result: CrawlDueSourceResult;
+  const timer = createSourceCrawlTimer();
   const controller = new AbortController();
   let crawl: Promise<CrawlSummary> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
+      timeoutTimer = setTimeout(() => {
         // Settle the race as a timeout before aborting, or the abort's own
         // rejection would win and be misreported as an ordinary failure.
         reject(new Error('timed out'));
         controller.abort(new SourceCrawlTimeLimitError());
       }, dependencies.timeoutMs);
     });
-    crawl = dependencies.crawl(source, controller.signal);
+    crawl = dependencies.crawl(source, controller.signal, timer);
     const summary = await Promise.race([crawl, timeout]);
     result = crawledResult(summary);
   } catch (error) {
@@ -221,8 +258,9 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
         ? { candidates: 0, created: 0, outcome: 'timed-out', stopped }
         : { candidates: 0, created: 0, outcome: 'failed' };
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
   }
+  result.timing = timer.snapshot();
   const latest = await dependencies.get(id);
   if (latest && stillDue(latest)) {
     const finished = now();

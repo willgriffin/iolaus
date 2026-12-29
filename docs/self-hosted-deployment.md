@@ -379,7 +379,18 @@ stops unfinished is recorded as `timed_out` (which the deployment monitor
 counts; if that write itself fails, the watchdog ends the row later) and the
 run carries on with the remaining due sources, still exiting non-zero at the
 end. If it is still running after those 15 seconds, the request cannot be
-cancelled and the script exits at once. Run it with
+cancelled and the script exits at once.
+
+The output line also carries a `crawls` array with one entry per crawl, in the
+order run: its outcome, the number of postings the board listed (`listed`), how
+many the crawl started on (`processed`), the wall time, and that time split by
+phase (`phaseMs`, plus `otherMs` for the remainder). A crawl that was cut off at
+the limit has an entry too, so a board that never finishes can still be
+measured. The entries hold counts and durations only. The same timing is kept
+on the crawl's row; see
+[Crawl timing](source-crawl-accounting.md#crawl-timing).
+
+Run it with
 `concurrencyPolicy: Forbid`, an `activeDeadlineSeconds` above the time budget
 plus that per-source limit, the web runtime environment and
 labels (egress policy), `IOLAUS_REPO_ROOT`-resolvable working directory `/app`,

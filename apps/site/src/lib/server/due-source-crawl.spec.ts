@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type CrawlableDueSource,
   crawlDueSource,
+  dueSourceCrawlLogEntry,
   dueSourceRunExitCode,
   FAILED_CRAWL_COOLDOWN_MS,
   nextCheckAfter,
@@ -94,7 +95,12 @@ describe('crawlDueSource', () => {
       now: () => now,
       timeoutMs: 1000,
     });
-    expect(result).toEqual({ candidates: 5, created: 2, outcome: 'crawled' });
+    expect(result).toEqual({
+      candidates: 5,
+      created: 2,
+      outcome: 'crawled',
+      timing: expect.any(Object),
+    });
     expect(reads).toHaveLength(2);
     expect(saves).toHaveLength(1);
     expect(new Date(String(saves[0].last)).getTime()).toBe(now.getTime());
@@ -196,7 +202,64 @@ describe('crawlDueSource', () => {
       created: 0,
       outcome: 'timed-out',
       stopped: true,
+      timing: expect.any(Object),
     });
+  });
+
+  it.each([
+    { label: 'stopped after the abort', stops: true },
+    { label: 'is still running after the grace period', stops: false },
+  ])('reports the timing of a crawl cut off at the limit that $label', async ({
+    stops,
+  }) => {
+    const { record } = make();
+    const result = await crawlDueSource('s1', {
+      abortGraceMs: 30,
+      crawl: (_source, signal, timer) =>
+        new Promise((_resolve, reject) => {
+          // What the crawler does with the timer before it is cut off.
+          timer.start();
+          timer.setListed(40);
+          timer.addProcessed();
+          timer.addProcessed();
+          timer.count('companyDiscoveries');
+          signal.addEventListener('abort', () => {
+            if (stops) reject(signal.reason);
+          });
+        }),
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 20,
+    });
+
+    expect(result).toMatchObject({
+      candidates: 0,
+      outcome: 'timed-out',
+      stopped: stops,
+      timing: {
+        counts: { companyDiscoveries: 1 },
+        listed: 40,
+        processed: 2,
+      },
+    });
+    expect(result.timing?.totalMs).toBeGreaterThan(0);
+    expect(dueSourceCrawlLogEntry(result)).toMatchObject({
+      listed: 40,
+      outcome: 'timed-out',
+      processed: 2,
+      stopped: stops,
+    });
+  });
+
+  it('gives a skipped source no log entry', async () => {
+    const result = await crawlDueSource('s1', {
+      crawl: async () => ({ candidates: 1, created: 0, errors: [] }),
+      get: async () => null,
+      timeoutMs: 1000,
+    });
+
+    expect(result).toEqual({ candidates: 0, created: 0, outcome: 'skipped' });
+    expect(dueSourceCrawlLogEntry(result)).toBeNull();
   });
 
   it('lets an aborted crawl record its own failure before reporting the timeout', async () => {
@@ -236,7 +299,12 @@ describe('crawlDueSource', () => {
       now: () => now,
       timeoutMs: 20,
     });
-    expect(result).toEqual({ candidates: 4, created: 1, outcome: 'crawled' });
+    expect(result).toEqual({
+      candidates: 4,
+      created: 1,
+      outcome: 'crawled',
+      timing: expect.any(Object),
+    });
   });
 
   it('stops waiting for a crawl that stays hung after the abort', async () => {
@@ -265,7 +333,12 @@ describe('crawlDueSource', () => {
       now: () => now,
       timeoutMs: 1000,
     });
-    expect(failed).toEqual({ candidates: 0, created: 0, outcome: 'failed' });
+    expect(failed).toEqual({
+      candidates: 0,
+      created: 0,
+      outcome: 'failed',
+      timing: expect.any(Object),
+    });
   });
 });
 

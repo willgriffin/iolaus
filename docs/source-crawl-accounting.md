@@ -295,6 +295,76 @@ has only just started is never ended for want of a job row. Operator parent
 recovery is unchanged and still covers only the blank-or-zero attempt case
 above.
 
+## Crawl timing
+
+Every crawl measures where its time goes. The phases are exclusive: time in a
+phase that runs inside another is counted once, in the inner one, so the phases
+plus `otherMs` add up to `totalMs`.
+
+| Phase | What it covers |
+| --- | --- |
+| `listing` | Fetching and parsing the board's listing. |
+| `resolve` | Resolving a posting's root URL and detail. |
+| `accounting` | Crawl-item accounting writes. |
+| `identityLookup` | Looking a posting up among stored opportunities. |
+| `identityLocks` | Taking and releasing the per-posting identity locks. |
+| `companyDiscovery` | Fetching public pages for a company's website and careers URL. |
+| `companyRecord` | Reading and writing the company record. |
+| `opportunityWrite` | Writing the opportunity. |
+| `analysis` | Ensuring the posting's analysis record and job. |
+| `followUp` | Per-posting follow-up after the terminal write. |
+| `reconcile` | End-of-crawl board reconciliation. |
+
+Alongside the phases: `listed` (postings the board returned, known before the
+first is processed), `processed` (postings the crawl started on), `fetches` and
+`fetchMs` (per-posting requests and the summed time to their response headers;
+requests can overlap and run inside phases, so this is not a share of the
+total), and `counts` of company discoveries.
+
+The timing holds counts and durations only. It is returned on the crawl summary
+and written to the crawl's `notes` as `timing {…}` when the crawl ends, whether
+it completed, failed or was cut off at its time limit. The note is a
+measurement: it is written only when `notes` is empty, and a failure to write it
+never changes the crawl's outcome. The due-source run prints the same timing
+per crawl; see
+[self-hosted deployment](self-hosted-deployment.md).
+
+To read the timing of recent crawls of one source:
+
+```sql
+SELECT started_at, status, attempt_count, notes
+FROM source_crawls
+WHERE source_id = '<source id>' AND notes LIKE 'timing %'
+ORDER BY started_at DESC
+LIMIT 10;
+```
+
+## Company discovery within a crawl
+
+When a posting names a company, the crawl may fetch public pages to find that
+company's website and careers URL. It does so at most once per company per
+crawl:
+
+- A stored company that already has both URLs gets no discovery. Its LinkedIn
+  URL is still filled from the posting when missing, and its careers source is
+  still ensured from the stored URLs.
+- Otherwise the first posting of a company runs discovery, and later postings
+  of the same company reuse the result. A company is the one the lookup
+  resolves (by company key, then LinkedIn URL, then name) together with the
+  company hints the posting carries, so two companies on one board never share
+  a result.
+- A discovery that came back incomplete, for example because a page did not
+  load, is not final: later postings may try again, up to three discoveries per
+  company (and set of posting hints) per crawl. After that the crawl reuses
+  what it has, even if a later posting's own pages would have answered; the
+  next crawl tries again.
+- Nothing is remembered between crawls. The next crawl starts again, so a
+  company that stayed incomplete is retried then.
+
+The timing `counts` say how often each case happened in a crawl:
+`companyDiscoveries` (ran and fetched), `companyDiscoveriesReused` and
+`companyDiscoveriesSkipped`.
+
 ## Deployment monitor
 
 `apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and
