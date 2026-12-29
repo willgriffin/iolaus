@@ -69,6 +69,35 @@ beforeEach(() => {
     );
 });
 describe('current private resume fit review projection', () => {
+  it('rebuilds as many reviews at once as the caller allows, four by default', async () => {
+    const reads = { inFlight: 0, peak: 0 };
+    mocks.read.mockImplementation(async () => {
+      reads.inFlight += 1;
+      reads.peak = Math.max(reads.peak, reads.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      reads.inFlight -= 1;
+      return null;
+    });
+    const opportunities = Array.from({ length: 9 }, (_, index) => ({
+      id: `opportunity-${index}`,
+    }));
+
+    await loadCurrentOpportunityResumeFitReviewProjections({
+      concurrency: 1,
+      opportunities,
+      subject,
+    });
+    expect(mocks.read).toHaveBeenCalledTimes(9);
+    expect(reads.peak).toBe(1);
+
+    reads.peak = 0;
+    await loadCurrentOpportunityResumeFitReviewProjections({
+      opportunities,
+      subject,
+    });
+    expect(reads.peak).toBe(4);
+  });
+
   it('projects continuous current V2 relevance and original Sol reasoning without promoting a subthreshold judgment', async () => {
     const source = completeReviewFixture({ uncertain: true });
     const original = completeReviewFixture();

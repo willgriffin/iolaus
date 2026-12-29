@@ -93,7 +93,10 @@ function hasPersistedVideoRequirementCandidate(
  */
 export async function loadCurrentOpportunityVideoRequirementsProjections(
   opportunities: Record<string, unknown>[],
+  /** Projection reads open at once; 4 unless the caller is sharing a budget. */
+  options: { concurrency?: number } = {},
 ): Promise<Map<string, OpportunityVideoRequirements>> {
+  const width = Math.max(1, Math.floor(options.concurrency ?? 4));
   const projections = new Map<string, OpportunityVideoRequirements>();
   const candidates = opportunities.filter(
     (opportunity) =>
@@ -101,10 +104,10 @@ export async function loadCurrentOpportunityVideoRequirementsProjections(
       opportunity.id.length > 0 &&
       hasPersistedVideoRequirementCandidate(opportunity),
   );
-  for (let offset = 0; offset < candidates.length; offset += 4) {
+  for (let offset = 0; offset < candidates.length; offset += width) {
     const results = await Promise.all(
       candidates
-        .slice(offset, offset + 4)
+        .slice(offset, offset + width)
         .map(
           async (opportunity) =>
             [

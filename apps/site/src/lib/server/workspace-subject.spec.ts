@@ -132,46 +132,6 @@ describe('workspace subject', () => {
     );
   });
 
-  it('reads the identity records one at a time', async () => {
-    const reads = { inFlight: 0, peak: 0 };
-    const tracked =
-      <T>(value: T) =>
-      async (): Promise<T> => {
-        reads.inFlight += 1;
-        reads.peak = Math.max(reads.peak, reads.inFlight);
-        try {
-          await new Promise((resolve) => setTimeout(resolve, 1));
-          return value;
-        } finally {
-          reads.inFlight -= 1;
-        }
-      };
-    mocks.getUser.mockImplementation(
-      tracked({ id: 'user-1', isActive: () => true }),
-    );
-    mocks.getTenant.mockImplementation(
-      tracked({ id: 'tenant-1', isActive: () => true }),
-    );
-    mocks.findByUserAndTenant.mockImplementation(
-      tracked({
-        roleId: 'role-1',
-        status: 'active',
-        tenantId: 'tenant-1',
-        userId: 'user-1',
-      }),
-    );
-
-    await expect(
-      revalidateWorkspaceIdentity({ tenantId: 'tenant-1', userId: 'user-1' }),
-    ).resolves.toBeDefined();
-
-    // Every authenticated request runs this check before its own loads.
-    expect(mocks.getUser).toHaveBeenCalledTimes(1);
-    expect(mocks.getTenant).toHaveBeenCalledTimes(1);
-    expect(mocks.findByUserAndTenant).toHaveBeenCalledTimes(1);
-    expect(reads.peak).toBe(1);
-  });
-
   it('revokes a persisted operator role at every identity boundary when its allowlist entry is removed', async () => {
     mocks.sharedHosted = true;
     mocks.getRole.mockResolvedValue({ slug: 'iolaus-catalog-operator' });

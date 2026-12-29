@@ -138,13 +138,11 @@ export async function revalidateWorkspaceIdentity(
     TenantCollection.create(getRequestScopedSmrtOptions()),
     MembershipCollection.create(getRequestScopedSmrtOptions()),
   ]);
-  // Every authenticated request passes through here before its own loads
-  // start. Read one record at a time: three connections at once per request
-  // is most of a hosted process's pool spent on a check, and these are three
-  // key lookups.
-  const user = await users.get({ id: userId });
-  const tenant = await tenants.get({ id: tenantId });
-  const membership = await memberships.findByUserAndTenant(userId, tenantId);
+  const [user, tenant, membership] = await Promise.all([
+    users.get({ id: userId }),
+    tenants.get({ id: tenantId }),
+    memberships.findByUserAndTenant(userId, tenantId),
+  ]);
   if (
     !user ||
     user.id !== userId ||

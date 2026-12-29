@@ -239,6 +239,8 @@ async function mapWithConcurrency<T, R>(
  * a persisted payload cannot attest to the provider result that created it.
  */
 export async function loadCurrentSourceEligibilityProjections(input: {
+  /** Receipt reads open at once; 4 unless the caller is sharing a budget. */
+  concurrency?: number;
   opportunities: Record<string, unknown>[];
   readEvidence?: SourceEligibilityEvidenceReader;
   subject: WorkspaceSubject;
@@ -270,7 +272,7 @@ export async function loadCurrentSourceEligibilityProjections(input: {
   // from turning a missing/new profile into a route failure.
   const attestations = await mapWithConcurrency(
     input.opportunities,
-    4,
+    Math.max(1, Math.floor(input.concurrency ?? 4)),
     async (opportunity) => {
       const id = typeof opportunity.id === 'string' ? opportunity.id : '';
       if (!id) return null;
