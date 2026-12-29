@@ -444,107 +444,102 @@ export async function attachOpportunityContext(
     ),
   );
 
-  const [
-    applications,
-    factIntakes,
-    latestScoreByOpportunity,
-    agentRuns,
-    companies,
-    assessmentProjections,
-    sourceEligibilityProjections,
-    partialAssessmentProjections,
-    reviewOverlays,
-    videoRequirementsByOpportunity,
-    screeningProjections,
-    resumeFitReviewProjections,
-    questionScreeningProjections,
-  ] = await Promise.all([
-    subject
-      ? listPrivateRecords('Application', subject, {
-          where: { 'opportunityId in': opportunityIds },
-          orderBy: 'updated_at DESC',
-        })
-      : [],
-    includeActivity && subject
-      ? listPrivateRecords('FactIntake', subject, {
-          where: {
-            targetEntityType: 'Opportunity',
-            'targetEntityId in': opportunityIds,
-          },
-          orderBy: 'updated_at DESC',
-        })
-      : [],
-    latestEvaluationScoresByOpportunity(records, subject ?? undefined),
-    includeActivity
-      ? subject
-        ? listPrivateRecords('AgentRun', subject, {
-            limit: 500,
+  // The context is thirteen independent reads. Fired together they asked for
+  // several times a hosted process's whole connection pool from one page
+  // load. The plain reads run in two small groups; each projection loader
+  // that runs its own workers (up to four reads at once) runs on its own, so a
+  // page keeps at most four reads open here.
+  const [applications, factIntakes, latestScoreByOpportunity] =
+    await Promise.all([
+      subject
+        ? listPrivateRecords('Application', subject, {
             where: { 'opportunityId in': opportunityIds },
             orderBy: 'updated_at DESC',
           })
-        : []
-      : [],
-    companyIds.length > 0
-      ? (await getCollection('Company')).list({
-          where: { 'id in': companyIds },
-        })
-      : [],
-    subject
-      ? loadCurrentOpportunityAssessmentProjections({
-          opportunities: records.map((record) => ({
-            id: record.id,
-            sourceContentFingerprint: record.sourceContentFingerprint,
-            sourceContentVersion: record.sourceContentVersion,
-          })),
-          subject,
-        })
-      : Promise.resolve(new Map<string, unknown>()),
-    subject
-      ? loadCurrentSourceEligibilityProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentPartialOpportunityAssessmentProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentOpportunityReviewOverlays({
-          opportunityIds,
-          subject,
-        })
-      : Promise.resolve(new Map<string, unknown>()),
-    loadCurrentOpportunityVideoRequirementsProjections(records),
-    subject
-      ? loadOpportunityScreeningProjectionPages(records, subject)
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentOpportunityResumeFitReviewProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(
-          Object.assign(new Map(), {
-            completeReviewStatuses: new Map<string, 'current' | 'unknown'>(),
-          }),
-        ),
-    subject
-      ? loadCurrentScreeningQuestionAssessmentProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(
-          Object.assign(new Map(), {
-            questionScreeningEnabled: false,
-            blockedReason:
-              'Select an active candidate profile to run screening.',
-            questionScreeningStatuses: new Map(),
-          }),
-        ),
-  ]);
+        : [],
+      includeActivity && subject
+        ? listPrivateRecords('FactIntake', subject, {
+            where: {
+              targetEntityType: 'Opportunity',
+              'targetEntityId in': opportunityIds,
+            },
+            orderBy: 'updated_at DESC',
+          })
+        : [],
+      latestEvaluationScoresByOpportunity(records, subject ?? undefined),
+    ]);
+  const [agentRuns, companies, reviewOverlays, screeningProjections] =
+    await Promise.all([
+      includeActivity
+        ? subject
+          ? listPrivateRecords('AgentRun', subject, {
+              limit: 500,
+              where: { 'opportunityId in': opportunityIds },
+              orderBy: 'updated_at DESC',
+            })
+          : []
+        : [],
+      companyIds.length > 0
+        ? getCollection('Company').then((collection) =>
+            collection.list({ where: { 'id in': companyIds } }),
+          )
+        : [],
+      subject
+        ? loadCurrentOpportunityReviewOverlays({
+            opportunityIds,
+            subject,
+          })
+        : Promise.resolve(new Map<string, unknown>()),
+      subject
+        ? loadOpportunityScreeningProjectionPages(records, subject)
+        : Promise.resolve(new Map()),
+    ]);
+  const assessmentProjections = await (subject
+    ? loadCurrentOpportunityAssessmentProjections({
+        opportunities: records.map((record) => ({
+          id: record.id,
+          sourceContentFingerprint: record.sourceContentFingerprint,
+          sourceContentVersion: record.sourceContentVersion,
+        })),
+        subject,
+      })
+    : Promise.resolve(new Map<string, unknown>()));
+  const sourceEligibilityProjections = await (subject
+    ? loadCurrentSourceEligibilityProjections({
+        opportunities: records,
+        subject,
+      })
+    : Promise.resolve(new Map()));
+  const partialAssessmentProjections = await (subject
+    ? loadCurrentPartialOpportunityAssessmentProjections({
+        opportunities: records,
+        subject,
+      })
+    : Promise.resolve(new Map()));
+  const videoRequirementsByOpportunity =
+    await loadCurrentOpportunityVideoRequirementsProjections(records);
+  const resumeFitReviewProjections = await (subject
+    ? loadCurrentOpportunityResumeFitReviewProjections({
+        opportunities: records,
+        subject,
+      })
+    : Promise.resolve(
+        Object.assign(new Map(), {
+          completeReviewStatuses: new Map<string, 'current' | 'unknown'>(),
+        }),
+      ));
+  const questionScreeningProjections = await (subject
+    ? loadCurrentScreeningQuestionAssessmentProjections({
+        opportunities: records,
+        subject,
+      })
+    : Promise.resolve(
+        Object.assign(new Map(), {
+          questionScreeningEnabled: false,
+          blockedReason: 'Select an active candidate profile to run screening.',
+          questionScreeningStatuses: new Map(),
+        }),
+      ));
 
   const companyById = new Map<string, AdminRecord>();
   for (const company of companies) {

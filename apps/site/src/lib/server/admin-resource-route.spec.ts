@@ -1385,6 +1385,63 @@ describe('admin-resource-route', () => {
     expect(unfiltered.pagination.totalRecords).toBe(2);
   });
 
+  it('runs the opportunity context loaders a few at a time, never all at once', async () => {
+    const reads = { inFlight: 0, peak: 0, total: 0 };
+    const tracked =
+      <T>(value: T) =>
+      async (): Promise<T> => {
+        reads.inFlight += 1;
+        reads.total += 1;
+        reads.peak = Math.max(reads.peak, reads.inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return value;
+        } finally {
+          reads.inFlight -= 1;
+        }
+      };
+    // Nine of the context's thirteen reads are stand-ins here; each stays
+    // open for a turn of the event loop and counts how many are open at once.
+    mocks.listPrivateRecords.mockImplementation(tracked([]));
+    mocks.loadCurrentOpportunityAssessmentProjections.mockImplementation(
+      tracked(new Map()),
+    );
+    mocks.loadCurrentPartialOpportunityAssessmentProjections.mockImplementation(
+      tracked(new Map()),
+    );
+    mocks.loadCurrentOpportunityReviewOverlays.mockImplementation(
+      tracked(new Map()),
+    );
+    mocks.loadCurrentOpportunityVideoRequirementsProjections.mockImplementation(
+      tracked(new Map()),
+    );
+    mocks.loadOpportunityScreeningProjectionPages.mockImplementation(
+      tracked(new Map()),
+    );
+    mocks.loadCurrentScreeningQuestionAssessmentProjections.mockImplementation(
+      tracked(
+        Object.assign(new Map(), {
+          questionScreeningEnabled: false,
+          questionScreeningStatuses: new Map(),
+        }),
+      ),
+    );
+
+    const { attachOpportunityContext } = await import('./admin-resource-route');
+    const [record] = await attachOpportunityContext(
+      [{ companyId: 'company-1', id: 'opp-1', title: 'Synthetic role' }],
+      { workspaceSubject },
+    );
+
+    expect(record?.id).toBe('opp-1');
+    // Application, fact intake and agent run lists plus six projections, and
+    // the private lists the unmocked loaders make themselves.
+    expect(reads.total).toBeGreaterThanOrEqual(9);
+    // The widest group is four plain reads; three of them are stand-ins
+    // here. Loaders with their own workers run alone.
+    expect(reads.peak).toBeLessThanOrEqual(3);
+  });
+
   it('attaches cited coarse screening separately from assessment and human decisions', async () => {
     const opportunity = {
       id: 'opp-1',
