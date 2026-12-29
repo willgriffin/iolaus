@@ -5,6 +5,7 @@ import '../src/lib/server/manifest-preload.js';
 import '../src/lib/server/smrt.js';
 import {
   crawlDueSource,
+  dueSourceRunExitCode,
   selectDueSources,
 } from '../src/lib/server/due-source-crawl.js';
 import { crawlOpportunitySource } from '../src/lib/server/opportunity-source-crawler.js';
@@ -102,12 +103,18 @@ for (const candidate of due) {
   if (result.outcome === 'failed') totals.failed += 1;
   if (result.outcome === 'timed-out') {
     totals.timedOut += 1;
-    // A hung provider request cannot be cancelled from here: record it, report
-    // and exit so the Job ends instead of blocking every later tick.
-    console.log(JSON.stringify({ dryRun, ...totals }));
-    process.exit(1);
+    // A crawl that stopped when it was aborted holds nothing open (and has
+    // normally recorded itself as timed out), so the rest of the batch still
+    // runs. A hung
+    // provider request cannot be cancelled from here: report and exit so the
+    // Job ends instead of blocking every later tick.
+    if (!result.stopped) {
+      console.log(JSON.stringify({ dryRun, ...totals }));
+      process.exit(1);
+    }
   }
 }
 console.log(JSON.stringify({ dryRun, ...totals }));
-// A run in which every attempted crawl failed must not look healthy.
-process.exit(totals.attempted > 0 && totals.failed === totals.attempted ? 1 : 0);
+// A run with a timeout, or one in which every attempted crawl failed, must not
+// look healthy.
+process.exit(dueSourceRunExitCode(totals));

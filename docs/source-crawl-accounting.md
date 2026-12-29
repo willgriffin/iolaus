@@ -225,7 +225,9 @@ When every item is already terminal, the job failed (or the referenced job was
 removed), and the parent was left `running`, the normal watchdog deliberately
 fails closed because it cannot prove a positive attempt owner. Do not weaken
 the watchdog ownership predicates to clear this state. Inspect the one exact
-parent with the dedicated operator command instead:
+parent with the dedicated operator command instead. (A crawl that does carry a
+positive attempt and whose job row has since been removed is not this case:
+see [Crawls whose job row is gone](#crawls-whose-job-row-is-gone).)
 
 ```bash
 pnpm --filter @willgriffin/iolaus-site db:recover-source-crawl-parent -- \
@@ -276,6 +278,23 @@ with an operator reason and finish timestamp. It never changes item outcomes,
 assigns an Opportunity, attributes success, or mutates the job. An exact retry
 returns the recorded repair result without another mutation.
 
+## Crawls whose job row is gone
+
+Job retention removes finished jobs after its retention window. A job-bound
+crawl that was left `running` when its job ended therefore loses the only row
+that could vouch for it, and nothing will ever finish it. The watchdog treats
+that crawl as orphaned: when it has an exact nonblank `job_id` and `source_id`,
+a positive `job_attempt`, no `_smrt_jobs` row with that id, and is older than
+the application timeout, the watchdog ends it as `timed_out` like any other
+stale crawl, failing its pending attempts and reconciling its counts.
+
+Nothing changes while the job row exists: such a crawl must still match its
+job exactly (source, attempt, queue, object type and method), and a pending
+job is never matched. The stale deadline applies to every case, so a crawl that
+has only just started is never ended for want of a job row. Operator parent
+recovery is unchanged and still covers only the blank-or-zero attempt case
+above.
+
 ## Deployment monitor
 
 `apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and
@@ -288,8 +307,12 @@ rows.
 
 A timeout is dated by the crawl's start time, falling back to its finish time
 when no start was recorded. The watchdog stamps the finish time as it reaps, so
-a crawl recovered from an old backlog is not a new fault. Only the watchdog and
-operator parent recovery write `timed_out`, for a crawl that was abandoned
-while running; a crawl that hits its limit and records its own failure is
-`failed` and does not affect the monitor. The query reads only `status`, `started_at` and `finished_at`, the columns granted
-to the monitor role.
+a crawl recovered from an old backlog is not a new fault. Three writers set
+`timed_out`: the watchdog and operator parent recovery, for a crawl that was
+abandoned while running, and the crawler itself, for a crawl that was stopped
+at a time limit by its caller (the operator due-source run). The last is a
+fresh timeout and does degrade the monitor for 24 hours: a source whose board
+needs longer than the limit keeps reporting until it is given more time or
+crawled in parts. A crawl that fails for any other reason is `failed` and does
+not affect the monitor. The query reads only `status`, `started_at` and
+`finished_at`, the columns granted to the monitor role.

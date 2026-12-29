@@ -8,6 +8,7 @@ vi.mock('./db.js', () => ({
   getDbConfig: () => ({ type: mocks.dbType, url: ':memory:' }),
 }));
 
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit';
 import {
   completeSourceCrawl,
   createSourceCrawlWatchdogRunner,
@@ -548,7 +549,9 @@ describe('source crawl watchdog', () => {
       timeoutSql.indexOf('WITH stale_crawls AS'),
       timeoutSql.indexOf('), failed_jobs AS'),
     );
-    expect(ownerQualifiedSet).toContain("job_id = '' AND job_attempt = 0");
+    expect(ownerQualifiedSet).toContain(
+      "source_crawls.job_id = '' AND source_crawls.job_attempt = 0",
+    );
     expect(ownerQualifiedSet).toContain(
       "NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL",
     );
@@ -568,6 +571,20 @@ describe('source crawl watchdog', () => {
     expect(ownerQualifiedSet).toContain(
       "owner.status IN ('running', 'completed', 'failed', 'cancelled')",
     );
+    // A job-bound crawl whose job row is gone is selected by the deadline
+    // alone; one whose job row exists still has to match it.
+    for (const [sql, crawl, job] of [
+      [recoverySql, 'crawl', 'job'],
+      [ownerQualifiedSet, 'source_crawls', 'owner'],
+    ]) {
+      const orphaned = sql.slice(sql.lastIndexOf('OR ('));
+      expect(orphaned).toContain(`${crawl}.job_attempt > 0`);
+      expect(orphaned).toContain('AND NOT EXISTS (');
+      expect(orphaned).toContain(
+        `WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id`,
+      );
+      expect(orphaned).not.toContain(`${job}.status`);
+    }
     const runningJobUpdate = timeoutSql.slice(
       timeoutSql.indexOf('), failed_jobs AS'),
       timeoutSql.indexOf('), failed_attempts AS'),
@@ -762,6 +779,37 @@ describe('source crawl watchdog', () => {
     expect(terminalizeSql).toContain("outcome = 'failed_persistence'");
     expect(terminalizeSql).toContain("outcome = 'pending'");
     expect(query.mock.calls.at(-1)?.[0]).toContain('UPDATE source_crawls');
+    expect(crawl.status).toBe('failed');
+  });
+
+  it('records a crawl stopped at its time limit as timed out', async () => {
+    const query = vi.fn(async (sql: string, _parameters?: unknown[]) => ({
+      rowCount: 1,
+      rows: sql.includes('COUNT(*)') ? [emptyAccounting] : [{ id: 'crawl-1' }],
+    }));
+    const database = transactionalDatabase(query);
+    const crawl = {
+      db: { query },
+      finishedAt: null,
+      id: 'crawl-1',
+      jobAttempt: 0,
+      jobId: '',
+      status: 'running',
+    };
+
+    await expect(
+      failSourceCrawl(
+        crawl as never,
+        new SourceCrawlTimeLimitError(),
+        database as never,
+      ),
+    ).resolves.toBe(true);
+
+    const [sql, parameters] = queryCallContaining(query, 'SET status = ?');
+    expect(sql).toContain('UPDATE source_crawls');
+    expect(parameters?.[0]).toBe('timed_out');
+    expect(String(parameters?.[2])).toContain('reached its time limit');
+    expect(crawl.status).toBe('timed_out');
   });
 
   it('refuses terminal transitions for a production-backed crawl without an exact durable owner', async () => {

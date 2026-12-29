@@ -1,6 +1,7 @@
 import type { Link, SpiderAdapter } from '@happyvertical/spider';
 import type { AdapterContext } from '@happyvertical/spider/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
 
 const analysisHooks = vi.hoisted(() => ({
   ensure: vi.fn(async () => undefined),
@@ -277,6 +278,41 @@ it('terminalizes a running crawl when accounting-writer setup fails before disco
       jobAttempt: 2,
       jobId: 'scheduled-job',
       status: 'failed',
+    }),
+  ]);
+});
+
+it('records a crawl cut off at its time limit as timed out, whatever the interrupted step raised', async () => {
+  const sourceCrawls = recordCollection();
+  getCollection.mockImplementation(async (name: string) => {
+    if (name === 'SourceCrawl') return sourceCrawls;
+    throw new Error(`Unexpected collection ${name}`);
+  });
+  const controller = new AbortController();
+  controller.abort(new SourceCrawlTimeLimitError());
+  const options = {
+    jobAttempt: 2,
+    jobId: 'scheduled-job',
+    signal: controller.signal,
+  } as Record<string, unknown>;
+  Object.defineProperty(options, 'sourceCrawlAccounting', {
+    get: () => {
+      throw new Error('interrupted step');
+    },
+  });
+
+  await expect(
+    crawlOpportunitySource(
+      { id: 'source-1', name: 'Source', url: 'https://example.com/jobs' },
+      options,
+    ),
+  ).rejects.toThrow('interrupted step');
+
+  expect(sourceCrawls.records).toEqual([
+    expect.objectContaining({
+      error: expect.stringContaining('reached its time limit'),
+      finishedAt: expect.any(Date),
+      status: 'timed_out',
     }),
   ]);
 });

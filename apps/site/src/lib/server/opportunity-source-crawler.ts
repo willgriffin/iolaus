@@ -67,6 +67,7 @@ import {
   type SourceCrawlTerminalOutcome,
 } from './source-crawl-accounting.js';
 import type { SourceCrawlWriteFence } from './source-crawl-operator.js';
+import { sourceCrawlTimeLimitReason } from './source-crawl-time-limit.js';
 import {
   completeSourceCrawl,
   failSourceCrawl,
@@ -7792,10 +7793,13 @@ async function markCrawlFailed(
   crawl: MutableRecord | null,
   error: unknown,
   dryRun?: boolean,
+  signal?: AbortSignal,
 ) {
   if (!crawl || dryRun) return;
 
-  await failSourceCrawl(crawl, error);
+  // A crawl cut off at its time limit is a timeout, whichever error the
+  // interrupted step happened to raise.
+  await failSourceCrawl(crawl, sourceCrawlTimeLimitReason(signal) ?? error);
 }
 
 async function createSourceCrawl(
@@ -8230,7 +8234,8 @@ export async function crawlOpportunitySource(
       (await getSourceCrawlAccountingWriter(options.dryRun));
   } catch (error) {
     await writeFence(
-      async () => await markCrawlFailed(crawl, error, options.dryRun),
+      async () =>
+        await markCrawlFailed(crawl, error, options.dryRun, options.signal),
     );
     throw error;
   }
@@ -8775,7 +8780,8 @@ export async function crawlOpportunitySource(
     return summary;
   } catch (error) {
     await writeFence(
-      async () => await markCrawlFailed(crawl, error, options.dryRun),
+      async () =>
+        await markCrawlFailed(crawl, error, options.dryRun, options.signal),
     );
     throw error;
   }
