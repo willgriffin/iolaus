@@ -601,4 +601,67 @@ describe('Resume record presentation', () => {
       hiddenReason: 'Canonical membership is unavailable for the loaded data.',
     });
   });
+  it('explains an other-experience entry the resume leaves out because its role is switched off as an experience', () => {
+    const f = fixture();
+    f.rows.experiences[0].useOnResume = false;
+    f.rows.other.push({
+      id: 'kept-other',
+      role: 'Consultant',
+      company: 'Example',
+      period: '2018',
+    });
+    f.sections
+      .find((section) => section.key === 'other')
+      ?.records.push({ id: 'kept-other', values: {} });
+    // The assembled resume kept one entry and left the duplicate out.
+    f.source.experience.positions = [];
+    f.source.experience.other = [
+      { role: 'Consultant', company: 'Example', period: '2018', body: '' },
+    ];
+
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    const other = data.sections.find((section) => section.key === 'other');
+    const byId = (id: string) =>
+      other?.records.find((record) => record.id === id)?.presentation;
+
+    expect(byId('valid-other')).toMatchObject({
+      hiddenReason: expect.stringContaining('switched off under Experience'),
+      inResume: false,
+    });
+    // Its own switch is still on and still offered: it is neither shown as
+    // switched off by hand nor locked to the experience.
+    expect(byId('valid-other')?.hiddenWithParent).toBeUndefined();
+    expect(byId('valid-other')?.manuallyExcluded).toBeUndefined();
+    expect(byId('kept-other')).toMatchObject({ inResume: true });
+    expect(byId('kept-other')?.hiddenWithParent).toBeUndefined();
+    // An incomplete entry keeps its own explanation.
+    expect(byId('hidden-other')).toMatchObject({
+      hiddenReason: 'Add a role, company and period to render this entry.',
+      inResume: false,
+    });
+  });
+
+  it('does not guess at a left-out other-experience entry when no experience is switched off', () => {
+    const f = fixture();
+    f.source.experience.other = [];
+
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+
+    expect(
+      data.sections.find((section) => section.key === 'other')?.records[0]
+        .presentation,
+    ).toMatchObject({ inResume: true });
+  });
 });

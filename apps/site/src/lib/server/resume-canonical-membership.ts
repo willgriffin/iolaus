@@ -15,3 +15,23 @@ export function isCanonicalEducationEntry(value: {
 }): boolean {
   return hasText(value.title) && hasText(value.detail);
 }
+
+function matchText(value: unknown): string {
+  return typeof value === 'string'
+    ? value
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}+#]+/gu, ' ')
+        .trim()
+    : '';
+}
+/**
+ * Identifies a role at a company, however it was typed: case, spacing and
+ * punctuation are ignored, except `+` and `#`, which tell some titles apart. Empty when either part is missing, so an
+ * incomplete record never matches anything.
+ */
+export function roleAtCompanyKey(role: unknown, company: unknown): string {
+  const roleText = matchText(role);
+  const companyText = matchText(company);
+  return roleText && companyText ? `${roleText}\n${companyText}` : '';
+}
