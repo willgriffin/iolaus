@@ -7,7 +7,8 @@ const lastLogged = new Map<string, { at: number; skipped: number }>();
 /**
  * Logs how long the opportunity context took to load and where the time went.
  * One line a minute for list pages and one for detail pages; loads in between
- * are counted, not printed. Durations and counts only.
+ * are counted, not printed. Durations and counts only. A load of exactly one
+ * row is reported as a detail page.
  */
 export function logOpportunityContextTiming(
   rows: number,

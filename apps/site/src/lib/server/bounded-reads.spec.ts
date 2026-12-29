@@ -96,6 +96,45 @@ describe('bounded reads', () => {
     expect(state.started).toEqual([]);
   });
 
+  it('rejects once when a read fails while others are in flight, and starts nothing more', async () => {
+    const { read, state } = tracker();
+    const failure = new Error('read failed');
+    await expect(
+      runBoundedReads(
+        {
+          slow: read('slow', 1, null, 6),
+          bad: {
+            weight: 1,
+            run: () => {
+              throw failure;
+            },
+          },
+          alsoBad: {
+            weight: 1,
+            run: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 2));
+              throw new Error('second failure');
+            },
+          },
+          later: read('later', 3, null),
+        },
+        3,
+      ),
+    ).rejects.toBe(failure);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(state.started).toEqual(['slow']);
+    expect(state.inFlight).toBe(0);
+  });
+
+  it('refuses a weight that is not a whole number of at least one', async () => {
+    const { read } = tracker();
+    for (const weight of [0, 1.5, Number.NaN]) {
+      await expect(
+        runBoundedReads({ odd: read('odd', weight, null) }, 3),
+      ).rejects.toThrow(/whole number/);
+    }
+  });
+
   it('refuses a read wider than the capacity instead of exceeding it', async () => {
     const { read, state } = tracker();
     await expect(

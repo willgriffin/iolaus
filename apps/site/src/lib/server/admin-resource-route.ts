@@ -417,8 +417,9 @@ export async function attachOpportunityDiscoveryContext(
 }
 
 /**
- * Database reads the opportunity context may have open at once. A hosted
- * process's pool is five connections; this leaves two for other requests.
+ * Database reads one opportunity context load may have open at once. A hosted
+ * process's pool is five connections, so a single load leaves two free; the
+ * budget is per load, not per process.
  */
 export const OPPORTUNITY_CONTEXT_READ_CAPACITY = 3;
 

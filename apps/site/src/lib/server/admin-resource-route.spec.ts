@@ -70,6 +70,10 @@ const mocks = vi.hoisted(() => {
     loadCurrentOpportunityVideoRequirementsProjections: vi.fn(
       async () => new Map(),
     ),
+    loadCurrentSourceEligibilityProjections: vi.fn(async () => new Map()),
+    loadCurrentOpportunityResumeFitReviewProjections: vi.fn(async () =>
+      Object.assign(new Map(), { completeReviewStatuses: new Map() }),
+    ),
     latestPostingPreflightStatus: vi.fn(async (id: string) => ({
       checkedAt: '2026-09-01T00:00:00.000Z',
       reason: 'http_ok',
@@ -138,6 +142,16 @@ vi.mock('./opportunity-assessment-partial-projection', () => ({
 vi.mock('./opportunity-review-overlay', () => ({
   loadCurrentOpportunityReviewOverlays:
     mocks.loadCurrentOpportunityReviewOverlays,
+}));
+
+vi.mock('./opportunity-source-eligibility-projection.js', () => ({
+  loadCurrentSourceEligibilityProjections:
+    mocks.loadCurrentSourceEligibilityProjections,
+}));
+
+vi.mock('./opportunity-resume-fit-review-projection.js', () => ({
+  loadCurrentOpportunityResumeFitReviewProjections:
+    mocks.loadCurrentOpportunityResumeFitReviewProjections,
 }));
 
 vi.mock('./opportunity-video-requirements-projection', () => ({
@@ -1438,6 +1452,17 @@ describe('admin-resource-route', () => {
       mocks.loadCurrentScreeningQuestionAssessmentProjections.mockImplementation(
         tracked(3, questions(), turns(6)),
       );
+      mocks.loadCurrentSourceEligibilityProjections.mockImplementation(
+        tracked(3, new Map(), turns(2)),
+      );
+      // One review at a time, each two reads wide: its widest here.
+      mocks.loadCurrentOpportunityResumeFitReviewProjections.mockImplementation(
+        tracked(
+          2,
+          Object.assign(new Map(), { completeReviewStatuses: new Map() }),
+          turns(8),
+        ),
+      );
     };
     const { attachOpportunityContext, OPPORTUNITY_CONTEXT_READ_CAPACITY } =
       await import('./admin-resource-route');
@@ -1454,7 +1479,7 @@ describe('admin-resource-route', () => {
     });
 
     expect(OPPORTUNITY_CONTEXT_READ_CAPACITY).toBe(3);
-    expect(reads.total).toBeGreaterThanOrEqual(9);
+    expect(reads.total).toBeGreaterThanOrEqual(11);
     expect(reads.peak).toBeLessThanOrEqual(OPPORTUNITY_CONTEXT_READ_CAPACITY);
     expect(staggered).toEqual(plain);
     expect(staggered?.reviewOverlay).toEqual(overlay);
@@ -1468,6 +1493,12 @@ describe('admin-resource-route', () => {
     expect(
       mocks.loadCurrentScreeningQuestionAssessmentProjections,
     ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 3 }));
+    expect(
+      mocks.loadCurrentSourceEligibilityProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 3 }));
+    expect(
+      mocks.loadCurrentOpportunityResumeFitReviewProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 1 }));
   });
 
   it('attaches cited coarse screening separately from assessment and human decisions', async () => {
