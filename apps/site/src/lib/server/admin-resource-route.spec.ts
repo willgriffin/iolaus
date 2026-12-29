@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => {
       async (ids: string[]) =>
         new Map(ids.map((id) => [id, { score: 85, reasons: [] }])),
     ),
+    listAdminFormOptions: vi.fn(),
     listComboOptions: vi.fn(),
     listOpportunityFilterOptions: vi.fn(),
     listOpportunityPageIds: vi.fn(),
@@ -98,6 +99,7 @@ vi.mock('./admin-data', () => ({
   deleteAdminRecord: mocks.deleteAdminRecord,
   getAdminRecord: mocks.getAdminRecord,
   listAdminRecords: mocks.listAdminRecords,
+  listAdminFormOptions: mocks.listAdminFormOptions,
   listComboOptions: mocks.listComboOptions,
   listPageReferenceOptions: mocks.listPageReferenceOptions,
   listReferenceOptions: mocks.listReferenceOptions,
@@ -383,6 +385,11 @@ describe('admin-resource-route', () => {
       new Map(),
     );
     mocks.listAdminRecords.mockReset();
+    mocks.listAdminFormOptions.mockReset();
+    mocks.listAdminFormOptions.mockImplementation(
+      async (resources: readonly unknown[]) =>
+        resources.map(() => ({ comboOptions: {}, referenceOptions: {} })),
+    );
     mocks.listComboOptions.mockReset();
     mocks.listOpportunityFilterOptions.mockReset();
     mocks.listOpportunityFilterOptions.mockResolvedValue({
@@ -2333,6 +2340,15 @@ describe('admin-resource-route', () => {
       returnTo: 'https://example.test/admin/experience',
     });
 
+    // One bounded option plan for the record's own form, one for both
+    // related editors; none of the per-kind loaders that used to be fired
+    // side by side.
+    expect(mocks.listAdminFormOptions.mock.calls).toEqual([
+      [[experienceResource]],
+      [[projectResource, achievementResource]],
+    ]);
+    expect(mocks.listComboOptions).not.toHaveBeenCalled();
+    expect(mocks.listReferenceOptions).not.toHaveBeenCalled();
     expect(projectList).toHaveBeenCalledWith({
       orderBy: 'sortOrder ASC',
       where: { experienceId: 'experience-1' },
