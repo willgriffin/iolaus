@@ -69,6 +69,12 @@ import {
 import type { SourceCrawlWriteFence } from './source-crawl-operator.js';
 import { sourceCrawlTimeLimitReason } from './source-crawl-time-limit.js';
 import {
+  createSourceCrawlTimer,
+  type SourceCrawlTimer,
+  type SourceCrawlTimingSnapshot,
+  sourceCrawlTimingNote,
+} from './source-crawl-timing.js';
+import {
   completeSourceCrawl,
   failSourceCrawl,
 } from './source-crawl-watchdog.js';
@@ -477,6 +483,11 @@ export interface CrawlOpportunitySourcesOptions {
   sourceCrawlId?: string;
   sourceId?: string;
   spider?: SpiderAdapter;
+  /**
+   * Caller-owned timer the crawl fills as it goes. A caller that enforces a
+   * time limit reads it after the crawl was cut off, when no summary exists.
+   */
+  timing?: SourceCrawlTimer;
 }
 
 export interface CrawlOpportunitySourceSummary {
@@ -493,6 +504,8 @@ export interface CrawlOpportunitySourceSummary {
   skipped: number;
   sourceId: string;
   sourceName: string;
+  /** Where the crawl spent its time: counts and durations only. */
+  timing?: SourceCrawlTimingSnapshot;
 }
 
 export interface CrawlOpportunitySourcesSummary {
@@ -6287,6 +6300,7 @@ async function ensureCompanyForCandidate(
   dryRun?: boolean,
   parentSourceId = '',
   writeFence: SourceCrawlWriteFence = async (work) => await work(),
+  timer: SourceCrawlTimer = createSourceCrawlTimer(),
 ): Promise<string> {
   if (dryRun) return '';
   const companyName = displayTitle(candidate.companyName);
@@ -6307,59 +6321,64 @@ async function ensureCompanyForCandidate(
     return '';
   }
 
-  const metadata = await discoverCompanyMetadataForCandidate(
-    candidate,
-    fetchImpl,
+  timer.count('companyDiscoveries');
+  const metadata = await timer.time(
+    'companyDiscovery',
+    async () => await discoverCompanyMetadataForCandidate(candidate, fetchImpl),
   );
   const companyKey = companyKeyFromName(companyName);
   if (!companyKey) return '';
 
-  return await writeFence(async () => {
-    const companies = await getCollection('Company');
-    const existing =
-      (await firstRecordBy(companies, { companyKey })) ||
-      (metadata.linkedinUrl
-        ? await firstRecordBy(companies, { linkedinUrl: metadata.linkedinUrl })
-        : null) ||
-      (await firstRecordBy(companies, { name: companyName }));
+  return await timer.time('companyRecord', async () =>
+    writeFence(async () => {
+      const companies = await getCollection('Company');
+      const existing =
+        (await firstRecordBy(companies, { companyKey })) ||
+        (metadata.linkedinUrl
+          ? await firstRecordBy(companies, {
+              linkedinUrl: metadata.linkedinUrl,
+            })
+          : null) ||
+        (await firstRecordBy(companies, { name: companyName }));
 
-    if (existing) {
-      let changed = false;
-      for (const [key, value] of [
-        ['careersUrl', metadata.careersUrl],
-        ['linkedinUrl', metadata.linkedinUrl],
-        ['websiteUrl', metadata.websiteUrl],
-      ] as const) {
-        if (value && !stringValue(existing[key])) {
-          existing[key] = value;
-          changed = true;
+      if (existing) {
+        let changed = false;
+        for (const [key, value] of [
+          ['careersUrl', metadata.careersUrl],
+          ['linkedinUrl', metadata.linkedinUrl],
+          ['websiteUrl', metadata.websiteUrl],
+        ] as const) {
+          if (value && !stringValue(existing[key])) {
+            existing[key] = value;
+            changed = true;
+          }
         }
+        if (changed) await existing.save();
+        await ensureCareersSourceForCompany(
+          {
+            ...metadata,
+            careersUrl: stringValue(existing.careersUrl) || metadata.careersUrl,
+            websiteUrl: stringValue(existing.websiteUrl) || metadata.websiteUrl,
+          },
+          parentSourceId,
+        );
+        return stringValue(existing.id);
       }
-      if (changed) await existing.save();
-      await ensureCareersSourceForCompany(
-        {
-          ...metadata,
-          careersUrl: stringValue(existing.careersUrl) || metadata.careersUrl,
-          websiteUrl: stringValue(existing.websiteUrl) || metadata.websiteUrl,
-        },
-        parentSourceId,
-      );
-      return stringValue(existing.id);
-    }
 
-    const company = (await companies.create({
-      careersUrl: metadata.careersUrl,
-      companyKey,
-      linkedinUrl: metadata.linkedinUrl,
-      name: companyName,
-      researchStatus:
-        metadata.careersUrl || metadata.websiteUrl ? 'partial' : 'needed',
-      websiteUrl: metadata.websiteUrl,
-    })) as unknown as MutableRecord;
-    await company.save();
-    await ensureCareersSourceForCompany(metadata, parentSourceId);
-    return stringValue(company.id);
-  });
+      const company = (await companies.create({
+        careersUrl: metadata.careersUrl,
+        companyKey,
+        linkedinUrl: metadata.linkedinUrl,
+        name: companyName,
+        researchStatus:
+          metadata.careersUrl || metadata.websiteUrl ? 'partial' : 'needed',
+        websiteUrl: metadata.websiteUrl,
+      })) as unknown as MutableRecord;
+      await company.save();
+      await ensureCareersSourceForCompany(metadata, parentSourceId);
+      return stringValue(company.id);
+    }),
+  );
 }
 
 async function findExistingOpportunity(
@@ -7242,6 +7261,7 @@ interface CreateOrUpdateOpportunityOptions {
     opportunityId: string,
   ) => Promise<void>;
   sourceId: string;
+  timer: SourceCrawlTimer;
 }
 
 async function createOrUpdateOpportunity(
@@ -7253,9 +7273,13 @@ async function createOrUpdateOpportunity(
     options.dryRun,
     options.sourceId,
     options.writeFence,
+    options.timer,
   );
   const persist = async () =>
-    await persistSourceOpportunity(options, companyId);
+    await options.timer.time(
+      'opportunityWrite',
+      async () => await persistSourceOpportunity(options, companyId),
+    );
   return options.writeFence
     ? await options.writeFence(persist)
     : await persist();
@@ -7265,10 +7289,14 @@ async function persistSourceOpportunity(
   options: CreateOrUpdateOpportunityOptions,
   companyId: string,
 ) {
-  let existing = await findExistingOpportunity(
-    options.candidate,
-    options.sourceId,
-    options.detail,
+  let existing = await options.timer.time(
+    'identityLookup',
+    async () =>
+      await findExistingOpportunity(
+        options.candidate,
+        options.sourceId,
+        options.detail,
+      ),
   );
   if (existing) {
     await options.recordPersistenceIntent(false, stringValue(existing.id));
@@ -7429,8 +7457,11 @@ async function persistSourceOpportunity(
       const { enqueueOpportunityAnalysis } = await import(
         './opportunity-analysis-job.js'
       );
-      await enqueueOpportunityAnalysis(stringValue(existing.id));
-      await ensureOpportunityAnalysis(stringValue(existing.id));
+      const existingId = stringValue(existing.id);
+      await options.timer.time('analysis', async () => {
+        await enqueueOpportunityAnalysis(existingId);
+        await ensureOpportunityAnalysis(existingId);
+      });
     }
     return {
       contentFingerprint,
@@ -7551,8 +7582,10 @@ async function persistSourceOpportunity(
   const { enqueueOpportunityAnalysis } = await import(
     './opportunity-analysis-job.js'
   );
-  await enqueueOpportunityAnalysis(opportunityId);
-  await ensureOpportunityAnalysis(opportunityId);
+  await options.timer.time('analysis', async () => {
+    await enqueueOpportunityAnalysis(opportunityId);
+    await ensureOpportunityAnalysis(opportunityId);
+  });
   return {
     contentFingerprint,
     contentVersion: 1,
@@ -7786,6 +7819,35 @@ async function markCrawlFinished(
     throw new Error(
       `Source crawl ${stringValue(crawl.id)} completion is owned by terminal state ${stringValue(crawl.status) || 'unknown'}.`,
     );
+  }
+}
+
+/**
+ * Keeps a crawl's timing on its row, in the otherwise unused `notes`, so the
+ * measurement outlives the process that made it. It is a measurement only: a
+ * failure to write it never changes the crawl's outcome, and a note that is
+ * already there is left alone.
+ */
+async function recordCrawlTiming(
+  crawl: MutableRecord | null,
+  timing: SourceCrawlTimingSnapshot,
+  dryRun: boolean | undefined,
+  writeFence: SourceCrawlWriteFence,
+): Promise<void> {
+  const id = stringValue(crawl?.id);
+  if (!id || dryRun) return;
+  try {
+    await writeFence(async () => {
+      const database = await resolveDatabase(getDbConfig());
+      await database.query(
+        `UPDATE source_crawls
+         SET notes = ?
+         WHERE id = ? AND COALESCE(notes, '') = ''`,
+        [sourceCrawlTimingNote(timing), id],
+      );
+    });
+  } catch {
+    // Timing is diagnostic; the crawl's own outcome is already recorded.
   }
 }
 
@@ -8205,6 +8267,8 @@ export async function crawlOpportunitySource(
     sourceId,
     sourceName,
   };
+  const timer = options.timing ?? createSourceCrawlTimer();
+  timer.start();
 
   const intelligenceEnqueueCap = resolveOpportunityIntelligenceEnqueueCap(
     options.intelligenceEnqueueCap,
@@ -8248,6 +8312,21 @@ export async function crawlOpportunitySource(
         return typeof value === 'function'
           ? (...args: unknown[]) =>
               writeFence(async () => await value.apply(target, args))
+          : value;
+      },
+    });
+  }
+  {
+    const untimedWriter = accountingWriter;
+    accountingWriter = new Proxy(untimedWriter, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function'
+          ? (...args: unknown[]) =>
+              timer.time(
+                'accounting',
+                async () => await value.apply(target, args),
+              )
           : value;
       },
     });
@@ -8320,10 +8399,9 @@ export async function crawlOpportunitySource(
       return;
     }
     try {
-      const existing = (await findExistingOpportunity(
-        candidate,
-        sourceId,
-        detail,
+      const existing = (await timer.time(
+        'identityLookup',
+        async () => await findExistingOpportunity(candidate, sourceId, detail),
       )) as MutableRecord | null;
       const existingId = stringValue(existing?.id);
       if (existingId) seenOpportunityIds.add(existingId);
@@ -8335,7 +8413,11 @@ export async function crawlOpportunitySource(
   };
 
   try {
-    const candidates = await discoverOpportunityCandidates(source, options);
+    const candidates = await timer.time(
+      'listing',
+      async () => await discoverOpportunityCandidates(source, options),
+    );
+    timer.setListed(candidates.length);
     const limitedCandidates = options.limit
       ? candidates.slice(0, options.limit)
       : candidates;
@@ -8352,8 +8434,9 @@ export async function crawlOpportunitySource(
       }
     }
 
-    const fetchImpl = options.fetchImpl ?? fetch;
+    const fetchImpl = timer.wrapFetch(options.fetchImpl ?? fetch);
     for (const [candidateIndex, candidate] of limitedCandidates.entries()) {
+      timer.addProcessed();
       const attemptKey = String(candidateIndex + 1);
       let crawlItem = await accountingWriter.createAttempt({
         attemptKey,
@@ -8407,7 +8490,10 @@ export async function crawlOpportunitySource(
       > | null = null;
       try {
         options.signal?.throwIfAborted();
-        const rootResolution = await resolveRootPosting(candidate, fetchImpl);
+        const rootResolution = await timer.time(
+          'resolve',
+          async () => await resolveRootPosting(candidate, fetchImpl),
+        );
         const resolvedCandidate = rootResolution.candidate;
         terminalMetadata = {
           canonicalUrl: stringValue(
@@ -8439,6 +8525,7 @@ export async function crawlOpportunitySource(
             options.dryRun,
             sourceId,
             options.writeFence,
+            timer,
           );
           await finishAttempt({
             outcome: 'skipped',
@@ -8450,7 +8537,10 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        const detail = await resolveCandidate(resolvedCandidate, fetchImpl);
+        const detail = await timer.time(
+          'resolve',
+          async () => await resolveCandidate(resolvedCandidate, fetchImpl),
+        );
         if (detail.status !== 'resolved') {
           await finishAttempt({
             outcome: 'skipped',
@@ -8532,72 +8622,79 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        const result = await withOpportunityIdentityLocks(
-          resolvedCandidate,
-          detail,
-          sourceId,
-          options.dryRun,
-          async () =>
-            await createOrUpdateOpportunity({
-              writeFence: options.writeFence,
-              candidate: resolvedCandidate,
-              detail,
-              dryRun: options.dryRun,
-              fetchImpl,
-              fencedBackfillUpdate,
-              fencedUpdate: fencedSourceUpdate,
-              fencedStatusUpdate,
-              now: new Date(),
-              persistCreatedOpportunity:
-                accountingWriter.persistCreatedOpportunity
-                  ? async ({
-                      contentFingerprint,
-                      contentVersion,
-                      opportunityId,
-                      persist,
-                    }) => {
-                      const persistCreated =
-                        accountingWriter.persistCreatedOpportunity;
-                      if (!persistCreated) {
-                        throw new Error(
-                          'Atomic created Opportunity persistence is unavailable.',
-                        );
-                      }
-                      return await persistCreated({
-                        ...terminalMetadata,
-                        attemptKey,
+        const result = await timer.time('identityLocks', async () =>
+          withOpportunityIdentityLocks(
+            resolvedCandidate,
+            detail,
+            sourceId,
+            options.dryRun,
+            async () =>
+              await createOrUpdateOpportunity({
+                timer,
+                writeFence: options.writeFence,
+                candidate: resolvedCandidate,
+                detail,
+                dryRun: options.dryRun,
+                fetchImpl,
+                fencedBackfillUpdate,
+                fencedUpdate: fencedSourceUpdate,
+                fencedStatusUpdate,
+                now: new Date(),
+                persistCreatedOpportunity:
+                  accountingWriter.persistCreatedOpportunity
+                    ? async ({
                         contentFingerprint,
                         contentVersion,
                         opportunityId,
                         persist,
-                        sourceCrawlId,
-                        status: 'created_opportunity',
-                      });
-                    }
-                  : undefined,
-              recordPersistenceIntent: async (created, opportunityId) => {
-                const intent = created
-                  ? 'created'
-                  : isRelistedCandidate(resolvedCandidate)
-                    ? 'relisted'
-                    : 'reused';
-                crawlItem = await accountingWriter.recordPersistenceIntent({
-                  attemptKey,
-                  intent,
-                  opportunityId,
-                  sourceCrawlId,
-                });
-                if (!created) {
-                  durableOpportunityId = opportunityId;
-                  durableTerminalValues = {
+                      }) => {
+                        const persistCreated =
+                          accountingWriter.persistCreatedOpportunity;
+                        if (!persistCreated) {
+                          throw new Error(
+                            'Atomic created Opportunity persistence is unavailable.',
+                          );
+                        }
+                        return await persistCreated({
+                          ...terminalMetadata,
+                          attemptKey,
+                          contentFingerprint,
+                          contentVersion,
+                          opportunityId,
+                          persist: async (database) =>
+                            await timer.time(
+                              'opportunityWrite',
+                              async () => await persist(database),
+                            ),
+                          sourceCrawlId,
+                          status: 'created_opportunity',
+                        });
+                      }
+                    : undefined,
+                recordPersistenceIntent: async (created, opportunityId) => {
+                  const intent = created
+                    ? 'created'
+                    : isRelistedCandidate(resolvedCandidate)
+                      ? 'relisted'
+                      : 'reused';
+                  crawlItem = await accountingWriter.recordPersistenceIntent({
+                    attemptKey,
+                    intent,
                     opportunityId,
-                    outcome: intent,
-                    status: 'duplicate',
-                  };
-                }
-              },
-              sourceId,
-            }),
+                    sourceCrawlId,
+                  });
+                  if (!created) {
+                    durableOpportunityId = opportunityId;
+                    durableTerminalValues = {
+                      opportunityId,
+                      outcome: intent,
+                      status: 'duplicate',
+                    };
+                  }
+                },
+                sourceId,
+              }),
+          ),
         );
         durableOpportunityId = result.opportunityId;
         if (result.opportunityId) seenOpportunityIds.add(result.opportunityId);
@@ -8626,44 +8723,46 @@ export async function crawlOpportunitySource(
         }
         // Catalog crawls cannot create private recommendation tasks: they
         // have no authenticated candidate workspace subject.
-        if (result.materiallyChanged && !options.dryRun) {
-          try {
-            await writeFence(
-              async () =>
-                await cancelStaleOpportunityIntelligenceTasks(
-                  result.opportunityId,
-                  result.contentFingerprint,
-                  result.contentVersion,
-                ),
-            );
-          } catch (error) {
-            summary.errors.push(
-              `${resolvedCandidate.title || resolvedCandidate.postingUrl}: stale intelligence cancellation failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+        await timer.time('followUp', async () => {
+          if (result.materiallyChanged && !options.dryRun) {
+            try {
+              await writeFence(
+                async () =>
+                  await cancelStaleOpportunityIntelligenceTasks(
+                    result.opportunityId,
+                    result.contentFingerprint,
+                    result.contentVersion,
+                  ),
+              );
+            } catch (error) {
+              summary.errors.push(
+                `${resolvedCandidate.title || resolvedCandidate.postingUrl}: stale intelligence cancellation failed: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
           }
-        }
 
-        await writeFence(
-          async () =>
-            await enqueueSavedOpportunityIntelligence({
-              candidate: resolvedCandidate,
-              contentFingerprint: result.contentFingerprint,
-              contentVersion: result.contentVersion,
-              crawlItem: crawlItem as unknown as MutableRecord | null,
-              dryRun: options.dryRun,
-              enqueueCap: intelligenceEnqueueCap,
-              enqueueBudget,
-              enqueuer: intelligenceEnqueuer,
-              findActiveJob: activeIntelligenceJobFinder,
-              intelligenceEligible: result.intelligenceEligible,
-              opportunity: result.opportunity as MutableRecord,
-              opportunityIntelligenceUpdate: fencedIntelligenceUpdate,
-              opportunityId: result.opportunityId,
-              sourceCrawlId,
-              sourceId,
-              summary,
-            }),
-        );
+          await writeFence(
+            async () =>
+              await enqueueSavedOpportunityIntelligence({
+                candidate: resolvedCandidate,
+                contentFingerprint: result.contentFingerprint,
+                contentVersion: result.contentVersion,
+                crawlItem: crawlItem as unknown as MutableRecord | null,
+                dryRun: options.dryRun,
+                enqueueCap: intelligenceEnqueueCap,
+                enqueueBudget,
+                enqueuer: intelligenceEnqueuer,
+                findActiveJob: activeIntelligenceJobFinder,
+                intelligenceEligible: result.intelligenceEligible,
+                opportunity: result.opportunity as MutableRecord,
+                opportunityIntelligenceUpdate: fencedIntelligenceUpdate,
+                opportunityId: result.opportunityId,
+                sourceCrawlId,
+                sourceId,
+                summary,
+              }),
+          );
+        });
       } catch (error) {
         const message = boundedCrawlErrorMessage(error);
         const diagnostic = boundedCrawlError(candidate, error);
@@ -8757,15 +8856,17 @@ export async function crawlOpportunitySource(
       seenOpportunityIds.size > 0;
     if (boardReconciler && (reconcileAbsence || refreshSeen)) {
       try {
-        await writeFence(
-          async () =>
-            await boardReconciler({
-              now: new Date(),
-              reconcileAbsence,
-              seenOpportunityIds: [...seenOpportunityIds],
-              sourceCrawlId,
-              sourceId,
-            }),
+        await timer.time('reconcile', async () =>
+          writeFence(
+            async () =>
+              await boardReconciler({
+                now: new Date(),
+                reconcileAbsence,
+                seenOpportunityIds: [...seenOpportunityIds],
+                sourceCrawlId,
+                sourceId,
+              }),
+          ),
         );
       } catch (error) {
         summary.errors.push(
@@ -8777,12 +8878,27 @@ export async function crawlOpportunitySource(
     await writeFence(
       async () => await markCrawlFinished(crawl, summary, options.dryRun),
     );
+    timer.finish();
+    summary.timing = timer.snapshot();
+    await recordCrawlTiming(crawl, summary.timing, options.dryRun, writeFence);
     return summary;
   } catch (error) {
-    await writeFence(
-      async () =>
-        await markCrawlFailed(crawl, error, options.dryRun, options.signal),
-    );
+    try {
+      await writeFence(
+        async () =>
+          await markCrawlFailed(crawl, error, options.dryRun, options.signal),
+      );
+    } finally {
+      // A crawl cut off at its limit has no summary to return, so its timing
+      // reaches the caller through the timer and is kept on the crawl row.
+      timer.finish();
+      await recordCrawlTiming(
+        crawl,
+        timer.snapshot(),
+        options.dryRun,
+        writeFence,
+      );
+    }
     throw error;
   }
 }
@@ -8803,7 +8919,11 @@ export async function crawlOpportunitySources(
 
   const summaries: CrawlOpportunitySourceSummary[] = [];
   for (const source of sources as SourceLike[]) {
-    summaries.push(await crawlOpportunitySource(source, options));
+    // A timer measures one crawl, so a caller's timer is not shared between
+    // sources; each summary carries its own timing.
+    summaries.push(
+      await crawlOpportunitySource(source, { ...options, timing: undefined }),
+    );
   }
 
   return {

@@ -295,6 +295,50 @@ has only just started is never ended for want of a job row. Operator parent
 recovery is unchanged and still covers only the blank-or-zero attempt case
 above.
 
+## Crawl timing
+
+Every crawl measures where its time goes. The phases are exclusive: time in a
+phase that runs inside another is counted once, in the inner one, so the phases
+plus `otherMs` add up to `totalMs`.
+
+| Phase | What it covers |
+| --- | --- |
+| `listing` | Fetching and parsing the board's listing. |
+| `resolve` | Resolving a posting's root URL and detail. |
+| `accounting` | Crawl-item accounting writes. |
+| `identityLookup` | Looking a posting up among stored opportunities. |
+| `identityLocks` | Taking and releasing the per-posting identity locks. |
+| `companyDiscovery` | Fetching public pages for a company's website and careers URL. |
+| `companyRecord` | Reading and writing the company record. |
+| `opportunityWrite` | Writing the opportunity. |
+| `analysis` | Ensuring the posting's analysis record and job. |
+| `followUp` | Per-posting follow-up after the terminal write. |
+| `reconcile` | End-of-crawl board reconciliation. |
+
+Alongside the phases: `listed` (postings the board returned, known before the
+first is processed), `processed` (postings the crawl started on), `fetches` and
+`fetchMs` (per-posting requests and the summed time to their response headers;
+requests can overlap and run inside phases, so this is not a share of the
+total), and `counts` of company discoveries.
+
+The timing holds counts and durations only. It is returned on the crawl summary
+and written to the crawl's `notes` as `timing {…}` when the crawl ends, whether
+it completed, failed or was cut off at its time limit. The note is a
+measurement: it is written only when `notes` is empty, and a failure to write it
+never changes the crawl's outcome. The due-source run prints the same timing
+per crawl; see
+[self-hosted deployment](self-hosted-deployment.md).
+
+To read the timing of recent crawls of one source:
+
+```sql
+SELECT started_at, status, attempt_count, notes
+FROM source_crawls
+WHERE source_id = '<source id>' AND notes LIKE 'timing %'
+ORDER BY started_at DESC
+LIMIT 10;
+```
+
 ## Deployment monitor
 
 `apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and

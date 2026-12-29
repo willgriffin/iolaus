@@ -5,6 +5,8 @@ import '../src/lib/server/manifest-preload.js';
 import '../src/lib/server/smrt.js';
 import {
   crawlDueSource,
+  type DueSourceCrawlLogEntry,
+  dueSourceCrawlLogEntry,
   dueSourceRunExitCode,
   selectDueSources,
 } from '../src/lib/server/due-source-crawl.js';
@@ -68,6 +70,10 @@ const totals = {
   skippedForBudget: 0,
   timedOut: 0,
 };
+// One entry per crawl, in the order run: its outcome and where its time went.
+// Counts and durations only. A crawl cut off at the limit is included, which
+// is the case the totals above cannot describe.
+const crawls: DueSourceCrawlLogEntry[] = [];
 // One limit for every crawl. The stale-crawl watchdog and the deployment
 // monitor already treat a crawl older than this as abandoned, so a longer
 // limit here would have the watchdog time a crawl out while it still runs.
@@ -80,10 +86,11 @@ for (const candidate of due) {
   }
   totals.attempted += 1;
   const result = await crawlDueSource(String(candidate.id), {
-    crawl: async (source, signal) => {
+    crawl: async (source, signal, timing) => {
       const summary = await crawlOpportunitySource(source as never, {
         includeGeneric: true,
         signal,
+        timing,
       });
       return {
         candidates: summary.candidates,
@@ -99,6 +106,8 @@ for (const candidate of due) {
   });
   totals.candidates += result.candidates;
   totals.created += result.created;
+  const entry = dueSourceCrawlLogEntry(result);
+  if (entry) crawls.push(entry);
   if (result.outcome === 'skipped') totals.skipped += 1;
   if (result.outcome === 'failed') totals.failed += 1;
   if (result.outcome === 'timed-out') {
@@ -109,12 +118,12 @@ for (const candidate of due) {
     // provider request cannot be cancelled from here: report and exit so the
     // Job ends instead of blocking every later tick.
     if (!result.stopped) {
-      console.log(JSON.stringify({ dryRun, ...totals }));
+      console.log(JSON.stringify({ dryRun, ...totals, crawls }));
       process.exit(1);
     }
   }
 }
-console.log(JSON.stringify({ dryRun, ...totals }));
+console.log(JSON.stringify({ dryRun, ...totals, crawls }));
 // A run with a timeout, or one in which every attempted crawl failed, must not
 // look healthy.
 process.exit(dueSourceRunExitCode(totals));
