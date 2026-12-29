@@ -298,7 +298,9 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 1,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 4,
+      companyDiscoveriesSkipped: 0,
+      // Postings 2 to 5 take the company the first one completed.
+      companyRecordsReused: 4,
     });
     expect(companies.records).toHaveLength(1);
     expect(companies.records[0]).toMatchObject({
@@ -340,7 +342,8 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 2,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 2,
+      companyDiscoveriesSkipped: 0,
+      companyRecordsReused: 2,
     });
     expect(
       companies.records.map((company) => [company.name, company.websiteUrl]),
@@ -378,7 +381,8 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 0,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 2,
+      companyDiscoveriesSkipped: 1,
+      companyRecordsReused: 1,
     });
     expect(companies.records).toHaveLength(1);
     expect(companies.records[0].save).not.toHaveBeenCalled();
@@ -388,6 +392,107 @@ describe('company discovery within one crawl', () => {
       limit: 1,
       where: { url: 'https://exampleworks.example/careers' },
     });
+  });
+
+  it('looks a complete company up once and ensures its careers source once, however many postings it has', async () => {
+    const stored = {
+      careersUrl: 'https://exampleworks.example/careers',
+      companyKey: 'example-works',
+      id: 'company-1',
+      name: 'Example Works',
+      websiteUrl: 'https://exampleworks.example/',
+    };
+    const one = collections([{ ...stored }]);
+    await crawl(boardFetch([boardJob(1)]).fetchImpl);
+    const lookupsForOnePosting = one.companies.list.mock.calls.length;
+    expect(lookupsForOnePosting).toBeGreaterThan(0);
+
+    const many = collections([{ ...stored }]);
+    const jobs = [1, 2, 3, 4, 5, 6].map((id) => boardJob(id));
+    const summary = await crawl(boardFetch(jobs).fetchImpl);
+
+    expect(summary).toMatchObject({ candidates: 6, created: 6, errors: [] });
+    // Six postings cost what one does: the lookup before the fence, the
+    // re-read inside it, and one careers-source ensure.
+    expect(many.companies.list).toHaveBeenCalledTimes(lookupsForOnePosting);
+    expect(many.sources.list).toHaveBeenCalledTimes(1);
+    expect(many.companies.records).toHaveLength(1);
+    expect(many.companies.records[0].save).not.toHaveBeenCalled();
+    expect(opportunityCompanyIds()).toEqual(
+      Array.from({ length: 6 }, () => 'company-1'),
+    );
+    expect(summary.timing?.counts).toMatchObject({
+      companyDiscoveriesSkipped: 1,
+      companyRecordsReused: 5,
+    });
+  });
+
+  it('keeps the full path for a company that is not complete', async () => {
+    const one = collections();
+    const unavailable = () => new Response('unavailable', { status: 503 });
+    await crawl(
+      boardFetch([boardJob(1)], { postingPage: unavailable }).fetchImpl,
+    );
+    const lookupsForFirstPosting = one.companies.list.mock.calls.length;
+
+    const many = collections();
+    const jobs = [1, 2, 3, 4].map((id) => boardJob(id));
+    const summary = await crawl(
+      boardFetch(jobs, { postingPage: unavailable }).fetchImpl,
+    );
+
+    expect(summary).toMatchObject({ candidates: 4, created: 4 });
+    expect(summary.timing?.counts).toMatchObject({ companyRecordsReused: 0 });
+    // Every posting still reads the company before and inside the fence.
+    expect(many.companies.list.mock.calls.length).toBeGreaterThanOrEqual(
+      lookupsForFirstPosting + 3 * 2,
+    );
+    expect(many.companies.records).toHaveLength(1);
+    const [company] = many.companies.records;
+    expect(opportunityCompanyIds()).toEqual(
+      Array.from({ length: 4 }, () => company.id),
+    );
+  });
+
+  it('never gives one complete company’s id to a posting of another', async () => {
+    const { companies } = collections([
+      {
+        careersUrl: 'https://first.example/careers',
+        companyKey: 'first-example',
+        id: 'company-first',
+        name: 'First Example',
+        websiteUrl: 'https://first.example/',
+      },
+      {
+        careersUrl: 'https://second.example/careers',
+        companyKey: 'second-example',
+        id: 'company-second',
+        name: 'Second Example',
+        websiteUrl: 'https://second.example/',
+      },
+    ]);
+    const jobs = [
+      boardJob(1, 'First Example'),
+      boardJob(2, 'Second Example'),
+      boardJob(3, 'Second Example'),
+      boardJob(4, 'First Example'),
+      boardJob(5, 'First Example'),
+    ];
+
+    const summary = await crawl(boardFetch(jobs).fetchImpl);
+
+    expect(opportunityCompanyIds()).toEqual([
+      'company-first',
+      'company-second',
+      'company-second',
+      'company-first',
+      'company-first',
+    ]);
+    expect(summary.timing?.counts).toMatchObject({
+      companyDiscoveriesSkipped: 2,
+      companyRecordsReused: 3,
+    });
+    expect(companies.records).toHaveLength(2);
   });
 
   it('still fills a stored company that is missing a URL', async () => {
@@ -409,7 +514,8 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 1,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 2,
+      companyDiscoveriesSkipped: 0,
+      companyRecordsReused: 2,
     });
     expect(companies.records[0]).toMatchObject({
       careersUrl: jobs[0].absolute_url,
@@ -436,6 +542,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveries: 3,
       companyDiscoveriesReused: 3,
       companyDiscoveriesSkipped: 0,
+      // The company never became complete, so no posting skipped its record.
+      companyRecordsReused: 0,
     });
     expect(companies.records).toHaveLength(1);
     expect(opportunityCompanyIds()).toEqual(
@@ -464,7 +572,8 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 2,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 2,
+      companyDiscoveriesSkipped: 0,
+      companyRecordsReused: 2,
     });
     expect(companies.records[0]).toMatchObject({
       careersUrl: jobs[1].absolute_url,
@@ -502,8 +611,9 @@ describe('company discovery within one crawl', () => {
       companyDiscoveries: 4,
       // Postings 4 and 6 reuse the first company's incomplete result.
       companyDiscoveriesReused: 2,
-      // Posting 7 finds the second company stored and complete.
-      companyDiscoveriesSkipped: 1,
+      companyDiscoveriesSkipped: 0,
+      // Posting 7 takes the second company, completed by posting 5.
+      companyRecordsReused: 1,
     });
     const first = companies.records.find(
       (company) => company.name === 'First Example',
@@ -624,7 +734,8 @@ describe('company discovery within one crawl', () => {
     expect(discoveryCounts(summary)).toEqual({
       companyDiscoveries: 2,
       companyDiscoveriesReused: 0,
-      companyDiscoveriesSkipped: 1,
+      companyDiscoveriesSkipped: 0,
+      companyRecordsReused: 1,
     });
     for (const company of ['alpha', 'beta']) {
       expect(

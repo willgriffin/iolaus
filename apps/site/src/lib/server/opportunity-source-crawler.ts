@@ -6315,6 +6315,27 @@ interface CompanyDiscoveryMemoEntry {
  */
 type CompanyDiscoveryMemo = Map<string, CompanyDiscoveryMemoEntry>;
 
+/**
+ * What one crawl remembers about the companies it has met. It lives for that
+ * crawl only and is never persisted.
+ *
+ * `records` holds the id of each company this crawl has already resolved and
+ * found complete: both URLs stored and its careers source ensured. A later
+ * posting that names the same company the same way takes the id from here and
+ * skips the lookups and the write fence, which had nothing left to change.
+ * Keys carry the company's key, its name and the hints the posting gives, so
+ * two companies cannot share an entry and a posting that describes a company
+ * differently takes the full path.
+ */
+interface CompanyCrawlMemo {
+  discoveries: CompanyDiscoveryMemo;
+  records: Map<string, string>;
+}
+
+function createCompanyCrawlMemo(): CompanyCrawlMemo {
+  return { discoveries: new Map(), records: new Map() };
+}
+
 function companyMetadataIsComplete(metadata: {
   careersUrl?: unknown;
   websiteUrl?: unknown;
@@ -6345,8 +6366,9 @@ async function ensureCompanyForCandidate(
   parentSourceId = '',
   writeFence: SourceCrawlWriteFence = async (work) => await work(),
   timer: SourceCrawlTimer = createSourceCrawlTimer(),
-  discoveries: CompanyDiscoveryMemo = new Map(),
+  memo: CompanyCrawlMemo = createCompanyCrawlMemo(),
 ): Promise<string> {
+  const { discoveries } = memo;
   if (dryRun) return '';
   const companyName = displayTitle(candidate.companyName);
   if (!companyName) return '';
@@ -6370,6 +6392,21 @@ async function ensureCompanyForCandidate(
   if (!companyKey) return '';
   const linkedinUrl = normalizeLinkedInCompanyUrl(candidate.companyLinkedinUrl);
   const identity = { companyKey, linkedinUrl, name: companyName };
+  // Company hints the posting itself carries. They are part of the memo keys,
+  // so postings that describe a company differently never share a result.
+  const hints = [
+    linkedinUrl,
+    normalizeHttpUrl(candidate.companyWebsiteUrl),
+    normalizeHttpUrl(candidate.companyCareersUrl),
+  ].join('\n');
+  // The lookup below resolves a company from exactly this identity, so the
+  // same identity and hints resolve to the same record for the whole crawl.
+  const recordKey = `${companyKey}\n${companyName}\n${hints}`;
+  const resolvedId = memo.records.get(recordKey);
+  if (resolvedId) {
+    timer.count('companyRecordsReused');
+    return resolvedId;
+  }
 
   // Discovery fetches public pages, and on a company board every posting has
   // the same company. Look the company up first: a read that needs no fetch.
@@ -6378,13 +6415,6 @@ async function ensureCompanyForCandidate(
     async () =>
       await findStoredCompany(await getCollection('Company'), identity),
   );
-  // Company hints the posting itself carries. They are part of the memo key,
-  // so postings that describe a company differently never share a result.
-  const hints = [
-    linkedinUrl,
-    normalizeHttpUrl(candidate.companyWebsiteUrl),
-    normalizeHttpUrl(candidate.companyCareersUrl),
-  ].join('\n');
   const memoKey = (companyId: string) =>
     `${companyId ? `id:${companyId}` : `key:${companyKey}`}\n${hints}`;
   let memoEntry: CompanyDiscoveryMemoEntry | undefined;
@@ -6438,6 +6468,9 @@ async function ensureCompanyForCandidate(
     metadata = memoEntry.metadata;
   }
 
+  // Set inside the fence once the record has both URLs and its careers source
+  // has been ensured.
+  let recordIsComplete = false;
   const companyId = await timer.time('companyRecord', async () =>
     writeFence(async () => {
       const companies = await getCollection('Company');
@@ -6466,6 +6499,10 @@ async function ensureCompanyForCandidate(
           },
           parentSourceId,
         );
+        recordIsComplete = companyMetadataIsComplete({
+          careersUrl: existing.careersUrl,
+          websiteUrl: existing.websiteUrl,
+        });
         return stringValue(existing.id);
       }
 
@@ -6480,6 +6517,7 @@ async function ensureCompanyForCandidate(
       })) as unknown as MutableRecord;
       await company.save();
       await ensureCareersSourceForCompany(metadata, parentSourceId);
+      recordIsComplete = companyMetadataIsComplete(metadata);
       return stringValue(company.id);
     }),
   );
@@ -6487,6 +6525,9 @@ async function ensureCompanyForCandidate(
   // next posting will find it. Keep the same entry under that id, so the
   // attempts made so far still count.
   if (memoEntry && companyId) discoveries.set(memoKey(companyId), memoEntry);
+  // Nothing is left for a later posting of this company to change. An
+  // incomplete record is not remembered and keeps the full path.
+  if (recordIsComplete && companyId) memo.records.set(recordKey, companyId);
   return companyId;
 }
 
@@ -7371,7 +7412,7 @@ interface CreateOrUpdateOpportunityOptions {
   ) => Promise<void>;
   sourceId: string;
   timer: SourceCrawlTimer;
-  companyDiscoveries: CompanyDiscoveryMemo;
+  companyMemo: CompanyCrawlMemo;
 }
 
 async function createOrUpdateOpportunity(
@@ -7384,7 +7425,7 @@ async function createOrUpdateOpportunity(
     options.sourceId,
     options.writeFence,
     options.timer,
-    options.companyDiscoveries,
+    options.companyMemo,
   );
   const persist = async () =>
     await options.timer.time(
@@ -8380,8 +8421,8 @@ export async function crawlOpportunitySource(
   };
   const timer = options.timing ?? createSourceCrawlTimer();
   timer.start();
-  // One crawl's company discoveries; see CompanyDiscoveryMemo.
-  const companyDiscoveries: CompanyDiscoveryMemo = new Map();
+  // What this crawl remembers about companies; see CompanyCrawlMemo.
+  const companyMemo = createCompanyCrawlMemo();
 
   const intelligenceEnqueueCap = resolveOpportunityIntelligenceEnqueueCap(
     options.intelligenceEnqueueCap,
@@ -8639,7 +8680,7 @@ export async function crawlOpportunitySource(
             sourceId,
             options.writeFence,
             timer,
-            companyDiscoveries,
+            companyMemo,
           );
           await finishAttempt({
             outcome: 'skipped',
@@ -8745,7 +8786,7 @@ export async function crawlOpportunitySource(
             async () =>
               await createOrUpdateOpportunity({
                 timer,
-                companyDiscoveries,
+                companyMemo,
                 writeFence: options.writeFence,
                 candidate: resolvedCandidate,
                 detail,

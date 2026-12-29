@@ -358,12 +358,22 @@ crawl:
   company (and set of posting hints) per crawl. After that the crawl reuses
   what it has, even if a later posting's own pages would have answered; the
   next crawl tries again.
+- Once a posting has resolved a company and left it complete (both URLs
+  stored, its careers source ensured), later postings of the same company in
+  that crawl take the company id the crawl already has. They skip the stored
+  company lookup, the re-read inside the write fence and the careers-source
+  ensure, none of which had anything left to change. The same company means the
+  same company key, name and posting hints; a company that is not complete
+  keeps the full path for every posting.
 - Nothing is remembered between crawls. The next crawl starts again, so a
   company that stayed incomplete is retried then.
 
 The timing `counts` say how often each case happened in a crawl:
-`companyDiscoveries` (ran and fetched), `companyDiscoveriesReused` and
-`companyDiscoveriesSkipped`.
+`companyDiscoveries` (ran and fetched), `companyDiscoveriesReused`,
+`companyDiscoveriesSkipped` (the stored company already had both URLs) and
+`companyRecordsReused` (the posting took a complete company's id from earlier
+in the crawl). Dividing the `companyRecord` phase by the postings that reached
+it shows the effect.
 
 ## Deployment monitor
 
