@@ -446,9 +446,9 @@ export async function attachOpportunityContext(
 
   // The context is thirteen independent reads. Fired together they asked for
   // several times a hosted process's whole connection pool from one page
-  // load. The plain reads run in two small groups; each projection loader
-  // that runs its own workers (up to four reads at once) runs on its own, so a
-  // page keeps at most four reads open here.
+  // load. The plain reads run in two small groups, and each projection loader
+  // that runs its own workers runs on its own, so a step is as wide as one
+  // loader's workers (four reads; the resume-fit review can reach eight).
   const [applications, factIntakes, latestScoreByOpportunity] =
     await Promise.all([
       subject
