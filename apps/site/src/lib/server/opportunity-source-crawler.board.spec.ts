@@ -454,6 +454,34 @@ describe('company discovery within one crawl', () => {
     );
   });
 
+  it('does not remember a company it reached by name under a different key', async () => {
+    const { companies } = collections([
+      {
+        careersUrl: 'https://exampleworks.example/careers',
+        // Stored under another key, so the lookup falls back to the name.
+        companyKey: 'example-works-inc',
+        id: 'company-1',
+        name: 'Example Works',
+        websiteUrl: 'https://exampleworks.example/',
+      },
+    ]);
+    const jobs = [1, 2, 3].map((id) => boardJob(id));
+
+    const summary = await crawl(boardFetch(jobs).fetchImpl);
+
+    expect(opportunityCompanyIds()).toEqual([
+      'company-1',
+      'company-1',
+      'company-1',
+    ]);
+    // Every posting takes the full path, as before.
+    expect(summary.timing?.counts).toMatchObject({
+      companyDiscoveriesSkipped: 3,
+      companyRecordsReused: 0,
+    });
+    expect(companies.records).toHaveLength(1);
+  });
+
   it('never gives one complete company’s id to a posting of another', async () => {
     const { companies } = collections([
       {

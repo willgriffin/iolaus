@@ -363,8 +363,10 @@ crawl:
   that crawl take the company id the crawl already has. They skip the stored
   company lookup, the re-read inside the write fence and the careers-source
   ensure, none of which had anything left to change. The same company means the
-  same company key, name and posting hints; a company that is not complete
-  keeps the full path for every posting.
+  same company key, name and posting hints. A company that is not complete, or
+  one the lookup reached by LinkedIn URL or name under a different key, keeps
+  the full path for every posting. If the record is changed or removed from
+  outside the crawl, later postings in that crawl still use the id.
 - Nothing is remembered between crawls. The next crawl starts again, so a
   company that stayed incomplete is retried then.
 

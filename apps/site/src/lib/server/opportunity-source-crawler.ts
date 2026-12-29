@@ -6323,6 +6323,7 @@ type CompanyDiscoveryMemo = Map<string, CompanyDiscoveryMemoEntry>;
  * found complete: both URLs stored and its careers source ensured. A later
  * posting that names the same company the same way takes the id from here and
  * skips the lookups and the write fence, which had nothing left to change.
+ * Only a record stored under the posting's own company key is remembered.
  * Keys carry the company's key, its name and the hints the posting gives, so
  * two companies cannot share an entry and a posting that describes a company
  * differently takes the full path.
@@ -6399,8 +6400,9 @@ async function ensureCompanyForCandidate(
     normalizeHttpUrl(candidate.companyWebsiteUrl),
     normalizeHttpUrl(candidate.companyCareersUrl),
   ].join('\n');
-  // The lookup below resolves a company from exactly this identity, so the
-  // same identity and hints resolve to the same record for the whole crawl.
+  // The lookup below tries the company key first. An entry is only made for
+  // a record found under this key (see below), so the same identity and hints
+  // resolve to that record for the rest of the crawl.
   const recordKey = `${companyKey}\n${companyName}\n${hints}`;
   const resolvedId = memo.records.get(recordKey);
   if (resolvedId) {
@@ -6499,10 +6501,15 @@ async function ensureCompanyForCandidate(
           },
           parentSourceId,
         );
-        recordIsComplete = companyMetadataIsComplete({
-          careersUrl: existing.careersUrl,
-          websiteUrl: existing.websiteUrl,
-        });
+        // A record reached through the LinkedIn or name fallback is not
+        // remembered: a record with this key could still appear later in the
+        // crawl and would then be the one the lookup returns.
+        recordIsComplete =
+          stringValue(existing.companyKey) === companyKey &&
+          companyMetadataIsComplete({
+            careersUrl: existing.careersUrl,
+            websiteUrl: existing.websiteUrl,
+          });
         return stringValue(existing.id);
       }
 
