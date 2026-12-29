@@ -307,8 +307,12 @@ rows.
 
 A timeout is dated by the crawl's start time, falling back to its finish time
 when no start was recorded. The watchdog stamps the finish time as it reaps, so
-a crawl recovered from an old backlog is not a new fault. Only the watchdog and
-operator parent recovery write `timed_out`, for a crawl that was abandoned
-while running; a crawl that hits its limit and records its own failure is
-`failed` and does not affect the monitor. The query reads only `status`, `started_at` and `finished_at`, the columns granted
-to the monitor role.
+a crawl recovered from an old backlog is not a new fault. Three writers set
+`timed_out`: the watchdog and operator parent recovery, for a crawl that was
+abandoned while running, and the crawler itself, for a crawl that was stopped
+at a time limit by its caller (the operator due-source run). The last is a
+fresh timeout and does degrade the monitor for 24 hours: a source whose board
+needs longer than the limit keeps reporting until it is given more time or
+crawled in parts. A crawl that fails for any other reason is `failed` and does
+not affect the monitor. The query reads only `status`, `started_at` and
+`finished_at`, the columns granted to the monitor role.

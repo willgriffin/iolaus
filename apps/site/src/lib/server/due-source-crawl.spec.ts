@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   type CrawlableDueSource,
   crawlDueSource,
+  dueSourceRunExitCode,
   FAILED_CRAWL_COOLDOWN_MS,
   nextCheckAfter,
   selectDueSources,
 } from './due-source-crawl';
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit';
 
 const now = new Date('2026-10-06T12:00:00.000Z');
 const root = {
@@ -172,6 +174,31 @@ describe('crawlDueSource', () => {
     expect(saves).toHaveLength(1);
   });
 
+  it('aborts with the time-limit reason and reports a crawl that then stopped', async () => {
+    const { record } = make();
+    let reason: unknown;
+    const result = await crawlDueSource('s1', {
+      abortGraceMs: 1000,
+      crawl: (_source, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reason = signal.reason;
+            reject(signal.reason);
+          });
+        }),
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 20,
+    });
+    expect(reason).toBeInstanceOf(SourceCrawlTimeLimitError);
+    expect(result).toEqual({
+      candidates: 0,
+      created: 0,
+      outcome: 'timed-out',
+      stopped: true,
+    });
+  });
+
   it('lets an aborted crawl record its own failure before reporting the timeout', async () => {
     const { record } = make();
     let recordedFailure = false;
@@ -223,7 +250,44 @@ describe('crawlDueSource', () => {
       timeoutMs: 20,
     });
     expect(result.outcome).toBe('timed-out');
+    expect(result.stopped).toBe(false);
     expect(Date.now() - started).toBeLessThan(900);
     expect(saves).toHaveLength(1);
+  });
+
+  it('does not mark an ordinary failure as stopped', async () => {
+    const { record } = make();
+    const failed = await crawlDueSource('s1', {
+      crawl: async () => {
+        throw new Error('provider error');
+      },
+      get: async () => record,
+      now: () => now,
+      timeoutMs: 1000,
+    });
+    expect(failed).toEqual({ candidates: 0, created: 0, outcome: 'failed' });
+  });
+});
+
+describe('dueSourceRunExitCode', () => {
+  it('fails a run with any timeout, even when other crawls succeeded', () => {
+    expect(dueSourceRunExitCode({ attempted: 3, failed: 0, timedOut: 1 })).toBe(
+      1,
+    );
+  });
+
+  it('fails a run in which every attempted crawl failed', () => {
+    expect(dueSourceRunExitCode({ attempted: 2, failed: 2, timedOut: 0 })).toBe(
+      1,
+    );
+  });
+
+  it('passes an empty run and a run with some successes', () => {
+    expect(dueSourceRunExitCode({ attempted: 0, failed: 0, timedOut: 0 })).toBe(
+      0,
+    );
+    expect(dueSourceRunExitCode({ attempted: 3, failed: 1, timedOut: 0 })).toBe(
+      0,
+    );
   });
 });

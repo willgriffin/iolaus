@@ -1,3 +1,4 @@
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
 import { cronForSourceCadence, nextRunForCron } from './source-schedules.js';
 
 /**
@@ -110,6 +111,26 @@ export interface CrawlDueSourceResult {
   candidates: number;
   created: number;
   outcome: 'crawled' | 'failed' | 'skipped' | 'timed-out';
+  /**
+   * Set on a timed-out crawl only. True when the crawl ended after the abort,
+   * so nothing of it is still running and the caller can carry on. False when
+   * it was still going after the grace period: a request that cannot be
+   * cancelled keeps the process busy, so the caller should stop.
+   */
+  stopped?: boolean;
+}
+
+/**
+ * Exit code for one due-source run. A run in which any crawl timed out, or in
+ * which every attempted crawl failed, must not look healthy.
+ */
+export function dueSourceRunExitCode(totals: {
+  attempted: number;
+  failed: number;
+  timedOut: number;
+}): 0 | 1 {
+  if (totals.timedOut > 0) return 1;
+  return totals.attempted > 0 && totals.failed === totals.attempted ? 1 : 0;
 }
 
 function stillDue(source: DueSourceCandidate | null | undefined): boolean {
@@ -157,7 +178,7 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
         // Settle the race as a timeout before aborting, or the abort's own
         // rejection would win and be misreported as an ordinary failure.
         reject(new Error('timed out'));
-        controller.abort();
+        controller.abort(new SourceCrawlTimeLimitError());
       }, dependencies.timeoutMs);
     });
     crawl = dependencies.crawl(source, controller.signal);
@@ -166,6 +187,7 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
   } catch (error) {
     const timedOut = error instanceof Error && error.message === 'timed out';
     let late: CrawlSummary | undefined;
+    let stopped = false;
     if (timedOut && crawl) {
       // The abort only asks the crawl to stop. Give it a bounded moment to
       // finish or fail its own crawl record, so the caller does not exit and
@@ -174,7 +196,13 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
       late = await Promise.race([
         crawl.then(
           (summary) => summary,
-          () => undefined,
+          () => {
+            // The crawl gave up after the abort, so nothing of it is still
+            // running. It normally records itself as timed out on the way
+            // out; if that write failed, the watchdog ends the row later.
+            stopped = true;
+            return undefined;
+          },
         ),
         new Promise<undefined>((resolve) => {
           grace = setTimeout(
@@ -189,11 +217,9 @@ export async function crawlDueSource<S extends CrawlableDueSource>(
     // inside the grace period. That is a finished crawl, not a timeout.
     result = late
       ? crawledResult(late)
-      : {
-          candidates: 0,
-          created: 0,
-          outcome: timedOut ? 'timed-out' : 'failed',
-        };
+      : timedOut
+        ? { candidates: 0, created: 0, outcome: 'timed-out', stopped }
+        : { candidates: 0, created: 0, outcome: 'failed' };
   } finally {
     if (timer) clearTimeout(timer);
   }

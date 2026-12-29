@@ -17,7 +17,9 @@ import {
 } from './deployment-monitor-query.js';
 import { ensureSourceCrawlAccountingSchema } from './source-crawl-accounting.js';
 import { ensureSourceCrawlOpportunityGuard } from './source-crawl-opportunity-integrity.js';
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
 import {
+  failSourceCrawl,
   reapStaleSourceCrawls,
   SOURCE_CRAWL_TIMEOUT_ERROR,
 } from './source-crawl-watchdog.js';
@@ -309,10 +311,10 @@ describe.runIf(runPostgresCoverage)(
       return result?.rows[0] as Record<string, unknown>;
     }
 
-    async function monitorCounts() {
+    async function monitorCounts(at = now) {
       const result = await session?.query(
         sourceCrawlMonitorQuery,
-        sourceCrawlMonitorParameters(now, SOURCE_CRAWL_TIMEOUT_MS),
+        sourceCrawlMonitorParameters(at, SOURCE_CRAWL_TIMEOUT_MS),
       );
       const row = result?.rows[0] as Record<string, unknown>;
       return {
@@ -429,6 +431,45 @@ describe.runIf(runPostgresCoverage)(
 
       expect((await crawlRow(recent.crawlId)).status).toBe('running');
       expect((await crawlRow(noAttempt.crawlId)).status).toBe('running');
+    });
+
+    it('records an unbound crawl stopped at its time limit as a recent timeout', async () => {
+      const crawlId = randomUUID();
+      const startedAt = new Date(Date.now() - SOURCE_CRAWL_TIMEOUT_MS);
+      await session?.query(
+        `INSERT INTO source_crawls (
+           id, source_id, status, job_id, job_attempt, started_at
+         ) VALUES (?, ?, 'running', '', 0, ?)`,
+        [crawlId, SOURCE_ID, startedAt],
+      );
+      const pendingItemId = randomUUID();
+      await session?.query(
+        `INSERT INTO source_crawl_items (
+           id, slug, source_crawl_id, attempt_key, outcome, status
+         ) VALUES (?, ?, ?, 'attempt-pending', 'pending', 'pending')`,
+        [pendingItemId, `item-pending-${crawlId}`, crawlId],
+      );
+      const crawl = {
+        finishedAt: null,
+        id: crawlId,
+        jobAttempt: 0,
+        jobId: '',
+        status: 'running',
+      };
+
+      await expect(
+        failSourceCrawl(crawl as never, new SourceCrawlTimeLimitError(), db),
+      ).resolves.toBe(true);
+
+      const stored = await crawlRow(crawlId);
+      expect(stored.status).toBe('timed_out');
+      expect(String(stored.error)).toContain('reached its time limit');
+      expect(Number(stored.failedPersistenceCount)).toBe(1);
+      expect(await monitorCounts(new Date())).toEqual({
+        staleRunning: 0,
+        timedOut: 1,
+        timedOutRecent: 1,
+      });
     });
   },
 );

@@ -370,11 +370,16 @@ node --import tsx apps/site/scripts/crawl-due-sources.ts --max 10 --budget-minut
 It crawls up to `--max` active root sources whose own cadence says they are due
 (most overdue first), stops early after the time budget, and advances each
 source's `nextCheckAt` (a failed crawl cools down for six hours). Output is counts
-only; it exits non-zero when every attempted crawl failed or one timed out. Each
+only; it exits non-zero when every attempted crawl failed or any timed out. Each
 source is bounded to the application crawl timeout (three minutes), the same
 limit after which the stale-crawl watchdog and the deployment monitor treat a
 crawl as abandoned. A timed-out crawl is aborted and given up to 15 seconds to
-record its own failure before the script exits. Run it with
+stop. A crawl that manages to finish in that time counts as crawled. One that
+stops unfinished is recorded as `timed_out` (which the deployment monitor
+counts; if that write itself fails, the watchdog ends the row later) and the
+run carries on with the remaining due sources, still exiting non-zero at the
+end. If it is still running after those 15 seconds, the request cannot be
+cancelled and the script exits at once. Run it with
 `concurrencyPolicy: Forbid`, an `activeDeadlineSeconds` above the time budget
 plus that per-source limit, the web runtime environment and
 labels (egress policy), `IOLAUS_REPO_ROOT`-resolvable working directory `/app`,

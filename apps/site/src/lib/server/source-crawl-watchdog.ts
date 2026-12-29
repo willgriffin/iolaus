@@ -5,6 +5,7 @@ import {
   recoverPendingSourceCrawlAttempts,
   type SourceCrawlAccounting,
 } from './source-crawl-accounting.js';
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
 import {
   SCHEDULED_SOURCE_QUEUE,
   SOURCE_CRAWL_METHOD,
@@ -307,7 +308,10 @@ export async function completeSourceCrawl(
   return true;
 }
 
-/** Atomically fails a running crawl, its pending attempts, and its aggregates. */
+/**
+ * Atomically fails a running crawl, its pending attempts, and its aggregates.
+ * A crawl stopped at its time limit is recorded as timed out, not failed.
+ */
 export async function failSourceCrawl(
   crawl: SourceCrawlRecord | null,
   error: unknown,
@@ -317,10 +321,14 @@ export async function failSourceCrawl(
   const id = sourceCrawlId(crawl);
   if (!id) return false;
   const db = database ?? (await resolveDatabase(getDbConfig()));
+  const status =
+    error instanceof SourceCrawlTimeLimitError
+      ? SOURCE_CRAWL_TIMEOUT_STATUS
+      : 'failed';
   if (typeof db.transaction !== 'function') {
     if (crawl.status !== 'running' || crawl.finishedAt) return false;
     const finishedAt = new Date();
-    crawl.status = 'failed';
+    crawl.status = status;
     crawl.finishedAt = finishedAt;
     crawl.error = boundedErrorContext(error);
     await crawl.save?.();
@@ -356,16 +364,16 @@ export async function failSourceCrawl(
     );
     await transaction.query(
       `UPDATE source_crawls
-       SET status = 'failed', finished_at = ?, error = ?,
+       SET status = ?, finished_at = ?, error = ?,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
-      [finishedAtParameter, reason, id],
+      [status, finishedAtParameter, reason, id],
     );
     await reconcileSourceCrawlAccountingTransaction(transaction, id);
     return true;
   });
   if (!finalized) return false;
-  crawl.status = 'failed';
+  crawl.status = status;
   crawl.finishedAt = finishedAt;
   crawl.error = reason;
   return true;
