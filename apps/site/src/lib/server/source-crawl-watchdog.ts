@@ -397,6 +397,48 @@ function reportIsolatedSourceCrawlRecoveryFailure(
   );
 }
 
+/**
+ * Ownership a stale running crawl must show before the watchdog may end it.
+ * Binds four parameters: both source queues, the job object type and method.
+ *
+ * - A manual crawl carries the exact blank job binding.
+ * - A job-bound crawl whose job row still exists must match that row exactly;
+ *   a pending job (a retry that has not started) is never matched.
+ * - A job-bound crawl whose job row is gone is orphaned. Job retention deletes
+ *   finished jobs, and nothing can then vouch for the crawl or ever finish
+ *   it, so the stale deadline alone decides. The deadline also keeps this
+ *   from matching a crawl that started moments ago.
+ */
+function staleCrawlOwnershipSql(crawl: string, job: string): string {
+  const nonblankExact = (column: string): string =>
+    `NULLIF(CAST(${crawl}.${column} AS TEXT), '') IS NOT NULL
+               AND CAST(${crawl}.${column} AS TEXT) = BTRIM(CAST(${crawl}.${column} AS TEXT))`;
+  return `(
+           (${crawl}.job_id = '' AND ${crawl}.job_attempt = 0
+             AND ${nonblankExact('source_id')})
+           OR EXISTS (
+             SELECT 1 FROM _smrt_jobs AS ${job}
+             WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id
+               AND ${nonblankExact('job_id')}
+               AND ${nonblankExact('source_id')}
+               AND CAST(${job}.object_id AS TEXT) = CAST(${crawl}.source_id AS TEXT)
+               AND ${crawl}.job_attempt > 0 AND ${job}.attempts = ${crawl}.job_attempt
+               AND ${job}.status IN ('running', 'completed', 'failed', 'cancelled')
+               AND ${job}.queue IN (?, ?)
+               AND ${job}.object_type = ? AND ${job}.method = ?
+           )
+           OR (
+             ${nonblankExact('job_id')}
+             AND ${nonblankExact('source_id')}
+             AND ${crawl}.job_attempt > 0
+             AND NOT EXISTS (
+               SELECT 1 FROM _smrt_jobs AS ${job}
+               WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id
+             )
+           )
+         )`;
+}
+
 async function reconcileInterruptedQueuedSourceCrawl(
   db: SmrtDatabase,
   crawlId: string,
@@ -473,24 +515,7 @@ async function reapStaleSourceCrawl(
        WHERE CAST(crawl.id AS TEXT) = ?
          AND crawl.status = 'running' AND crawl.finished_at IS NULL
          AND crawl.started_at IS NOT NULL AND crawl.started_at <= ?
-         AND (
-           (crawl.job_id = '' AND crawl.job_attempt = 0
-             AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT)))
-           OR EXISTS (
-             SELECT 1 FROM _smrt_jobs AS job
-             WHERE CAST(job.id AS TEXT) = crawl.job_id
-               AND NULLIF(CAST(crawl.job_id AS TEXT), '') IS NOT NULL
-               AND CAST(crawl.job_id AS TEXT) = BTRIM(CAST(crawl.job_id AS TEXT))
-               AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-               AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT))
-               AND CAST(job.object_id AS TEXT) = CAST(crawl.source_id AS TEXT)
-               AND crawl.job_attempt > 0 AND job.attempts = crawl.job_attempt
-               AND job.status IN ('running', 'completed', 'failed', 'cancelled')
-               AND job.queue IN (?, ?)
-               AND job.object_type = ? AND job.method = ?
-           )
-         )
+         AND ${staleCrawlOwnershipSql('crawl', 'job')}
        FOR UPDATE SKIP LOCKED`,
       [
         crawlId,
@@ -514,25 +539,7 @@ async function reapStaleSourceCrawl(
           AND finished_at IS NULL
           AND started_at IS NOT NULL
           AND started_at <= ?
-          AND (
-            (job_id = '' AND job_attempt = 0
-              AND NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL
-              AND CAST(source_crawls.source_id AS TEXT) = BTRIM(CAST(source_crawls.source_id AS TEXT)))
-            OR EXISTS (
-              SELECT 1 FROM _smrt_jobs AS owner
-              WHERE CAST(owner.id AS TEXT) = source_crawls.job_id
-                AND NULLIF(CAST(source_crawls.job_id AS TEXT), '') IS NOT NULL
-                AND CAST(source_crawls.job_id AS TEXT) = BTRIM(CAST(source_crawls.job_id AS TEXT))
-                AND NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL
-                AND CAST(source_crawls.source_id AS TEXT) = BTRIM(CAST(source_crawls.source_id AS TEXT))
-                AND CAST(owner.object_id AS TEXT) = CAST(source_crawls.source_id AS TEXT)
-                AND source_crawls.job_attempt > 0
-                AND owner.attempts = source_crawls.job_attempt
-                AND owner.status IN ('running', 'completed', 'failed', 'cancelled')
-                AND owner.queue IN (?, ?)
-                AND owner.object_type = ? AND owner.method = ?
-            )
-          )
+          AND ${staleCrawlOwnershipSql('source_crawls', 'owner')}
         FOR UPDATE SKIP LOCKED
       ), failed_jobs AS (
         UPDATE _smrt_jobs AS job
@@ -692,24 +699,7 @@ export async function reapStaleSourceCrawls(
      FROM source_crawls AS crawl
      WHERE crawl.status = 'running' AND crawl.finished_at IS NULL
        AND crawl.started_at IS NOT NULL AND crawl.started_at <= ?
-       AND (
-         (crawl.job_id = '' AND crawl.job_attempt = 0
-           AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-           AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT)))
-         OR EXISTS (
-           SELECT 1 FROM _smrt_jobs AS job
-           WHERE CAST(job.id AS TEXT) = crawl.job_id
-             AND NULLIF(CAST(crawl.job_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.job_id AS TEXT) = BTRIM(CAST(crawl.job_id AS TEXT))
-             AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT))
-             AND CAST(job.object_id AS TEXT) = CAST(crawl.source_id AS TEXT)
-             AND crawl.job_attempt > 0 AND job.attempts = crawl.job_attempt
-             AND job.status IN ('running', 'completed', 'failed', 'cancelled')
-             AND job.queue IN (?, ?)
-             AND job.object_type = ? AND job.method = ?
-         )
-       )
+       AND ${staleCrawlOwnershipSql('crawl', 'job')}
      ORDER BY crawl.started_at ASC, crawl.id ASC`,
     [
       deadline,

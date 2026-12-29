@@ -225,7 +225,9 @@ When every item is already terminal, the job failed (or the referenced job was
 removed), and the parent was left `running`, the normal watchdog deliberately
 fails closed because it cannot prove a positive attempt owner. Do not weaken
 the watchdog ownership predicates to clear this state. Inspect the one exact
-parent with the dedicated operator command instead:
+parent with the dedicated operator command instead. (A crawl that does carry a
+positive attempt and whose job row has since been removed is not this case:
+see [Crawls whose job row is gone](#crawls-whose-job-row-is-gone).)
 
 ```bash
 pnpm --filter @willgriffin/iolaus-site db:recover-source-crawl-parent -- \
@@ -275,6 +277,23 @@ reconciliation proves `pendingCount=0` does it set the parent to `timed_out`
 with an operator reason and finish timestamp. It never changes item outcomes,
 assigns an Opportunity, attributes success, or mutates the job. An exact retry
 returns the recorded repair result without another mutation.
+
+## Crawls whose job row is gone
+
+Job retention removes finished jobs after its retention window. A job-bound
+crawl that was left `running` when its job ended therefore loses the only row
+that could vouch for it, and nothing will ever finish it. The watchdog treats
+that crawl as orphaned: when it has an exact nonblank `job_id` and `source_id`,
+a positive `job_attempt`, no `_smrt_jobs` row with that id, and is older than
+the application timeout, the watchdog ends it as `timed_out` like any other
+stale crawl, failing its pending attempts and reconciling its counts.
+
+Nothing changes while the job row exists: such a crawl must still match its
+job exactly (source, attempt, queue, object type and method), and a pending
+job is never matched. The stale deadline applies to every case, so a crawl that
+has only just started is never ended for want of a job row. Operator parent
+recovery is unchanged and still covers only the blank-or-zero attempt case
+above.
 
 ## Deployment monitor
 

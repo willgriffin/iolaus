@@ -548,7 +548,9 @@ describe('source crawl watchdog', () => {
       timeoutSql.indexOf('WITH stale_crawls AS'),
       timeoutSql.indexOf('), failed_jobs AS'),
     );
-    expect(ownerQualifiedSet).toContain("job_id = '' AND job_attempt = 0");
+    expect(ownerQualifiedSet).toContain(
+      "source_crawls.job_id = '' AND source_crawls.job_attempt = 0",
+    );
     expect(ownerQualifiedSet).toContain(
       "NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL",
     );
@@ -568,6 +570,20 @@ describe('source crawl watchdog', () => {
     expect(ownerQualifiedSet).toContain(
       "owner.status IN ('running', 'completed', 'failed', 'cancelled')",
     );
+    // A job-bound crawl whose job row is gone is selected by the deadline
+    // alone; one whose job row exists still has to match it.
+    for (const [sql, crawl, job] of [
+      [recoverySql, 'crawl', 'job'],
+      [ownerQualifiedSet, 'source_crawls', 'owner'],
+    ]) {
+      const orphaned = sql.slice(sql.lastIndexOf('OR ('));
+      expect(orphaned).toContain(`${crawl}.job_attempt > 0`);
+      expect(orphaned).toContain('AND NOT EXISTS (');
+      expect(orphaned).toContain(
+        `WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id`,
+      );
+      expect(orphaned).not.toContain(`${job}.status`);
+    }
     const runningJobUpdate = timeoutSql.slice(
       timeoutSql.indexOf('), failed_jobs AS'),
       timeoutSql.indexOf('), failed_attempts AS'),
