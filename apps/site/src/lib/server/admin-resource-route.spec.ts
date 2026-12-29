@@ -1447,18 +1447,18 @@ describe('admin-resource-route', () => {
         tracked(3, new Map(), turns(4)),
       );
       mocks.loadCurrentOpportunityVideoRequirementsProjections.mockImplementation(
-        tracked(3, new Map([['opp-1', video]]), turns(1)),
+        tracked(4, new Map([['opp-1', video]]), turns(1)),
       );
       mocks.loadCurrentScreeningQuestionAssessmentProjections.mockImplementation(
-        tracked(3, questions(), turns(6)),
+        tracked(4, questions(), turns(6)),
       );
       mocks.loadCurrentSourceEligibilityProjections.mockImplementation(
-        tracked(3, new Map(), turns(2)),
+        tracked(4, new Map(), turns(2)),
       );
-      // One review at a time, each two reads wide: its widest here.
+      // Two reviews at a time, each two reads wide: its widest here.
       mocks.loadCurrentOpportunityResumeFitReviewProjections.mockImplementation(
         tracked(
-          2,
+          4,
           Object.assign(new Map(), { completeReviewStatuses: new Map() }),
           turns(8),
         ),
@@ -1478,7 +1478,7 @@ describe('admin-resource-route', () => {
       workspaceSubject,
     });
 
-    expect(OPPORTUNITY_CONTEXT_READ_CAPACITY).toBe(3);
+    expect(OPPORTUNITY_CONTEXT_READ_CAPACITY).toBe(4);
     expect(reads.total).toBeGreaterThanOrEqual(11);
     expect(reads.peak).toBeLessThanOrEqual(OPPORTUNITY_CONTEXT_READ_CAPACITY);
     expect(staggered).toEqual(plain);
@@ -1489,16 +1489,16 @@ describe('admin-resource-route', () => {
     // same budget.
     expect(
       mocks.loadCurrentOpportunityVideoRequirementsProjections,
-    ).toHaveBeenLastCalledWith([opportunity], { concurrency: 3 });
+    ).toHaveBeenLastCalledWith([opportunity], { concurrency: 4 });
     expect(
       mocks.loadCurrentScreeningQuestionAssessmentProjections,
-    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 3 }));
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
     expect(
       mocks.loadCurrentSourceEligibilityProjections,
-    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 3 }));
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
     expect(
       mocks.loadCurrentOpportunityResumeFitReviewProjections,
-    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 1 }));
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 2 }));
   });
 
   it('attaches cited coarse screening separately from assessment and human decisions', async () => {
@@ -1612,7 +1612,7 @@ describe('admin-resource-route', () => {
     });
     expect(
       mocks.loadCurrentOpportunityVideoRequirementsProjections,
-    ).toHaveBeenCalledWith([opportunity], { concurrency: 3 });
+    ).toHaveBeenCalledWith([opportunity], { concurrency: 4 });
     expect(persisted?.videoRequirements).toEqual(required);
 
     const [unknown] = await attachOpportunityContext([opportunity], {
@@ -1724,7 +1724,7 @@ describe('admin-resource-route', () => {
     expect(
       mocks.loadCurrentScreeningQuestionAssessmentProjections,
     ).toHaveBeenCalledWith({
-      concurrency: 3,
+      concurrency: 4,
       opportunities: [opportunity],
       subject: workspaceSubject,
     });

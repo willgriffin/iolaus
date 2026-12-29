@@ -417,11 +417,12 @@ export async function attachOpportunityDiscoveryContext(
 }
 
 /**
- * Database reads one opportunity context load may have open at once. A hosted
- * process's pool is five connections, so a single load leaves two free; the
- * budget is per load, not per process.
+ * Database reads one opportunity context load may have open at once. This
+ * tracks the hosted default pool of five connections
+ * (`DEFAULT_HOSTED_DATABASE_POOL_MAX`) less one, so a single load leaves one
+ * free; raise it with the pool. The budget is per load, not per process.
  */
-export const OPPORTUNITY_CONTEXT_READ_CAPACITY = 3;
+export const OPPORTUNITY_CONTEXT_READ_CAPACITY = 4;
 
 export async function attachOpportunityContext(
   records: AdminRecord[],
@@ -538,13 +539,14 @@ export async function attachOpportunityContext(
               })
             : Promise.resolve(new Map()),
       },
-      // One review at a time; each loads the candidate evidence two reads wide.
+      // Each review loads the candidate evidence two reads wide, so half the
+      // capacity in reviews fills it.
       resumeFitReviewProjections: {
-        weight: 2,
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
         run: async () =>
           subject
             ? loadCurrentOpportunityResumeFitReviewProjections({
-                concurrency: 1,
+                concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY / 2,
                 opportunities: records,
                 subject,
               })
@@ -574,7 +576,7 @@ export async function attachOpportunityContext(
       },
       // Its own workers, held to the capacity.
       sourceEligibilityProjections: {
-        weight: 3,
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
         run: async () =>
           subject
             ? loadCurrentSourceEligibilityProjections({
@@ -586,7 +588,7 @@ export async function attachOpportunityContext(
       },
       // Its own batches, held to the capacity.
       videoRequirementsByOpportunity: {
-        weight: 3,
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
         run: async () =>
           loadCurrentOpportunityVideoRequirementsProjections(records, {
             concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY,
@@ -594,7 +596,7 @@ export async function attachOpportunityContext(
       },
       // Three identity lookups at once, then its own workers at the capacity.
       questionScreeningProjections: {
-        weight: 3,
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
         run: async () =>
           subject
             ? loadCurrentScreeningQuestionAssessmentProjections({

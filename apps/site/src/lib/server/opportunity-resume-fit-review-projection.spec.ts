@@ -83,12 +83,12 @@ describe('current private resume fit review projection', () => {
     }));
 
     await loadCurrentOpportunityResumeFitReviewProjections({
-      concurrency: 1,
+      concurrency: 2,
       opportunities,
       subject,
     });
     expect(mocks.read).toHaveBeenCalledTimes(9);
-    expect(reads.peak).toBe(1);
+    expect(reads.peak).toBe(2);
 
     reads.peak = 0;
     await loadCurrentOpportunityResumeFitReviewProjections({

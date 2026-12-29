@@ -468,12 +468,12 @@ replaced CA shows up here as a certificate code.
 
 Opportunity list and detail pages load their per-row context (applications,
 assessments, eligibility, screening and review state) through one read budget:
-at most three database reads in flight for a page load, out of a hosted
+at most four database reads in flight for a page load, out of a hosted
 process's pool of five. To see where a page's time goes, the web process writes
 one line a minute for list pages and one for detail pages:
 
 ```json
-{"event":"opportunity_context.timing","page":"list","rows":100,"totalMs":0,"capacity":3,"peakInFlight":3,"reads":{"applications":0,"assessmentProjections":0},"loadsSinceLastLine":0}
+{"event":"opportunity_context.timing","page":"list","rows":100,"totalMs":0,"capacity":4,"peakInFlight":4,"reads":{"applications":0,"assessmentProjections":0},"loadsSinceLastLine":0}
 ```
 
 `reads` gives the milliseconds each of the thirteen reads took, by name;
