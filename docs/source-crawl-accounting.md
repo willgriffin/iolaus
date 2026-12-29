@@ -339,6 +339,32 @@ ORDER BY started_at DESC
 LIMIT 10;
 ```
 
+## Company discovery within a crawl
+
+When a posting names a company, the crawl may fetch public pages to find that
+company's website and careers URL. It does so at most once per company per
+crawl:
+
+- A stored company that already has both URLs gets no discovery. Its LinkedIn
+  URL is still filled from the posting when missing, and its careers source is
+  still ensured from the stored URLs.
+- Otherwise the first posting of a company runs discovery, and later postings
+  of the same company reuse the result. A company is the one the lookup
+  resolves (by company key, then LinkedIn URL, then name) together with the
+  company hints the posting carries, so two companies on one board never share
+  a result.
+- A discovery that came back incomplete, for example because a page did not
+  load, is not final: later postings may try again, up to three discoveries per
+  company (and set of posting hints) per crawl. After that the crawl reuses
+  what it has, even if a later posting's own pages would have answered; the
+  next crawl tries again.
+- Nothing is remembered between crawls. The next crawl starts again, so a
+  company that stayed incomplete is retried then.
+
+The timing `counts` say how often each case happened in a crawl:
+`companyDiscoveries` (ran and fetched), `companyDiscoveriesReused` and
+`companyDiscoveriesSkipped`.
+
 ## Deployment monitor
 
 `apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and

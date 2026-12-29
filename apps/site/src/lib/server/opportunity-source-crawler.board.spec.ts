@@ -85,6 +85,8 @@ function collections(companyRecords: Row[] = []) {
     if (name === 'SourceCrawlItem') return all.sourceCrawlItems;
     throw new Error(`Unexpected collection ${name}`);
   });
+  opportunityCompanyIds = () =>
+    all.opportunities.records.map((opportunity) => opportunity.companyId);
   return all;
 }
 
@@ -160,6 +162,8 @@ function crawl(
     ...options,
   });
 }
+
+let opportunityCompanyIds: () => unknown[] = () => [];
 
 const timingNotes = () =>
   databaseQuery.mock.calls
@@ -274,5 +278,388 @@ describe('source crawl timing', () => {
 
     expect(summary.timing).toMatchObject({ listed: 1, processed: 1 });
     expect(timingNotes()).toHaveLength(0);
+  });
+});
+
+describe('company discovery within one crawl', () => {
+  const discoveryCounts = (summary: { timing?: { counts: unknown } }) =>
+    summary.timing?.counts;
+
+  it('discovers one company once, however many postings it has', async () => {
+    const { companies, sources } = collections();
+    const jobs = [1, 2, 3, 4, 5].map((id) => boardJob(id));
+    const { fetchImpl, pageRequests } = boardFetch(jobs);
+
+    const summary = await crawl(fetchImpl);
+
+    expect(summary).toMatchObject({ candidates: 5, created: 5, errors: [] });
+    // Discovery reads the first posting's page twice; later postings add none.
+    expect(new Set(pageRequests)).toEqual(new Set([jobs[0].absolute_url]));
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 1,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 4,
+    });
+    expect(companies.records).toHaveLength(1);
+    expect(companies.records[0]).toMatchObject({
+      careersUrl: jobs[0].absolute_url,
+      companyKey: 'example-works',
+      name: 'Example Works',
+      websiteUrl: 'https://exampleworks.example/',
+    });
+    // Every posting is still attached to the company.
+    expect(new Set(companies.records.map((company) => company.id))).toEqual(
+      new Set(opportunityCompanyIds()),
+    );
+    expect(sources.records).toHaveLength(1);
+  });
+
+  it('discovers each company on a board that lists more than one', async () => {
+    const { companies } = collections();
+    const jobs = [
+      boardJob(1, 'First Example'),
+      boardJob(2, 'Second Example'),
+      boardJob(3, 'First Example'),
+      boardJob(4, 'Second Example'),
+    ];
+    const { fetchImpl, pageRequests } = boardFetch(jobs, {
+      postingPage: (url) =>
+        new Response(
+          url.endsWith('/1') || url.endsWith('/3')
+            ? '<a href="https://first.example/">First Example</a>'
+            : '<a href="https://second.example/">Second Example</a>',
+          { headers: { 'content-type': 'text/html' }, status: 200 },
+        ),
+    });
+
+    const summary = await crawl(fetchImpl);
+
+    expect(new Set(pageRequests)).toEqual(
+      new Set([jobs[0].absolute_url, jobs[1].absolute_url]),
+    );
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 2,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 2,
+    });
+    expect(
+      companies.records.map((company) => [company.name, company.websiteUrl]),
+    ).toEqual([
+      ['First Example', 'https://first.example/'],
+      ['Second Example', 'https://second.example/'],
+    ]);
+    // Each posting belongs to its own company; nothing was shared.
+    const byName = new Map(
+      companies.records.map((company) => [company.name, company.id]),
+    );
+    expect(opportunityCompanyIds()).toEqual([
+      byName.get('First Example'),
+      byName.get('Second Example'),
+      byName.get('First Example'),
+      byName.get('Second Example'),
+    ]);
+  });
+
+  it('makes no discovery for a stored company that already has both URLs', async () => {
+    const { companies, sources } = collections([
+      {
+        careersUrl: 'https://exampleworks.example/careers',
+        companyKey: 'example-works',
+        id: 'company-1',
+        name: 'Example Works',
+        websiteUrl: 'https://exampleworks.example/',
+      },
+    ]);
+    const { fetchImpl, pageRequests } = boardFetch([boardJob(1), boardJob(2)]);
+
+    const summary = await crawl(fetchImpl);
+
+    expect(pageRequests).toEqual([]);
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 0,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 2,
+    });
+    expect(companies.records).toHaveLength(1);
+    expect(companies.records[0].save).not.toHaveBeenCalled();
+    expect(opportunityCompanyIds()).toEqual(['company-1', 'company-1']);
+    // The careers source is still ensured from the stored URL.
+    expect(sources.list).toHaveBeenCalledWith({
+      limit: 1,
+      where: { url: 'https://exampleworks.example/careers' },
+    });
+  });
+
+  it('still fills a stored company that is missing a URL', async () => {
+    const { companies } = collections([
+      {
+        careersUrl: '',
+        companyKey: 'example-works',
+        id: 'company-1',
+        name: 'Example Works',
+        websiteUrl: 'https://exampleworks.example/',
+      },
+    ]);
+    const jobs = [boardJob(1), boardJob(2), boardJob(3)];
+    const { fetchImpl, pageRequests } = boardFetch(jobs);
+
+    const summary = await crawl(fetchImpl);
+
+    expect(new Set(pageRequests)).toEqual(new Set([jobs[0].absolute_url]));
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 1,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 2,
+    });
+    expect(companies.records[0]).toMatchObject({
+      careersUrl: jobs[0].absolute_url,
+      id: 'company-1',
+      websiteUrl: 'https://exampleworks.example/',
+    });
+  });
+
+  it('retries a discovery that came back incomplete, but only three times', async () => {
+    const { companies } = collections();
+    const jobs = [1, 2, 3, 4, 5, 6].map((id) => boardJob(id));
+    // No posting page loads, so no careers URL is ever confirmed.
+    const { fetchImpl, pageRequests } = boardFetch(jobs, {
+      postingPage: () => new Response('unavailable', { status: 503 }),
+    });
+
+    const summary = await crawl(fetchImpl);
+
+    expect(summary).toMatchObject({ candidates: 6, created: 6 });
+    expect(new Set(pageRequests)).toEqual(
+      new Set(jobs.slice(0, 3).map((job) => job.absolute_url)),
+    );
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 3,
+      companyDiscoveriesReused: 3,
+      companyDiscoveriesSkipped: 0,
+    });
+    expect(companies.records).toHaveLength(1);
+    expect(opportunityCompanyIds()).toEqual(
+      jobs.map(() => companies.records[0].id),
+    );
+  });
+
+  it('stops retrying once a later posting completes the discovery', async () => {
+    const { companies } = collections();
+    const jobs = [1, 2, 3, 4].map((id) => boardJob(id));
+    const { fetchImpl, pageRequests } = boardFetch(jobs, {
+      postingPage: (url) =>
+        url.endsWith('/1')
+          ? new Response('unavailable', { status: 503 })
+          : new Response('<a href="https://exampleworks.example/">Site</a>', {
+              headers: { 'content-type': 'text/html' },
+              status: 200,
+            }),
+    });
+
+    const summary = await crawl(fetchImpl);
+
+    expect(new Set(pageRequests)).toEqual(
+      new Set([jobs[0].absolute_url, jobs[1].absolute_url]),
+    );
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 2,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 2,
+    });
+    expect(companies.records[0]).toMatchObject({
+      careersUrl: jobs[1].absolute_url,
+    });
+  });
+
+  it('does not hand one company’s reused discovery to another company', async () => {
+    const { companies } = collections();
+    // The first company's pages never load, so its result is reused from the
+    // memo; the second company's postings arrive in between.
+    const jobs = [
+      boardJob(1, 'First Example'),
+      boardJob(2, 'First Example'),
+      boardJob(3, 'First Example'),
+      boardJob(4, 'First Example'),
+      boardJob(5, 'Second Example'),
+      boardJob(6, 'First Example'),
+      boardJob(7, 'Second Example'),
+    ];
+    const { fetchImpl } = boardFetch(jobs, {
+      postingPage: (url) =>
+        url.endsWith('/5') || url.endsWith('/7')
+          ? new Response('<a href="https://second.example/">Second</a>', {
+              headers: { 'content-type': 'text/html' },
+              status: 200,
+            })
+          : new Response('unavailable', { status: 503 }),
+    });
+
+    const summary = await crawl(fetchImpl);
+
+    expect(summary).toMatchObject({ candidates: 7, created: 7 });
+    expect(discoveryCounts(summary)).toEqual({
+      // Three tries for the first company, one for the second.
+      companyDiscoveries: 4,
+      // Postings 4 and 6 reuse the first company's incomplete result.
+      companyDiscoveriesReused: 2,
+      // Posting 7 finds the second company stored and complete.
+      companyDiscoveriesSkipped: 1,
+    });
+    const first = companies.records.find(
+      (company) => company.name === 'First Example',
+    );
+    const second = companies.records.find(
+      (company) => company.name === 'Second Example',
+    );
+    expect(companies.records).toHaveLength(2);
+    expect(second).toMatchObject({
+      careersUrl: jobs[4].absolute_url,
+      websiteUrl: 'https://second.example/',
+    });
+    // Nothing of the second company reached the first, before or after.
+    expect(String(first?.websiteUrl ?? '')).not.toContain('second.example');
+    expect(first?.careersUrl || '').not.toBe(jobs[4].absolute_url);
+    expect(opportunityCompanyIds()).toEqual([
+      first?.id,
+      first?.id,
+      first?.id,
+      first?.id,
+      second?.id,
+      first?.id,
+      second?.id,
+    ]);
+  });
+
+  it('keeps companies on a relisting board apart by the company each posting links to', async () => {
+    const { companies } = collections();
+    // Three postings: two link to one company, the third to another.
+    const postings = [
+      { company: 'alpha', id: 9000000001, name: 'Alpha Example' },
+      { company: 'beta', id: 9000000002, name: 'Beta Example' },
+      { company: 'alpha', id: 9000000003, name: 'Alpha Example' },
+    ];
+    const html = (body: string) =>
+      new Response(body, {
+        headers: { 'content-type': 'text/html' },
+        status: 200,
+      });
+    const viewUrl = (id: number) =>
+      `https://www.linkedin.com/jobs/view/platform-engineer-${id}`;
+    const rootUrl = (posting: (typeof postings)[number]) =>
+      `https://${posting.company}.example/careers/role-${posting.id}`;
+    const companyPage = (company: string) =>
+      `https://www.linkedin.com/company/${company}-example/`;
+    const requests: string[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.startsWith('https://www.linkedin.com/jobs/search/')) {
+        return html(
+          `<ul>${postings
+            .map(
+              (posting) => `
+                <li><div class="base-card job-search-card">
+                  <a href="${viewUrl(posting.id)}"></a>
+                  <h3 class="base-search-card__title">Platform Engineer ${posting.id}</h3>
+                  <h4 class="base-search-card__subtitle">
+                    <a href="${companyPage(posting.company)}">${posting.name}</a>
+                  </h4>
+                  <span class="job-search-card__location">Remote</span>
+                </div></li>`,
+            )
+            .join('')}</ul>`,
+        );
+      }
+      for (const posting of postings) {
+        if (url.startsWith(viewUrl(posting.id))) {
+          return html(
+            `<a href="${rootUrl(posting)}">Apply on company site</a>
+             <a href="${companyPage(posting.company)}">${posting.name}</a>`,
+          );
+        }
+        if (url === rootUrl(posting)) {
+          return html(`<html><head>
+            <link rel="canonical" href="${rootUrl(posting)}">
+            <script type="application/ld+json">${JSON.stringify({
+              '@context': 'https://schema.org',
+              '@type': 'JobPosting',
+              datePosted: '2026-06-29',
+              description: `Build platform systems, role ${posting.id}.`,
+              hiringOrganization: { name: posting.name },
+              jobLocationType: 'TELECOMMUTE',
+              title: `Platform Engineer ${posting.id}`,
+            })}</script></head><body><main>Role</main></body></html>`);
+        }
+        if (url === companyPage(posting.company)) {
+          return html(
+            `<a href="https://${posting.company}.example/">Company website</a>`,
+          );
+        }
+        if (url === `https://${posting.company}.example/`) {
+          return html('<a href="/careers">Careers</a>');
+        }
+        if (url === `https://${posting.company}.example/careers`) {
+          return html('<main><h1>Careers</h1><p>Open positions.</p></main>');
+        }
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const summary = await crawlOpportunitySourceWithGuard(
+      {
+        id: 'source-1',
+        isActive: true,
+        name: 'Relisting board',
+        parentSourceId: null,
+        searchQuery: 'platform engineer remote',
+        sourceRole: 'root',
+        url: 'https://www.linkedin.com/jobs/',
+      },
+      { fetchImpl, intelligenceEnqueueCap: 0 },
+    );
+
+    expect(summary).toMatchObject({ candidates: 3, created: 3, errors: [] });
+    // One discovery per company: each company page is read once, not once
+    // per posting.
+    expect(discoveryCounts(summary)).toEqual({
+      companyDiscoveries: 2,
+      companyDiscoveriesReused: 0,
+      companyDiscoveriesSkipped: 1,
+    });
+    for (const company of ['alpha', 'beta']) {
+      expect(
+        requests.filter((url) => url === companyPage(company)),
+      ).toHaveLength(1);
+    }
+    expect(
+      companies.records.map((company) => [
+        company.name,
+        company.linkedinUrl,
+        company.websiteUrl,
+      ]),
+    ).toEqual([
+      ['Alpha Example', companyPage('alpha'), 'https://alpha.example/'],
+      ['Beta Example', companyPage('beta'), 'https://beta.example/'],
+    ]);
+    const [alpha, beta] = companies.records.map((company) => company.id);
+    expect(opportunityCompanyIds()).toEqual([alpha, beta, alpha]);
+  });
+
+  it('starts again on the next crawl: nothing is remembered between crawls', async () => {
+    collections();
+    const jobs = [boardJob(1), boardJob(2)];
+    const failing = () =>
+      boardFetch(jobs, {
+        postingPage: () => new Response('unavailable', { status: 503 }),
+      });
+
+    const first = failing();
+    await crawl(first.fetchImpl);
+    const second = failing();
+    const summary = await crawl(second.fetchImpl);
+
+    expect(first.pageRequests.length).toBeGreaterThan(0);
+    expect(second.pageRequests.length).toBe(first.pageRequests.length);
+    expect(discoveryCounts(summary)).toMatchObject({ companyDiscoveries: 2 });
   });
 });

@@ -6294,6 +6294,50 @@ async function ensureCareersSourceForCompany(
   return stringValue(source.id);
 }
 
+/**
+ * How many times one crawl may run discovery for the same company. A discovery
+ * that found both URLs is final and is never repeated. One that came back
+ * incomplete (a page that did not load, say) may be tried again from a later
+ * posting, up to this many times in all; after that the crawl reuses what it
+ * has, so one dead page is not fetched once per posting.
+ */
+const COMPANY_DISCOVERY_ATTEMPTS_PER_CRAWL = 3;
+
+interface CompanyDiscoveryMemoEntry {
+  attempts: number;
+  metadata: CompanyMetadata;
+}
+
+/**
+ * Company discoveries made during one crawl. It lives for that crawl only and
+ * is never persisted. Keys name one company as the lookup resolves it, so two
+ * companies on the same board cannot share an entry.
+ */
+type CompanyDiscoveryMemo = Map<string, CompanyDiscoveryMemoEntry>;
+
+function companyMetadataIsComplete(metadata: {
+  careersUrl?: unknown;
+  websiteUrl?: unknown;
+}): boolean {
+  return Boolean(
+    stringValue(metadata.websiteUrl) && stringValue(metadata.careersUrl),
+  );
+}
+
+/** The stored company a candidate resolves to: by key, LinkedIn URL, then name. */
+async function findStoredCompany(
+  companies: ListableCollection,
+  identity: { companyKey: string; linkedinUrl: string; name: string },
+): Promise<MutableRecord | null> {
+  return (
+    (await firstRecordBy(companies, { companyKey: identity.companyKey })) ||
+    (identity.linkedinUrl
+      ? await firstRecordBy(companies, { linkedinUrl: identity.linkedinUrl })
+      : null) ||
+    (await firstRecordBy(companies, { name: identity.name }))
+  );
+}
+
 async function ensureCompanyForCandidate(
   candidate: OpportunitySourceCandidate,
   fetchImpl: FetchLike,
@@ -6301,6 +6345,7 @@ async function ensureCompanyForCandidate(
   parentSourceId = '',
   writeFence: SourceCrawlWriteFence = async (work) => await work(),
   timer: SourceCrawlTimer = createSourceCrawlTimer(),
+  discoveries: CompanyDiscoveryMemo = new Map(),
 ): Promise<string> {
   if (dryRun) return '';
   const companyName = displayTitle(candidate.companyName);
@@ -6321,25 +6366,84 @@ async function ensureCompanyForCandidate(
     return '';
   }
 
-  timer.count('companyDiscoveries');
-  const metadata = await timer.time(
-    'companyDiscovery',
-    async () => await discoverCompanyMetadataForCandidate(candidate, fetchImpl),
-  );
   const companyKey = companyKeyFromName(companyName);
   if (!companyKey) return '';
+  const linkedinUrl = normalizeLinkedInCompanyUrl(candidate.companyLinkedinUrl);
+  const identity = { companyKey, linkedinUrl, name: companyName };
 
-  return await timer.time('companyRecord', async () =>
+  // Discovery fetches public pages, and on a company board every posting has
+  // the same company. Look the company up first: a read that needs no fetch.
+  const stored = await timer.time(
+    'companyRecord',
+    async () =>
+      await findStoredCompany(await getCollection('Company'), identity),
+  );
+  // Company hints the posting itself carries. They are part of the memo key,
+  // so postings that describe a company differently never share a result.
+  const hints = [
+    linkedinUrl,
+    normalizeHttpUrl(candidate.companyWebsiteUrl),
+    normalizeHttpUrl(candidate.companyCareersUrl),
+  ].join('\n');
+  const memoKey = (companyId: string) =>
+    `${companyId ? `id:${companyId}` : `key:${companyKey}`}\n${hints}`;
+  let memoEntry: CompanyDiscoveryMemoEntry | undefined;
+  let metadata: CompanyMetadata;
+  if (
+    stored &&
+    companyMetadataIsComplete({
+      careersUrl: stored.careersUrl,
+      websiteUrl: stored.websiteUrl,
+    })
+  ) {
+    // Nothing left for discovery to find. The LinkedIn URL comes from the
+    // posting, and the careers source is still ensured below from the stored
+    // URLs, exactly as before.
+    timer.count('companyDiscoveriesSkipped');
+    metadata = {
+      careersUrl: stringValue(stored.careersUrl),
+      linkedinUrl,
+      name: companyName,
+      websiteUrl: stringValue(stored.websiteUrl),
+    };
+  } else {
+    const key = memoKey(stringValue(stored?.id));
+    memoEntry = discoveries.get(key);
+    if (
+      memoEntry &&
+      (companyMetadataIsComplete(memoEntry.metadata) ||
+        memoEntry.attempts >= COMPANY_DISCOVERY_ATTEMPTS_PER_CRAWL)
+    ) {
+      timer.count('companyDiscoveriesReused');
+    } else {
+      timer.count('companyDiscoveries');
+      const found = await timer.time(
+        'companyDiscovery',
+        async () =>
+          await discoverCompanyMetadataForCandidate(candidate, fetchImpl),
+      );
+      // An incomplete result is kept but not final: a later posting may add
+      // what this one's pages did not give.
+      memoEntry = {
+        attempts: (memoEntry?.attempts ?? 0) + 1,
+        metadata: {
+          careersUrl: found.careersUrl || memoEntry?.metadata.careersUrl || '',
+          linkedinUrl: found.linkedinUrl,
+          name: found.name,
+          websiteUrl: found.websiteUrl || memoEntry?.metadata.websiteUrl || '',
+        },
+      };
+      discoveries.set(key, memoEntry);
+    }
+    metadata = memoEntry.metadata;
+  }
+
+  const companyId = await timer.time('companyRecord', async () =>
     writeFence(async () => {
       const companies = await getCollection('Company');
-      const existing =
-        (await firstRecordBy(companies, { companyKey })) ||
-        (metadata.linkedinUrl
-          ? await firstRecordBy(companies, {
-              linkedinUrl: metadata.linkedinUrl,
-            })
-          : null) ||
-        (await firstRecordBy(companies, { name: companyName }));
+      // Read again inside the fence: the record this write acts on is the one
+      // that exists now, not the one seen before the fetches.
+      const existing = await findStoredCompany(companies, identity);
 
       if (existing) {
         let changed = false;
@@ -6379,6 +6483,11 @@ async function ensureCompanyForCandidate(
       return stringValue(company.id);
     }),
   );
+  // A company created by this posting has an id from now on, which is how the
+  // next posting will find it. Keep the same entry under that id, so the
+  // attempts made so far still count.
+  if (memoEntry && companyId) discoveries.set(memoKey(companyId), memoEntry);
+  return companyId;
 }
 
 async function findExistingOpportunity(
@@ -7262,6 +7371,7 @@ interface CreateOrUpdateOpportunityOptions {
   ) => Promise<void>;
   sourceId: string;
   timer: SourceCrawlTimer;
+  companyDiscoveries: CompanyDiscoveryMemo;
 }
 
 async function createOrUpdateOpportunity(
@@ -7274,6 +7384,7 @@ async function createOrUpdateOpportunity(
     options.sourceId,
     options.writeFence,
     options.timer,
+    options.companyDiscoveries,
   );
   const persist = async () =>
     await options.timer.time(
@@ -8269,6 +8380,8 @@ export async function crawlOpportunitySource(
   };
   const timer = options.timing ?? createSourceCrawlTimer();
   timer.start();
+  // One crawl's company discoveries; see CompanyDiscoveryMemo.
+  const companyDiscoveries: CompanyDiscoveryMemo = new Map();
 
   const intelligenceEnqueueCap = resolveOpportunityIntelligenceEnqueueCap(
     options.intelligenceEnqueueCap,
@@ -8526,6 +8639,7 @@ export async function crawlOpportunitySource(
             sourceId,
             options.writeFence,
             timer,
+            companyDiscoveries,
           );
           await finishAttempt({
             outcome: 'skipped',
@@ -8631,6 +8745,7 @@ export async function crawlOpportunitySource(
             async () =>
               await createOrUpdateOpportunity({
                 timer,
+                companyDiscoveries,
                 writeFence: options.writeFence,
                 candidate: resolvedCandidate,
                 detail,
