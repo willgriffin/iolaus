@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ZodError } from 'zod';
 import { isSharedHosted } from '../app-config.js';
+import { logPublicCatalogFailure } from './failure-log.js';
 import { consumePublicSearchBudget, PublicSearchError } from './index.js';
 
 const listKeys = new Set([
@@ -75,6 +76,7 @@ export async function publicResponse(
         : error instanceof ZodError
           ? 400
           : 503;
+    logPublicCatalogFailure('api', status, error);
     return new Response(
       JSON.stringify({
         type: 'about:blank',

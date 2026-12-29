@@ -440,3 +440,26 @@ reaches the stricter application checks. Resume files remain limited to 10 MiB;
 review JSON remains limited to 512 KiB. Do not set an unlimited global body
 size. PDF extraction has additional runtime requirements in
 [resume-upload.md](resume-upload.md).
+
+## Public catalog failures
+
+The public catalog answers a failed dependency (its read connection, or the
+shared request budget) with a bare `503` and no detail in the response. The
+cause is written to the web process's error output as one JSON line:
+
+```json
+{"event":"public_catalog.unavailable","where":"page","status":503,"errors":["DatabaseError","Error"],"codes":["CERT_HAS_EXPIRED","DATABASE_ERROR"],"messageCodes":[],"repeatsSinceLastLine":0}
+```
+
+`errors` are the error class names, outermost first, and `codes` are the error
+codes they carry. `messageCodes` holds up to four codes that a message names as
+`code=…`, for drivers that fold the underlying code into the text. Nothing else
+from a message is logged, because driver messages can carry hosts, user names
+and connection strings. The same cause is printed at
+most once a minute; `repeatsSinceLastLine` counts the failures in between.
+Refused and rate-limited requests (`4xx`) are not logged.
+
+If the catalog's read connection verifies the database certificate against a
+pinned CA file, that file has to be replaced when the database's CA rotates,
+and the web process restarted so new connections load it. An expired or
+replaced CA shows up here as a certificate code.

@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { isSharedHosted } from '../app-config.js';
+import { logPublicCatalogFailure } from './failure-log.js';
 import { consumePublicSearchBudget, PublicSearchError } from './index.js';
 export async function preparePublicPage(
   setHeaders: (headers: Record<string, string>) => void,
@@ -11,9 +12,8 @@ export async function preparePublicPage(
   try {
     await consumePublicSearchBudget(cost);
   } catch (cause) {
-    error(
-      cause instanceof PublicSearchError ? cause.status : 503,
-      'Public catalog unavailable.',
-    );
+    const status = cause instanceof PublicSearchError ? cause.status : 503;
+    logPublicCatalogFailure('page', status, cause);
+    error(status, 'Public catalog unavailable.');
   }
 }
