@@ -1,3 +1,4 @@
+import { ObjectRegistry } from '@happyvertical/smrt-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AdminResource, getAdminResource } from '$lib/admin/resources';
 import {
@@ -6,6 +7,7 @@ import {
   createAdminRecord,
   deleteAdminRecord,
   getAdminRecord,
+  listAdminFormOptions,
   listAdminRecords,
   listComboOptions,
   listPageReferenceOptions,
@@ -84,6 +86,7 @@ function mockCollection(initialRecords: Array<Record<string, unknown>> = []) {
   return collection;
 }
 
+const requestScopedOptions = vi.hoisted(() => ({ db: { marker: 'request' } }));
 const smrtMock = vi.hoisted(() => ({
   collections: new Map<string, ReturnType<typeof mockCollection>>(),
 }));
@@ -166,6 +169,7 @@ vi.mock('./smrt.js', () => ({
       throw new Error(`Missing mock collection for ${className}`);
     return collection;
   }),
+  getRequestScopedSmrtOptions: () => requestScopedOptions,
 }));
 
 vi.mock('./source-schedules.js', () => ({
@@ -229,6 +233,98 @@ beforeEach(() => {
   );
   resumeRefreshMock.invalidatePublishedResumeCache.mockClear();
   resumeRefreshMock.queuePublishedCanonicalRefresh.mockClear();
+  // Option reads go through SMRT's bounded read plan, which resolves its
+  // collections from the registry rather than through `getCollection`.
+  vi.spyOn(ObjectRegistry, 'getCollection').mockImplementation((async (
+    className: string,
+  ) => {
+    const collection = smrtMock.collections.get(className);
+    if (!collection)
+      throw new Error(`Missing mock collection for ${className}`);
+    return collection;
+  }) as unknown as typeof ObjectRegistry.getCollection);
+});
+
+/**
+ * Collections whose reads stay open until the next turn of the event loop and
+ * record how many were open at once: a stand-in for a pool that only has so
+ * many connections to hand out.
+ */
+function trackConcurrentReads(classNames: readonly string[]) {
+  const reads = { inFlight: 0, peak: 0, total: 0 };
+  for (const className of classNames) {
+    const collection = mockCollection([
+      { id: `${className}-1`, experienceKey: 'synthetic', name: 'Synthetic' },
+    ]);
+    const list = collection.list.getMockImplementation();
+    collection.list.mockImplementation(async (options) => {
+      reads.inFlight += 1;
+      reads.total += 1;
+      reads.peak = Math.max(reads.peak, reads.inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return (await list?.(options)) ?? [];
+      } finally {
+        reads.inFlight -= 1;
+      }
+    });
+    smrtMock.collections.set(className, collection);
+  }
+  return reads;
+}
+
+describe('admin form option reads', () => {
+  it('keeps a record form within two option reads at a time', async () => {
+    const reads = trackConcurrentReads(['Experience', 'Project']);
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    const [options] = await listAdminFormOptions([achievements]);
+
+    // Two combo lists and two reference lists: four reads, never more than
+    // two open together. Fired at once they took four of a pool's five
+    // connections, with the record read taking the fifth.
+    expect(reads.total).toBe(4);
+    expect(reads.peak).toBe(2);
+    expect(Object.keys(options.comboOptions).sort()).toEqual([
+      'experienceId',
+      'projectId',
+    ]);
+    expect(options.referenceOptions.experienceId).toEqual([
+      expect.objectContaining({ value: 'Experience-1' }),
+    ]);
+  });
+
+  it('reads once what two editors on a page share, still two at a time', async () => {
+    const reads = trackConcurrentReads(['Experience', 'Project']);
+    const projects = getAdminResource('projects') as AdminResource;
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    const separately =
+      (await listAdminFormOptions([projects])).length +
+      (await listAdminFormOptions([achievements])).length;
+    const readsSeparately = reads.total;
+    reads.total = 0;
+    reads.peak = 0;
+    const together = await listAdminFormOptions([projects, achievements]);
+
+    expect(separately).toBe(2);
+    expect(together).toHaveLength(2);
+    expect(reads.total).toBeLessThan(readsSeparately);
+    expect(reads.peak).toBe(2);
+  });
+
+  it('reads through the request-scoped collection options', async () => {
+    trackConcurrentReads(['Experience', 'Project']);
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    await listAdminFormOptions([achievements]);
+
+    // The plan resolves collections itself, so it has to be handed the
+    // request's own options or it would leave the request's database context.
+    for (const [, options] of vi.mocked(ObjectRegistry.getCollection).mock
+      .calls)
+      expect(options).toBe(requestScopedOptions);
+  });
 });
 
 const resource: AdminResource = {

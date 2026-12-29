@@ -30,10 +30,10 @@ import {
   DEFAULT_ADMIN_RECORD_PAGE_SIZE,
   deleteAdminRecord,
   getAdminRecord,
+  listAdminFormOptions,
   listAdminRecords,
   listComboOptions,
   listPageReferenceOptions,
-  listReferenceOptions,
   requireAdminResource,
   serializeRecord,
   updateAdminRecord,
@@ -1322,9 +1322,8 @@ export function candidateSkillSlugs(): string[] {
 
 export async function loadAdminCreatePageData(resourceSlug: string) {
   const resource = requireAdminResource(resourceSlug);
-  const [comboOptions, referenceOptions] = await Promise.all([
-    listComboOptions(resource),
-    listReferenceOptions(resource),
+  const [{ comboOptions, referenceOptions }] = await listAdminFormOptions([
+    resource,
   ]);
   return {
     comboOptions,
@@ -1345,14 +1344,14 @@ export async function loadAdminRecordPageData(
   } = {},
 ) {
   const resource = requireAdminResource(resourceSlug);
-  // Combo/reference options only depend on the resource, so load them
-  // concurrently with the record. Keep them inside the Promise.all (rather than
-  // firing them early and awaiting later) so a rejection from any one is always
-  // observed — a dangling option promise on the 404/error path would otherwise
-  // surface as an unhandled rejection.
-  const [comboOptions, referenceOptions, record] = await Promise.all([
-    listComboOptions(resource),
-    listReferenceOptions(resource),
+  // Picker options only depend on the resource, so load them concurrently
+  // with the record: one bounded plan of option reads beside the record read,
+  // so a single page load never asks for a whole connection pool. Keep both
+  // inside the Promise.all (rather than firing one early and awaiting later)
+  // so a rejection from either is always observed — a dangling option promise
+  // on the 404/error path would otherwise surface as an unhandled rejection.
+  const [[{ comboOptions, referenceOptions }], record] = await Promise.all([
+    listAdminFormOptions([resource]),
     getAdminRecord(resource, recordId),
   ]);
   if (!record) {
@@ -1421,37 +1420,31 @@ export async function loadAdminRecordPageData(
   if (resource.slug === 'experience' && options.includeRelatedProjects) {
     const projectResource = requireAdminResource('projects');
     const achievementResource = requireAdminResource('achievements');
-    const [
-      projectComboOptions,
-      projectReferenceOptions,
-      projectLinks,
-      achievementComboOptions,
-      achievementReferenceOptions,
-    ] = await Promise.all([
-      listComboOptions(projectResource),
-      listReferenceOptions(projectResource),
-      listExperienceProjectLinks(recordId),
-      listComboOptions(achievementResource),
-      listReferenceOptions(achievementResource),
-    ]);
+    // Both editors' options go through one bounded plan; the reads they
+    // share (each references experience and project records) run once.
+    const [[projectOptions, achievementOptions], projectLinks] =
+      await Promise.all([
+        listAdminFormOptions([projectResource, achievementResource]),
+        listExperienceProjectLinks(recordId),
+      ]);
     relatedProjectEditor = {
-      comboOptions: projectComboOptions,
+      comboOptions: projectOptions.comboOptions,
       createRecord: {
         endPrecision: 'year',
         experienceId: recordId,
         sortOrder: projectLinks.length,
         startPrecision: 'year',
       },
-      referenceOptions: projectReferenceOptions,
+      referenceOptions: projectOptions.referenceOptions,
       resource: projectResource,
     };
     relatedProjectBulletEditor = {
-      comboOptions: achievementComboOptions,
+      comboOptions: achievementOptions.comboOptions,
       createRecord: {
         experienceId: recordId,
         sortOrder: 0,
       },
-      referenceOptions: achievementReferenceOptions,
+      referenceOptions: achievementOptions.referenceOptions,
       resource: achievementResource,
     };
     relatedProjects = projectLinks;
@@ -1566,25 +1559,24 @@ function opportunityRelationKindFromForm(
 async function listOpportunityRelationEditors(
   opportunityId: string,
 ): Promise<OpportunityRelationEditorData[]> {
-  return await Promise.all(
-    OPPORTUNITY_RELATION_KINDS.map(async (kind) => {
-      const definition = opportunityRelationDefinitions[kind];
-      const resource = requireAdminResource(definition.slug);
-      const [comboOptions, referenceOptions, records] = await Promise.all([
-        listComboOptions(resource),
-        listReferenceOptions(resource),
-        listAdminRecords(resource, { where: { opportunityId } }),
-      ]);
-      return {
-        comboOptions,
-        kind,
-        label: definition.label,
-        records,
-        referenceOptions,
-        resource,
-      };
-    }),
+  const resources = OPPORTUNITY_RELATION_KINDS.map((kind) =>
+    requireAdminResource(opportunityRelationDefinitions[kind].slug),
   );
+  // One bounded plan for every relation editor's options, then each kind's
+  // records in turn: the editors used to fire three reads per kind at once.
+  const options = await listAdminFormOptions(resources);
+  const editors: OpportunityRelationEditorData[] = [];
+  for (const [index, kind] of OPPORTUNITY_RELATION_KINDS.entries()) {
+    const resource = resources[index];
+    editors.push({
+      ...options[index],
+      kind,
+      label: opportunityRelationDefinitions[kind].label,
+      records: await listAdminRecords(resource, { where: { opportunityId } }),
+      resource,
+    });
+  }
+  return editors;
 }
 
 export async function createOpportunityRelationAction(

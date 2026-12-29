@@ -1,4 +1,8 @@
-import type { SmrtObject } from '@happyvertical/smrt-core';
+import {
+  executeCollectionReadPlan,
+  type SmrtCollectionReadPlan,
+  type SmrtObject,
+} from '@happyvertical/smrt-core';
 import type { User } from '@happyvertical/smrt-users';
 import { error } from '@sveltejs/kit';
 import {
@@ -52,7 +56,7 @@ import {
   resumeVariantDeleteViolation,
   syncResumeVariantApplicationApprovals,
 } from './resume-variant-workflow.js';
-import { getCollection } from './smrt.js';
+import { getCollection, getRequestScopedSmrtOptions } from './smrt.js';
 import {
   deleteSourceSchedule,
   syncSourceSchedule,
@@ -315,54 +319,159 @@ function referenceOptionsFromRecords(
 }
 
 /**
- * Picker options for create/edit forms: the newest records of every
- * referenced class. Several fields often target one class (tasks reference
- * CandidateProfile three times), so each class is fetched once.
+ * How many option reads one request keeps in flight at once. A form's picker
+ * options are one list per referenced class and per combo field; fired
+ * together they asked for a hosted process's whole connection pool from a
+ * single page load, so any overlapping request queued behind them.
  */
+export const ADMIN_OPTION_READ_CONCURRENCY = 2;
+
+type OptionRecordsByRead = Record<string, AdminRecord[]>;
+
+async function readOptionPlan(
+  plan: SmrtCollectionReadPlan,
+): Promise<OptionRecordsByRead> {
+  if (Object.keys(plan).length === 0) return {};
+  const results = await executeCollectionReadPlan(plan, {
+    collectionOptions: getRequestScopedSmrtOptions(),
+    maxConcurrency: ADMIN_OPTION_READ_CONCURRENCY,
+  });
+  return Object.fromEntries(
+    Object.entries(results).map(([key, records]) => [
+      key,
+      (records as SmrtObject[]).map(serializeRecord),
+    ]),
+  );
+}
+
+function referenceReadKey(className: string): string {
+  return `reference:${className}`;
+}
+
+function comboReadKey(combo: ComboFieldConfig): string {
+  return `combo:${combo.className}:${combo.labelKey}`;
+}
+
+function comboFields(resource: AdminResource) {
+  return resource.fields.filter(
+    (field) => field.kind === 'combo' && field.combo,
+  );
+}
+
+/**
+ * The newest records of every class the resource's fields reference. Several
+ * fields often target one class (tasks reference CandidateProfile three
+ * times), so each class is read once.
+ */
+function addReferenceReads(
+  plan: SmrtCollectionReadPlan,
+  resource: AdminResource,
+): void {
+  for (const [, reference] of referenceFieldEntries(resource)) {
+    const className = reference.className as string;
+    if (!workspaceResourceReadable(className)) continue;
+    const where = workspaceResourceWhere(className);
+    // Label keys are often sensitive fields (CandidateProfile.name), which
+    // SMRT refuses to ORDER BY. Fetch by a neutral column and sort the
+    // rendered labels instead.
+    plan[referenceReadKey(className)] = {
+      className,
+      options: {
+        ...(Object.keys(where).length ? { where } : {}),
+        orderBy: 'updated_at DESC',
+        limit: 1000,
+      },
+    };
+  }
+}
+
+function addComboReads(
+  plan: SmrtCollectionReadPlan,
+  resource: AdminResource,
+): void {
+  for (const field of comboFields(resource)) {
+    const combo = field.combo as ComboFieldConfig;
+    if (!workspaceResourceReadable(combo.className)) continue;
+    plan[comboReadKey(combo)] = {
+      className: combo.className,
+      options: {
+        where: workspaceResourceWhere(combo.className),
+        orderBy: `${combo.labelKey} ASC`,
+        limit: 1000,
+      },
+    };
+  }
+}
+
+function referenceOptionsFromReads(
+  resource: AdminResource,
+  records: OptionRecordsByRead,
+): ReferenceOptionsByField {
+  return Object.fromEntries(
+    referenceFieldEntries(resource).map(([field, reference]) => [
+      field.key,
+      referenceOptionsFromRecords(
+        reference,
+        records[referenceReadKey(reference.className as string)] ?? [],
+        field.combo,
+      ),
+    ]),
+  );
+}
+
+function comboOptionsFromReads(
+  resource: AdminResource,
+  records: OptionRecordsByRead,
+): ComboOptionsByField {
+  return Object.fromEntries(
+    comboFields(resource).map((field) => {
+      const combo = field.combo as ComboFieldConfig;
+      return [
+        field.key,
+        [...comboRecordLabels(combo, records[comboReadKey(combo)] ?? [])]
+          .map(([record, label]) => ({
+            fieldKey: field.key,
+            label,
+            value: String(record[combo.valueKey ?? 'id'] ?? record.id ?? ''),
+          }))
+          .filter((option) => option.label && option.value),
+      ];
+    }),
+  );
+}
+
+export interface AdminFormOptions {
+  comboOptions: ComboOptionsByField;
+  referenceOptions: ReferenceOptionsByField;
+}
+
+/**
+ * Picker options for the create/edit forms of one or more resources, read as
+ * one bounded plan: at most `ADMIN_OPTION_READ_CONCURRENCY` lists in flight,
+ * and a read that several resources share runs once.
+ */
+export async function listAdminFormOptions(
+  resources: readonly AdminResource[],
+): Promise<AdminFormOptions[]> {
+  const plan: SmrtCollectionReadPlan = {};
+  for (const resource of resources) {
+    addComboReads(plan, resource);
+    addReferenceReads(plan, resource);
+  }
+  const records = await readOptionPlan(plan);
+  return resources.map((resource) => ({
+    comboOptions: comboOptionsFromReads(resource, records),
+    referenceOptions: referenceOptionsFromReads(resource, records),
+  }));
+}
+
+/** Reference picker options for one resource; see `listAdminFormOptions`. */
 export async function listReferenceOptions(
   resource: AdminResource,
 ): Promise<ReferenceOptionsByField> {
-  const entries = referenceFieldEntries(resource);
-  const recordsByClass = new Map<string, Promise<AdminRecord[]>>();
-  for (const [, reference] of entries) {
-    const className = reference.className as string;
-    if (recordsByClass.has(className)) continue;
-    recordsByClass.set(
-      className,
-      (async () => {
-        if (!workspaceResourceReadable(className)) return [];
-        const collection = await getCollection(className);
-        // Label keys are often sensitive fields (CandidateProfile.name), which
-        // SMRT refuses to ORDER BY. Fetch by a neutral column and sort the
-        // rendered labels instead.
-        const records = (await collection.list({
-          ...(Object.keys(workspaceResourceWhere(className)).length
-            ? { where: workspaceResourceWhere(className) }
-            : {}),
-          orderBy: 'updated_at DESC',
-          limit: 1000,
-        })) as SmrtObject[];
-        return records.map(serializeRecord);
-      })(),
-    );
-  }
-  return Object.fromEntries(
-    await Promise.all(
-      entries.map(
-        async ([field, reference]) =>
-          [
-            field.key,
-            referenceOptionsFromRecords(
-              reference,
-              await (recordsByClass.get(
-                reference.className as string,
-              ) as Promise<AdminRecord[]>),
-              field.combo,
-            ),
-          ] as const,
-      ),
-    ),
-  );
+  const plan: SmrtCollectionReadPlan = {};
+  addReferenceReads(plan, resource);
+  return referenceOptionsFromReads(resource, await readOptionPlan(plan));
 }
 
 /**
@@ -385,20 +494,18 @@ export async function listPageReferenceOptions(
     }
     idsByClass.set(className, ids);
   }
-  const recordsByClass = new Map(
-    await Promise.all(
-      [...idsByClass].map(async ([className, ids]) => {
-        if (ids.size === 0 || !workspaceResourceReadable(className))
-          return [className, [] as AdminRecord[]] as const;
-        const collection = await getCollection(className);
-        const found = (await collection.list({
-          where: { 'id in': [...ids], ...workspaceResourceWhere(className) },
-          limit: ids.size,
-        })) as SmrtObject[];
-        return [className, found.map(serializeRecord)] as const;
-      }),
-    ),
-  );
+  const plan: SmrtCollectionReadPlan = {};
+  for (const [className, ids] of idsByClass) {
+    if (ids.size === 0 || !workspaceResourceReadable(className)) continue;
+    plan[referenceReadKey(className)] = {
+      className,
+      options: {
+        where: { 'id in': [...ids], ...workspaceResourceWhere(className) },
+        limit: ids.size,
+      },
+    };
+  }
+  const recordsByRead = await readOptionPlan(plan);
   return Object.fromEntries(
     entries.map(([field, reference]) => {
       const ids = new Set(
@@ -407,42 +514,20 @@ export async function listPageReferenceOptions(
           .filter(Boolean),
       );
       const referenced = (
-        recordsByClass.get(reference.className as string) ?? []
+        recordsByRead[referenceReadKey(reference.className as string)] ?? []
       ).filter((record) => ids.has(stringRecordValue(record.id)));
       return [field.key, referenceOptionsFromRecords(reference, referenced)];
     }),
   );
 }
 
+/** Combo picker options for one resource; see `listAdminFormOptions`. */
 export async function listComboOptions(
   resource: AdminResource,
 ): Promise<ComboOptionsByField> {
-  const entries = await Promise.all(
-    resource.fields
-      .filter((field) => field.kind === 'combo' && field.combo)
-      .map(async (field) => {
-        const combo = field.combo as ComboFieldConfig;
-        if (!workspaceResourceReadable(combo.className))
-          return [field.key, []] as const;
-        const collection = await getCollection(combo.className);
-        const records = await collection.list({
-          where: workspaceResourceWhere(combo.className),
-          orderBy: `${combo.labelKey} ASC`,
-          limit: 1000,
-        });
-        return [
-          field.key,
-          [...comboRecordLabels(combo, records.map(serializeRecord))]
-            .map(([record, label]) => ({
-              fieldKey: field.key,
-              label,
-              value: String(record[combo.valueKey ?? 'id'] ?? record.id ?? ''),
-            }))
-            .filter((option) => option.label && option.value),
-        ] as const;
-      }),
-  );
-  return Object.fromEntries(entries);
+  const plan: SmrtCollectionReadPlan = {};
+  addComboReads(plan, resource);
+  return comboOptionsFromReads(resource, await readOptionPlan(plan));
 }
 
 export async function countAdminRecords(): Promise<Record<string, number>> {
