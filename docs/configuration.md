@@ -326,8 +326,10 @@ pages, and the `--smrt-*` theme variables for the workspace. Repeat the
 selector so it wins over the built-in values:
 
 ```css
-:root:root { --accent: #0b5; }
-:root:root[data-color-scheme="dark"] { --accent: #5e9; }
+:root:root,
+:root [data-theme][data-theme] { --accent: #0b5; --smrt-color-primary: #0b5; }
+:root:root[data-color-scheme="dark"],
+:root[data-color-scheme="dark"] [data-theme][data-theme] { --accent: #5e9; --smrt-color-primary: #5e9; }
 ```
 
 ### Account export and deletion

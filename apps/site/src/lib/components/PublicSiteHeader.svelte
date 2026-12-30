@@ -27,7 +27,7 @@ const shell = $derived(
 // The centre belongs to the page's own actions when it has any.
 const brand = $derived(!center && shell?.brand?.logo ? shell.brand : null);
 </script>
-<header class="site-header" class:branded={brand}>
+<header class="site-header" class:branded={brand} class:crowded={brand && actions}>
   <nav aria-label="Main navigation">
     {#if showAccount}<a href={signedIn ? '/admin' : '/login?next=%2Fshortlist'} aria-label={signedIn ? 'Your workspace' : 'Sign in'} title={signedIn ? 'Your workspace' : 'Sign in'}><User size={22} aria-hidden="true" /></a>{/if}
     <a href={signedIn ? '/admin/tasks' : '/shortlist'} aria-label={signedIn ? 'Tasks' : 'Shortlist'} title={signedIn ? 'Tasks' : 'Shortlist'}><Heart size={22} aria-hidden="true" /></a>
@@ -35,7 +35,7 @@ const brand = $derived(!center && shell?.brand?.logo ? shell.brand : null);
   </nav>
   {#if brand}
     <a class="logo" href="/" aria-label={`${shell?.appName ?? 'Site'}, home`}>
-      <img class="wide" class:on-light={brand.logoOnDark} src={brand.logo} alt="" />
+      <img class="wide on-light" class:only={!brand.logoOnDark} src={brand.logo} alt="" />
       {#if brand.logoOnDark}<img class="wide on-dark" src={brand.logoOnDark} alt="" />{/if}
       <img class="small" src={brand.favicon ?? brand.logo} alt="" />
     </a>
@@ -64,13 +64,27 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .logo .small { display:none; height:36px; }
 .logo .on-dark { display:none; }
 :global(:root[data-color-scheme='dark']) .logo .on-dark { display:block; }
-:global(:root[data-color-scheme='dark']) .logo .on-light { display:none; }
+:global(:root[data-color-scheme='dark']) .logo .on-light:not(.only) { display:none; }
 @media(max-width:48rem) {
   .site-header.branded { grid-template-rows:44px; }
 }
 @media(max-width:32rem) {
   .site-header.branded .logo .wide { display:none; }
   .site-header.branded .logo .small { display:block; }
+}
+@media(max-width:22rem) {
+  .site-header.crowded .logo { display:none; }
+}
+/* The workspace header is two rows tall on phones, so the logo gets its own. */
+@media(max-width:48rem) {
+  :global(.smrt-admin-shell) .site-header.branded { grid-template-rows:44px 56px; }
+  :global(.smrt-admin-shell) .site-header.branded .logo { display:inline-flex; grid-column:1 / -1; grid-row:2; justify-self:center; }
+}
+@media(max-width:32rem) {
+  :global(.smrt-admin-shell) .site-header.branded .logo .small { display:none; }
+  :global(.smrt-admin-shell) .site-header.branded .logo .on-light { display:block; }
+  :global(:root[data-color-scheme='dark'] .smrt-admin-shell) .site-header.branded .logo .on-light:not(.only) { display:none; }
+  :global(:root[data-color-scheme='dark'] .smrt-admin-shell) .site-header.branded .logo .on-dark { display:block; }
 }
 @media print { .site-header { display:none; } }
 </style>
