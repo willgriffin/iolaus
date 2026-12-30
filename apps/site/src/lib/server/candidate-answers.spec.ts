@@ -6,6 +6,7 @@ import {
   loadApplicationAnswersEditorState,
   normalizeAnswerLabel,
   profileFactForLabel,
+  profileFactsWithLinks,
   reusableAnswersFromLibrary,
   seedApplicationAnswers,
   seedApplicationAnswersFromCandidateProfile,
@@ -470,6 +471,7 @@ describe('describeApplicationAnswersBody', () => {
 describe('seedApplicationAnswersFromCandidateProfile', () => {
   beforeEach(() => {
     mocks.collections.clear();
+    mocks.collections.set('CandidateProfileLink', { records: [] });
   });
 
   it('fills only missing answers on the given application and leaves other applications untouched', async () => {
@@ -632,6 +634,7 @@ describe('seedApplicationAnswersFromCandidateProfile', () => {
 describe('loadApplicationAnswersEditorState', () => {
   beforeEach(() => {
     mocks.collections.clear();
+    mocks.collections.set('CandidateProfileLink', { records: [] });
   });
 
   it('labels each field with its source: profile-prefilled, application, or missing', async () => {
@@ -854,5 +857,172 @@ describe('candidate answer library privacy surface', () => {
         (resource: { className: string }) => resource.className,
       ),
     ).not.toContain('CandidateAnswer');
+  });
+});
+
+describe('profile link records as LinkedIn and GitHub facts (#438)', () => {
+  const blank = {
+    email: '',
+    firstName: '',
+    fullName: '',
+    githubUrl: '',
+    lastName: '',
+    linkedinUrl: '',
+    location: '',
+    phone: '',
+    workAuthorization: '',
+  };
+  const linkSchema = greenhouseSchema([
+    {
+      id: 'q_linkedin',
+      label: 'LinkedIn Profile',
+      required: true,
+      type: 'input_text',
+    },
+    { id: 'q_github', label: 'GitHub', required: true, type: 'input_text' },
+  ]);
+  const subject = {
+    profileId: 'profile-1',
+    tenantId: 'tenant-1',
+    userId: 'user-1',
+  };
+
+  beforeEach(() => {
+    mocks.collections.clear();
+    mocks.collections.set('CandidateAnswer', { records: [] });
+    mocks.collections.set('CandidateProfile', {
+      records: [{ active: true, name: 'Example Candidate' }],
+    });
+    mocks.collections.set('CandidateProfileLink', {
+      records: [
+        {
+          href: 'https://github.com/example-candidate',
+          id: 'link-2',
+          label: 'GitHub',
+          sortOrder: 2,
+        },
+        {
+          href: 'https://www.linkedin.com/in/example-candidate',
+          id: 'link-1',
+          label: 'LinkedIn',
+          sortOrder: 1,
+        },
+        {
+          href: 'https://example.com/portfolio',
+          id: 'link-3',
+          label: 'LinkedIn',
+          sortOrder: 0,
+        },
+      ],
+    });
+  });
+
+  it('fills a blank fact from a link on that provider’s host only', () => {
+    expect(
+      profileFactsWithLinks(blank, [
+        { href: 'https://example.com/linkedin', label: 'LinkedIn' },
+        { href: 'javascript:alert(1)', label: 'GitHub' },
+        { href: 'https://github.com/second', id: 'b', sortOrder: 2 },
+        { href: 'https://github.com/first', id: 'a', sortOrder: 1 },
+      ]),
+    ).toEqual({ ...blank, githubUrl: 'https://github.com/first' });
+  });
+
+  it('uses only links the résumé header shows', () => {
+    expect(
+      profileFactsWithLinks(
+        blank,
+        [
+          {
+            href: 'https://github.com/hidden-old',
+            sortOrder: 0,
+            useOnResume: false,
+          },
+          {
+            href: 'https://www.linkedin.com/in/other-key',
+            profileKey: 'contract',
+            sortOrder: 0,
+          },
+          { href: 'https://github.com/current', sortOrder: 1 },
+        ],
+        'default',
+      ),
+    ).toEqual({ ...blank, githubUrl: 'https://github.com/current' });
+  });
+
+  it('keeps the profile’s own field when it is set', () => {
+    expect(
+      profileFactsWithLinks(
+        { ...blank, githubUrl: 'https://github.com/from-profile' },
+        [{ href: 'https://github.com/from-link' }],
+      ).githubUrl,
+    ).toBe('https://github.com/from-profile');
+  });
+
+  it('pre-fills the application’s answers from the link records', async () => {
+    const application: Record<string, unknown> = {
+      id: 'app-1',
+      requiredAnswersJson: '{}',
+      requiredQuestionsJson: schemaJson(linkSchema),
+    };
+
+    const result = await seedApplicationAnswersFromCandidateProfile(
+      application,
+      subject,
+    );
+
+    expect(result.seeded).toBe(2);
+    expect(JSON.parse(String(application.requiredAnswersJson))).toEqual({
+      q_github: 'https://github.com/example-candidate',
+      q_linkedin: 'https://www.linkedin.com/in/example-candidate',
+    });
+  });
+
+  it('shows the links as profile-prefilled in the answers editor', async () => {
+    const state = await loadApplicationAnswersEditorState(
+      {
+        requiredAnswersJson: '{}',
+        requiredQuestionsJson: schemaJson(linkSchema),
+      },
+      subject,
+    );
+
+    expect(
+      state.questions.map((question) => [
+        question.id,
+        question.value,
+        question.source,
+      ]),
+    ).toEqual([
+      [
+        'q_linkedin',
+        'https://www.linkedin.com/in/example-candidate',
+        'profile',
+      ],
+      ['q_github', 'https://github.com/example-candidate', 'profile'],
+    ]);
+  });
+
+  it('reads only the selected profile’s links', async () => {
+    mocks.collections.set('CandidateProfileLink', {
+      records: [
+        {
+          candidateProfileId: 'profile-2',
+          href: 'https://github.com/other-profile',
+        },
+        { href: 'https://github.com/other-user', ownerUserId: 'user-2' },
+      ],
+    });
+    const application: Record<string, unknown> = {
+      requiredAnswersJson: '{}',
+      requiredQuestionsJson: schemaJson(linkSchema),
+    };
+
+    const result = await seedApplicationAnswersFromCandidateProfile(
+      application,
+      subject,
+    );
+
+    expect(result.seeded).toBe(0);
   });
 });
