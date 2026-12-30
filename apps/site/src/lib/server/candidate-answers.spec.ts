@@ -637,6 +637,107 @@ describe('loadApplicationAnswersEditorState', () => {
     mocks.collections.set('CandidateProfileLink', { records: [] });
   });
 
+  it('gives each question its control, and keeps unreadable stored answers visible', async () => {
+    mocks.collections.set('CandidateProfile', {
+      records: [
+        {
+          active: true,
+          email: 'fictional@example.invalid',
+          profileKey: 'default',
+        },
+      ],
+    });
+    mocks.collections.set('CandidateAnswer', { records: [] });
+    const question = (id: string, type: string, extra = {}) => ({
+      id,
+      label: `Fictional ${id}`,
+      required: true,
+      type,
+      ...extra,
+    });
+    const options = [
+      { label: 'Fictional one', value: '1' },
+      { label: 'Fictional two', value: '2' },
+    ];
+
+    const state = await loadApplicationAnswersEditorState(
+      {
+        requiredAnswersJson: JSON.stringify({
+          choice_off: 'Fictional three',
+          choice_ok: 'fictional two',
+          lines: 'Fictional first line\nFictional second line',
+          yn_free: 'Fictional prose answer',
+          yn_typed: 'yes',
+        }),
+        requiredQuestionsJson: JSON.stringify({
+          ats: 'ashby',
+          boardToken: 'fictional',
+          fetchedAt: '2026-10-01T00:00:00.000Z',
+          jobId: '1',
+          questions: [
+            question('yn_typed', 'Boolean'),
+            question('yn_free', 'Boolean'),
+            question('yn_unset', 'Boolean'),
+            question('choice_ok', 'ValueSelect', { options }),
+            question('choice_off', 'ValueSelect', { options }),
+            question('lines', 'String'),
+            { ...question('mail', 'Email'), label: 'Email' },
+            question('long', 'LongText'),
+          ],
+        }),
+      },
+      candidateSubject,
+    );
+
+    const byId = Object.fromEntries(
+      state.questions.map((entry) => [entry.id, entry]),
+    );
+    // Free-text yes is shown as the canonical value; stored JSON is untouched.
+    expect(byId.yn_typed).toMatchObject({
+      control: 'yes_no',
+      rememberedByDefault: true,
+      storedValue: 'yes',
+      value: 'Yes',
+    });
+    // Prose on a yes/no question stays visible as text, never as unset.
+    expect(byId.yn_free).toMatchObject({
+      control: 'long_text',
+      value: 'Fictional prose answer',
+    });
+    expect(byId.yn_unset).toMatchObject({
+      answered: false,
+      control: 'yes_no',
+      value: '',
+    });
+    expect(byId.choice_ok).toMatchObject({
+      control: 'choice',
+      options: ['Fictional one', 'Fictional two'],
+      rememberedByDefault: false,
+      value: 'Fictional two',
+    });
+    expect(byId.choice_off).toMatchObject({
+      control: 'long_text',
+      options: [],
+      value: 'Fictional three',
+    });
+    expect(byId.lines.control).toBe('long_text');
+    // A profile suggestion is shown but is not an answer until it is saved,
+    // and a question the profile answers is never remembered by default.
+    expect(byId.mail).toMatchObject({
+      answered: false,
+      control: 'email',
+      rememberedByDefault: false,
+      source: 'profile',
+      suggested: true,
+      value: 'fictional@example.invalid',
+    });
+    expect(byId.long).toMatchObject({
+      control: 'long_text',
+      rememberedByDefault: false,
+      suggested: false,
+    });
+  });
+
   it('labels each field with its source: profile-prefilled, application, or missing', async () => {
     mocks.collections.set('CandidateProfile', {
       records: [

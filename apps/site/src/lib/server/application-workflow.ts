@@ -27,12 +27,18 @@ import { getAppConfig, isSharedHosted } from './app-config.js';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import {
+  atsQuestionEditing,
+  canonicalAnswerValue,
+  isShortAnswerControl,
+} from './ats/question-control.js';
+import {
   isApplicationPastSubmission,
   parseRequiredAnswers,
   summarizeApplicationFormAnswers,
 } from './auto-submit-eligibility.js';
 import {
   normalizeAnswerLabel,
+  profileFactForLabel,
   resolveLibraryProfileKey,
   reusableAnswerLabelKey,
 } from './candidate-answers.js';
@@ -558,15 +564,21 @@ export async function recordApplicationFormAnswers(
     (q) => !isAtsFileQuestion(schema.ats, q.type),
   );
   const knownQuestionIds = new Set(schemaQuestions.map((q) => q.id));
+  const questionById = new Map(schemaQuestions.map((q) => [q.id, q]));
 
   const answers = parseRequiredAnswers(application.requiredAnswersJson);
   const submittedValues = new Map<string, string>();
+  // Questions whose stored answer this request changed to a new value.
+  const changedQuestionIds = new Set<string>();
   let saved = 0;
   for (const [field, raw] of form.entries()) {
     if (!field.startsWith('answer:')) continue;
     const questionId = field.slice('answer:'.length);
-    if (!knownQuestionIds.has(questionId)) continue;
-    const value = stringValue(raw);
+    const question = questionById.get(questionId);
+    if (!question) continue;
+    // One stored value per meaning: Yes or No on a yes/no question, the
+    // form's own label on a choice.
+    const value = canonicalAnswerValue(schema.ats, question, stringValue(raw));
     submittedValues.set(questionId, value);
     // The review editor prefills every field with the stored answer, so a
     // blank submission is a deliberate clearing of that answer — never a
@@ -581,6 +593,7 @@ export async function recordApplicationFormAnswers(
     }
     if (answers[questionId] !== value) {
       answers[questionId] = value;
+      changedQuestionIds.add(questionId);
       saved += 1;
     }
   }
@@ -596,6 +609,26 @@ export async function recordApplicationFormAnswers(
       stringValue(submittedValues.get(questionId) || answers[questionId])
     ) {
       reuseQuestionIds.add(questionId);
+    }
+  }
+
+  // The answers editor remembers short answers by default (#447): a short
+  // text, email or yes/no answer the user just changed is kept for future
+  // applications without a tick. Never a question a profile fact answers,
+  // because a library copy would outrank the profile from then on; and never
+  // long text or a choice, which need the explicit `reuse:` request above.
+  if (stringValue(form.get('rememberShortAnswers')) === 'on') {
+    for (const questionId of changedQuestionIds) {
+      const question = questionById.get(questionId);
+      if (
+        question &&
+        isShortAnswerControl(
+          atsQuestionEditing(schema.ats, question).control,
+        ) &&
+        !profileFactForLabel(question.label)
+      ) {
+        reuseQuestionIds.add(questionId);
+      }
     }
   }
 

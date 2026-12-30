@@ -28,107 +28,223 @@ function answersApplicationId(project: string): string {
   return id;
 }
 
-async function fieldValues(page: Page): Promise<Record<string, string>> {
-  const editor = page.getByRole('form', {
-    name: 'Application answers editor',
-  });
+const editor = (page: Page) =>
+  page.getByRole('group', { name: 'Application answers' });
+const field = (page: Page, label: string) =>
+  editor(page).locator('.answers-fields > li').filter({ hasText: label });
+const savedState = (page: Page, label: string) =>
+  field(page, label).getByRole('status');
+const decision = (page: Page) =>
+  page.getByRole('form', { name: 'Review decision' });
+const approve = (page: Page) =>
+  decision(page).getByRole('button', { name: 'Approve application' });
+
+async function openAnswers(page: Page): Promise<void> {
+  await page
+    .getByRole('navigation', { name: 'Application materials' })
+    .getByRole('button', { name: 'Q&A', exact: true })
+    .click();
+  await expect(editor(page)).toBeVisible();
+}
+
+async function textValues(page: Page): Promise<Record<string, string>> {
   return {
-    colour: await editor.getByLabel('Fictional favourite colour').inputValue(),
-    notes: await editor.getByLabel('Fictional notes').inputValue(),
-    shape: await editor.getByLabel('Fictional favourite shape').inputValue(),
+    colour: await editor(page)
+      .getByLabel('Fictional favourite colour')
+      .inputValue(),
+    notes: await editor(page).getByLabel('Fictional notes').inputValue(),
+    shape: await editor(page)
+      .getByLabel('Fictional favourite shape')
+      .inputValue(),
   };
 }
 
-async function saveAnswers(page: Page): Promise<void> {
-  const saved = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' &&
-      response.url().includes('provideAnswers'),
-  );
-  // The page reloads its data once the action result is applied; the form is
-  // only settled after that.
-  const reloaded = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'GET' &&
-      response.url().includes('__data.json'),
-  );
-  await page.getByRole('button', { name: 'Save answers' }).click();
-  expect((await saved).ok()).toBe(true);
-  expect((await reloaded).ok()).toBe(true);
-}
-
-// Saving one answer must leave every other field showing its stored value,
-// with no reload: a field that goes blank would be read as a deliberate
-// clearing by the next save and delete that answer.
-for (const arrival of ['a direct load', 'in-app navigation'] as const) {
-  test(`saving one answer keeps the other fields filled after ${arrival}`, async ({
-    page,
-  }, testInfo) => {
-    const id = answersApplicationId(testInfo.project.name);
-    if (arrival === 'a direct load') {
-      await page.goto(`/admin/applications/${id}`);
-    } else {
-      // Arrive by a client-side navigation, so the page is rendered in the
-      // browser instead of from the server's markup.
-      // The marker is lost on a full page load, so it proves the navigation
-      // stayed in the browser. A click before the router has started does a
-      // full load; try again until the router handles it.
-      await expect(async () => {
-        await page.goto('/admin/applications');
-        await page.evaluate((href) => {
-          (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
-            true;
-          const link = document.createElement('a');
-          link.href = href;
-          link.textContent = 'Fictional answers application';
-          document.body.prepend(link);
-          link.click();
-        }, `/admin/applications/${id}`);
-        await expect(page).toHaveURL(
-          new RegExp(`/admin/applications/${id}/?$`),
-        );
-        expect(
-          await page.evaluate(
-            () =>
-              (window as unknown as { fictionalMarker?: boolean })
-                .fictionalMarker === true,
-          ),
-        ).toBe(true);
-      }).toPass({ timeout: 20_000 });
-    }
-    await page
-      .getByRole('navigation', { name: 'Application materials' })
-      .getByRole('button', { name: 'Q&A', exact: true })
-      .click();
-
-    const before = await fieldValues(page);
-    expect(before.shape).toBe('Fictional hexagon');
-    expect(before.notes).toBe('Fictional stored notes.');
-
-    const edited = `Fictional ${arrival} ${Date.now()}`;
-    await page.getByLabel('Fictional favourite colour').fill(edited);
-    // A reuse tick is a one-time request: it must not stay set for the next
-    // save.
-    const reuse = page.locator('input[name="reuse:fictional_shape"]');
-    await reuse.check();
-    await saveAnswers(page);
-    await expect
-      .poll(() => fieldValues(page))
-      .toEqual({
-        ...before,
-        colour: edited,
-      });
-    await expect(reuse).not.toBeChecked();
-
-    // A second save with nothing changed stores nothing and clears nothing.
-    await saveAnswers(page);
-    expect(await fieldValues(page)).toEqual({ ...before, colour: edited });
-
-    await page.reload();
-    await page
-      .getByRole('navigation', { name: 'Application materials' })
-      .getByRole('button', { name: 'Q&A', exact: true })
-      .click();
-    expect(await fieldValues(page)).toEqual({ ...before, colour: edited });
+// The answer fields each save request carries.
+function recordSaves(page: Page): string[][] {
+  const saves: string[][] = [];
+  page.on('request', (request) => {
+    if (
+      request.method() !== 'POST' ||
+      !request.url().includes('provideAnswers')
+    )
+      return;
+    saves.push(
+      [...(request.postData() ?? '').matchAll(/name="(answer:[^"]+)"/g)].map(
+        (match) => match[1],
+      ),
+    );
   });
+  return saves;
 }
+
+test('each kind of question has its own control, saves on its own, and unblocks approval', async ({
+  page,
+}, testInfo) => {
+  const id = answersApplicationId(testInfo.project.name);
+  await page.goto(`/admin/applications/${id}`);
+  await openAnswers(page);
+  const saves = recordSaves(page);
+
+  // No save button, no instructions for an agent, no checkbox per question.
+  await expect(page.getByRole('button', { name: 'Save answers' })).toHaveCount(
+    0,
+  );
+  await expect(
+    editor(page).getByText('Answers save as you go.', { exact: false }),
+  ).toBeVisible();
+  await expect(
+    editor(page).getByRole('link', { name: 'Manage saved answers' }),
+  ).toHaveAttribute('href', '/admin/onboarding#saved-answers');
+
+  // Controls follow the stored question type.
+  const colour = editor(page).getByLabel('Fictional favourite colour');
+  const notes = editor(page).getByLabel('Fictional notes');
+  const contact = editor(page).getByLabel('Fictional contact address');
+  const size = editor(page).getByLabel('Fictional size');
+  const agreement = editor(page).getByRole('radiogroup', {
+    name: 'Fictional agreement',
+  });
+  expect(await colour.evaluate((node) => node.tagName)).toBe('INPUT');
+  expect(await notes.evaluate((node) => node.tagName)).toBe('TEXTAREA');
+  await expect(contact).toHaveAttribute('type', 'email');
+  expect(await size.evaluate((node) => node.tagName)).toBe('SELECT');
+  await expect(agreement.getByRole('radio')).toHaveCount(2);
+
+  // Start from a known state, whatever an earlier attempt left behind.
+  if ((await size.inputValue()) !== '') {
+    await size.selectOption('');
+    await expect(savedState(page, 'Fictional size')).toHaveText('Saved');
+  }
+  if (await agreement.getByRole('button', { name: 'Clear' }).isVisible()) {
+    // Either a stored answer (a save follows) or a suggestion remembered
+    // from another application (nothing to save).
+    await agreement.getByRole('button', { name: 'Clear' }).click();
+    await expect(
+      agreement.getByRole('radio', { name: 'Yes' }),
+    ).not.toBeChecked();
+  }
+  await expect(
+    editor(page).locator('.answer-state[data-state="saving"]'),
+  ).toHaveCount(0);
+  saves.length = 0;
+
+  // A required answer is missing: approval is unavailable and the question
+  // is named, with a link to it.
+  const missing = decision(page).getByRole('group', {
+    name: 'Required answers missing',
+  });
+  await expect(missing.getByRole('listitem')).toHaveText(['Fictional size']);
+  await expect(approve(page)).toBeDisabled();
+  await missing.getByRole('button', { name: 'Fictional size' }).click();
+  await expect(size).toBeFocused();
+
+  // Choosing an option saves that field alone and unblocks approval.
+  await size.selectOption('Fictional medium');
+  await expect(savedState(page, 'Fictional size')).toHaveText('Saved');
+  expect(saves).toEqual([['answer:fictional_size']]);
+  await expect(missing).toHaveCount(0);
+  await expect(approve(page)).toBeEnabled();
+  // Nothing is sent for the user here, and the panel says so.
+  await expect(decision(page)).toContainText(
+    "you submit on the employer's site",
+  );
+
+  // Yes / No is a choice, and an optional one can be cleared again.
+  await agreement.getByRole('radio', { name: 'Yes' }).check();
+  await expect(savedState(page, 'Fictional agreement')).toHaveText('Saved');
+  expect(saves.at(-1)).toEqual(['answer:fictional_agree']);
+
+  // A failed save says so, keeps what was typed, and can be retried.
+  const address = `fictional-${Date.now()}@example.invalid`;
+  await page.route('**/*provideAnswers*', (route) => route.abort(), {
+    times: 1,
+  });
+  await contact.fill(address);
+  await contact.blur();
+  await expect(savedState(page, 'Fictional contact address')).toContainText(
+    'Not saved',
+  );
+  await expect(contact).toHaveValue(address);
+  await field(page, 'Fictional contact address')
+    .getByRole('button', { name: 'Try again' })
+    .click();
+  await expect(savedState(page, 'Fictional contact address')).toHaveText(
+    'Saved',
+  );
+
+  // Editing one text answer sends that one alone; the others keep theirs.
+  const before = await textValues(page);
+  const edited = `Fictional colour ${Date.now()}`;
+  saves.length = 0;
+  await colour.fill(edited);
+  await colour.blur();
+  await expect(savedState(page, 'Fictional favourite colour')).toHaveText(
+    'Saved',
+  );
+  expect(saves).toEqual([['answer:fictional_colour']]);
+  expect(await textValues(page)).toEqual({ ...before, colour: edited });
+
+  // Leaving a field unchanged sends nothing.
+  await notes.focus();
+  await notes.blur();
+  await colour.focus();
+  await colour.blur();
+  expect(saves).toHaveLength(1);
+
+  // Everything is stored: a reload shows the same answers.
+  await page.reload();
+  await openAnswers(page);
+  expect(await textValues(page)).toEqual({ ...before, colour: edited });
+  await expect(size).toHaveValue('Fictional medium');
+  await expect(agreement.getByRole('radio', { name: 'Yes' })).toBeChecked();
+  await expect(contact).toHaveValue(address);
+  await expect(approve(page)).toBeEnabled();
+});
+
+// The page rendered in the browser (in-app navigation) must behave like the
+// one rendered from the server's markup: saving one answer leaves every other
+// field showing its stored value.
+test('saving one answer keeps the other fields filled after in-app navigation', async ({
+  page,
+}, testInfo) => {
+  const id = answersApplicationId(testInfo.project.name);
+  // The marker is lost on a full page load, so it proves the navigation
+  // stayed in the browser. A click before the router has started does a full
+  // load; try again until the router handles it.
+  await expect(async () => {
+    await page.goto('/admin/applications');
+    await page.evaluate((href) => {
+      (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
+        true;
+      const link = document.createElement('a');
+      link.href = href;
+      link.textContent = 'Fictional answers application';
+      document.body.prepend(link);
+      link.click();
+    }, `/admin/applications/${id}`);
+    await expect(page).toHaveURL(new RegExp(`/admin/applications/${id}/?$`));
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { fictionalMarker?: boolean })
+            .fictionalMarker === true,
+      ),
+    ).toBe(true);
+  }).toPass({ timeout: 20_000 });
+  await openAnswers(page);
+
+  const before = await textValues(page);
+  expect(before.notes).toBe('Fictional stored notes.');
+  const edited = `Fictional shape ${Date.now()}`;
+  const shape = editor(page).getByLabel('Fictional favourite shape');
+  await shape.fill(edited);
+  await shape.blur();
+  await expect(savedState(page, 'Fictional favourite shape')).toHaveText(
+    'Saved',
+  );
+  expect(await textValues(page)).toEqual({ ...before, shape: edited });
+
+  await page.reload();
+  await openAnswers(page);
+  expect(await textValues(page)).toEqual({ ...before, shape: edited });
+});

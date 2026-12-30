@@ -388,6 +388,7 @@ function matchesUrl(schema: AtsFormSchema, applyUrl: string): boolean {
 
 export const ashbySubmitter: AtsSubmitter = {
   ats: 'ashby',
+  liveSubmission: false,
   supports(detectionType: string): boolean {
     return stringValue(detectionType).toLowerCase() === 'ashby';
   },

@@ -437,7 +437,7 @@ test('owner prepares a draft with a selected resume and a tailored reviewable pa
   }));
   expect(width.content).toBeLessThanOrEqual(width.viewport + 1);
   await expect(
-    page.getByRole('button', { name: 'Approve final submission', exact: true }),
+    page.getByRole('button', { name: 'Approve application', exact: true }),
   ).toBeVisible();
   await screenshot(page, testInfo, '06-tailored-package-reviewable-unapproved');
   await testInfo.attach('bounded applying-readiness outcomes', {

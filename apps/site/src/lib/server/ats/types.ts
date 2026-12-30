@@ -8,6 +8,25 @@
 
 export type FetchLike = typeof fetch;
 
+/** One choice a question offers. */
+export interface AtsFormOption {
+  /** What the applicant sees. Stored answers hold this text. */
+  label: string;
+  /** What the form posts for this choice. */
+  value: string;
+}
+
+/**
+ * How a question is answered, when the form's own type does not say. Lever's
+ * type is a page class, not an input kind, so its adapter records this.
+ */
+export type AtsQuestionControl =
+  | 'choice'
+  | 'email'
+  | 'long_text'
+  | 'text'
+  | 'yes_no';
+
 /** A single required (or optional) question on an ATS application form. */
 export interface AtsFormQuestion {
   /** The ATS field id/name used when posting (e.g. `first_name`, `question_4`). */
@@ -16,6 +35,14 @@ export interface AtsFormQuestion {
   required: boolean;
   /** ATS-reported input type, e.g. `input_text`, `textarea`, `multi_value_single_select`. */
   type: string;
+  /**
+   * The choices of a single-choice question, recorded when the form is
+   * fetched. Absent on schemas stored before options were recorded and on
+   * forms whose options the adapter cannot read.
+   */
+  options?: AtsFormOption[];
+  /** The input kind, where the adapter can tell it apart from `type`. */
+  control?: AtsQuestionControl;
 }
 
 /** The persisted form schema fetched during packet generation. */
@@ -79,6 +106,11 @@ export interface AtsBuildPayloadInput {
 
 export interface AtsSubmitter {
   readonly ats: string;
+  /**
+   * True only when `submit` can send a real application. False while the
+   * adapter's submission is an uncertified stub that refuses.
+   */
+  readonly liveSubmission: boolean;
   /** True when this adapter handles the given `detectJobBoard()` type. */
   supports(detectionType: string): boolean;
   /**

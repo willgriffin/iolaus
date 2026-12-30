@@ -25,6 +25,7 @@
 import type {
   AtsBuildPayloadInput,
   AtsFetchSchemaInput,
+  AtsFormOption,
   AtsFormQuestion,
   AtsFormSchema,
   AtsSubmissionPayload,
@@ -95,6 +96,56 @@ const QUESTION_BLOCK_RE = /<li class="application-question([^"]*)"/g;
 const LABEL_RE = /class="application-label[^"]*"[^>]*>([\s\S]*?)<\/div>/;
 const FIELD_NAME_RE = /<(?:input|textarea|select)\b[^>]*\bname="([^"]+)"/i;
 
+const INPUT_TAG_RE = /<input\b[^>]*>/gi;
+
+function attribute(tag: string, name: string): string {
+  const match = tag.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
+  return match ? decodeEntities(match[1]).trim() : '';
+}
+
+/**
+ * The input kind of one question block, read from its markup, because the
+ * block's class modifier (`type`) does not say. Radios and a select are a
+ * single choice with their options; checkboxes can take several values and
+ * are left without a control, as is anything not recognised.
+ */
+function blockControl(
+  block: string,
+): Pick<AtsFormQuestion, 'control' | 'options'> {
+  const inputs = [...block.matchAll(INPUT_TAG_RE)].map((match) => match[0]);
+  const kinds = new Set(
+    inputs.map((tag) => attribute(tag, 'type').toLowerCase() || 'text'),
+  );
+  if (kinds.has('checkbox') || kinds.has('file')) return {};
+  if (kinds.has('radio')) {
+    const options = inputs
+      .filter((tag) => attribute(tag, 'type').toLowerCase() === 'radio')
+      .map((tag) => attribute(tag, 'value'))
+      .filter(Boolean)
+      .map((value) => ({ label: value, value }));
+    return options.length > 0 ? { control: 'choice', options } : {};
+  }
+  const select = block.match(/<select\b[\s\S]*?<\/select>/i);
+  if (select) {
+    const options: AtsFormOption[] = [];
+    for (const match of select[0].matchAll(
+      /<option\b([^>]*)>([\s\S]*?)<\/option>/gi,
+    )) {
+      const value = attribute(`<option ${match[1]}>`, 'value');
+      const label = decodeEntities(match[2].replace(/<[^>]+>/g, ''))
+        .replace(/\s+/g, ' ')
+        .trim();
+      // The empty first entry is the "select one" prompt, not a choice.
+      if (value && label) options.push({ label, value });
+    }
+    return options.length > 0 ? { control: 'choice', options } : {};
+  }
+  if (/<textarea\b/i.test(block)) return { control: 'long_text' };
+  if (kinds.size === 1 && kinds.has('email')) return { control: 'email' };
+  if (kinds.size === 1 && kinds.has('text')) return { control: 'text' };
+  return {};
+}
+
 function questionLabel(block: string): string {
   const match = block.match(LABEL_RE);
   if (!match) return '';
@@ -139,6 +190,7 @@ export function extractLeverQuestions(html: unknown): AtsFormQuestion[] | null {
       // A `required` marker (`<span class="required">`) inside this block.
       required: /class="required"/.test(block),
       type: starts[i].type || 'text',
+      ...blockControl(block),
     });
   }
   return questions;
@@ -234,6 +286,7 @@ function matchesUrl(schema: AtsFormSchema, applyUrl: string): boolean {
 
 export const leverSubmitter: AtsSubmitter = {
   ats: 'lever',
+  liveSubmission: false,
   supports(detectionType: string): boolean {
     return stringValue(detectionType).toLowerCase() === 'lever';
   },

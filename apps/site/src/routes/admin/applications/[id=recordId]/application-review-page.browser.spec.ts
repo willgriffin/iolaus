@@ -31,12 +31,7 @@ it('shows the recorded approval and submission controls after an enhanced approv
       questions: [],
       reusableAnswerCount: 0,
     },
-    autoSubmit: {
-      ats: '',
-      hasSchema: false,
-      requiredQuestions: [],
-      missingRequiredAnswers: [],
-    },
+    liveSubmissionAvailable: false,
     comments: [],
     company: { name: 'Acme' },
     finalApprovalMaterialsCurrent: false,
