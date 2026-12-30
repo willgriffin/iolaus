@@ -145,9 +145,9 @@ function addRole() {
     <p class="eyebrow">Private setup</p>
     <h1>Choose what can be safely reused.</h1>
     <p>
-      Your profile stays in your private workspace. You are asked when a fact is
-      missing, and a role-specific answer is never treated as reusable unless
-      you explicitly save it.
+      Your profile is private unless you publish it. You are asked when a fact
+      is missing, and a role-specific answer is never treated as reusable
+      unless you explicitly save it.
     </p>
     <p><a href="/admin/career/import">Upload a resume PDF to prefill your experience</a></p>
   </header>
@@ -278,7 +278,7 @@ function addRole() {
 
     <section>
       <h2>Resume source</h2>
-      <p>Select an existing resume asset, or save this setup and add one later. Resume files stay in your private workspace.</p>
+      <p>Select an existing resume asset, or save this setup and add one later. Resume files are private unless you publish them.</p>
       <label>Resume asset
         <select name="resumeAssetId">
           <option value="">Choose later</option>

@@ -22,7 +22,7 @@ let { data, form } = $props();
         Enter the email address you were invited with and we will send you a
         sign-in link.
       {:else}
-        Sign in to continue.
+        Continue to your workspace.
       {/if}
     </p>
     {#if data.magicLink}

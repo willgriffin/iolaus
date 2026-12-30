@@ -9,6 +9,7 @@ describe('search plugin description', () => {
 
   it('carries the configured app name, escaped', async () => {
     vi.stubEnv('SMRT_RUNTIME_PROFILE', 'self-hosted');
+    vi.stubEnv('SMRT_APP_ID', 'example-jobs');
     vi.stubEnv('IOLAUS_WORKSPACE_MODE', 'shared');
     vi.stubEnv('IOLAUS_PUBLIC_SEARCH_ENABLED', 'true');
     vi.stubEnv('IOLAUS_APP_NAME', 'Jobs & <Co>');
