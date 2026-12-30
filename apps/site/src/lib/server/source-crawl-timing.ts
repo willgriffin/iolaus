@@ -54,9 +54,13 @@ export const SOURCE_CRAWL_TIMING_COUNTERS = [
   'companyDiscoveriesSkipped',
   /** Postings that took a complete company's id from earlier in the crawl. */
   'companyRecordsReused',
-  /** Pinned lock connections the crawl opened. One, when all goes well. */
+  /**
+   * Pinned lock connections the crawl opened. One for a crawl that never
+   * stalls; one more after each stall or discarded session; one per posting
+   * when the crawl had no slot to hold one.
+   */
   'lockSessionsOpened',
-  /** Of those, the ones opened because the one before was discarded. */
+  /** Sessions dropped because their lock state was not known. */
   'lockSessionsReplaced',
 ] as const;
 

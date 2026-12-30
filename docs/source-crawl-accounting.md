@@ -440,23 +440,32 @@ needs locks, and takes and releases each posting's locks on it:
   `pg_advisory_unlock` per identity, and the timeout reset. The posting's own
   reads and writes use the pool as before.
 - A session is reused only while its lock state is known. If a lock statement
-  fails, or an unlock does not report the lock released, the session is
-  discarded: destroying the connection drops every lock it held. The next
-  posting opens a fresh session. A session whose connection was lost between
-  postings is replaced the same way.
-- Every exit from the crawl drops the session: a normal end, an error, an
-  abort and the time limit.
-- A held session takes one pool connection for the length of the crawl, and
-  the crawl works on a second. Only as many crawls in one process hold a
-  session as the pool can serve two connections each
-  (`crawlLockSessionCapacity`: two with the default pool of five). A crawl
-  beyond that takes a session per posting, as before.
+  fails, an unlock fails, or an unlock does not report the lock released, the
+  session is discarded: destroying the connection drops every lock it held.
+  The posting's own result, or its own error, stands; the discard is counted
+  in `lockSessionsReplaced`. The next posting opens a fresh session.
+- A connection that was lost between postings is replaced before use when the
+  driver has seen the loss. When it has not, the first statement fails before
+  any lock is asked for, and the posting is tried once more on a fresh
+  session. A connection that hangs without an error is not detected here; the
+  crawl stalls until its caller's time limit.
+- The session is held between postings, not across a stall. After
+  `CRAWL_LOCK_SESSION_IDLE_MS` (five seconds) without a posting it is
+  released and the next posting opens another. A crawl stuck in a fetch, and
+  one that never returns to its caller, therefore keeps no connection.
+- A crawl that ends drops the session at once: a normal end, an error, an
+  abort and a time limit it stops for.
+- A held session takes one pool connection while the crawl works on others.
+  Only as many crawls in one process hold a session as the pool can serve two
+  connections each (`crawlLockSessionCapacity`: two with the default pool of
+  five, none with a pool under three). A crawl beyond that takes a session
+  per posting, as before.
 - A dry run, SQLite, and an adapter without pinned sessions are unchanged.
 
 The timing counts `lockSessionsOpened` and `lockSessionsReplaced`, and the
-`lockSession` phase holds the time spent opening them, so a crawl shows what a
-connection costs: one open for a healthy crawl, and one per posting when a
-crawl had to fall back.
+`lockSession` phase holds the time spent taking those sessions from the pool.
+A crawl that never stalls opens one. Where the pool has no idle connection to
+hand over, that time is the cost of opening a connection.
 
 ## Deployment monitor
 

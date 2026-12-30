@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   crawlLockSessionCapacity,
   createCrawlIdentityLocks,
@@ -242,10 +242,201 @@ describe('the identity lock session of one crawl', () => {
     expect(second.opened[2].released).toBe(true);
   });
 
-  it('leaves room for a working connection beside every held session', () => {
+  it('holds no session where the pool cannot spare a second connection', async () => {
     expect(crawlLockSessionCapacity(5)).toBe(2);
     expect(crawlLockSessionCapacity(8)).toBe(3);
-    expect(crawlLockSessionCapacity(2)).toBe(1);
-    expect(crawlLockSessionCapacity(1)).toBe(1);
+    expect(crawlLockSessionCapacity(3)).toBe(1);
+    expect(crawlLockSessionCapacity(2)).toBe(0);
+    expect(crawlLockSessionCapacity(1)).toBe(0);
+
+    const { acquire, opened } = sessions();
+    const locks = createCrawlIdentityLocks({ acquire, capacity: 0 });
+    await locks.run(['a'], async () => undefined);
+    await locks.run(['b'], async () => undefined);
+    expect(opened.map((session) => session.released)).toEqual([true, true]);
+    await locks.close();
+  });
+
+  it('gives the session back after a stall and opens another for the next posting', async () => {
+    vi.useFakeTimers();
+    try {
+      const { acquire, opened } = sessions();
+      const timer = createSourceCrawlTimer();
+      const locks = createCrawlIdentityLocks({
+        acquire,
+        capacity: 1,
+        idleMs: 5_000,
+        timer,
+      });
+      const other = sessions();
+      const waiting = createCrawlIdentityLocks({
+        acquire: other.acquire,
+        capacity: 1,
+      });
+
+      await locks.run(['a'], async () => undefined);
+      await vi.advanceTimersByTimeAsync(4_999);
+      // Still inside the idle allowance: the next posting reuses it.
+      await locks.run(['b'], async () => undefined);
+      expect(opened).toHaveLength(1);
+      expect(opened[0].released).toBe(false);
+
+      // The crawl stalls, or never comes back. Nobody calls close().
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(opened[0].released).toBe(true);
+      // Its slot is free for another crawl.
+      await waiting.run(['z'], async () => undefined);
+      expect(other.opened[0].released).toBe(false);
+      await waiting.close();
+
+      await locks.run(['c'], async () => undefined);
+      expect(opened).toHaveLength(2);
+      expect(timer.snapshot().counts).toMatchObject({
+        lockSessionsOpened: 2,
+        lockSessionsReplaced: 0,
+      });
+      await locks.close();
+      expect(opened[1].released).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not give the session back while a posting holds its locks', async () => {
+    vi.useFakeTimers();
+    try {
+      const { acquire, opened } = sessions();
+      const locks = createCrawlIdentityLocks({ acquire, idleMs: 5_000 });
+      await locks.run(['a'], async () => undefined);
+      await locks.run(['b'], async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(opened[0].released).toBe(false);
+      });
+      expect(opened).toHaveLength(1);
+      await locks.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries once on a fresh session when a kept one fails before any lock is asked for', async () => {
+    let dead = false;
+    const { acquire, opened } = sessions({
+      answer: (sql) => {
+        if (dead && sql.includes('set_config')) {
+          dead = false;
+          throw new Error('Session connection was lost');
+        }
+        return undefined;
+      },
+    });
+    const timer = createSourceCrawlTimer();
+    const locks = createCrawlIdentityLocks({ acquire, timer });
+    await locks.run(['a'], async () => undefined);
+
+    dead = true;
+    let ran = 0;
+    expect(
+      await locks.run(['b'], async () => {
+        ran += 1;
+        return 'done';
+      }),
+    ).toBe('done');
+    expect(ran).toBe(1);
+    expect(opened).toHaveLength(2);
+    expect(opened[0].released).toBe(true);
+    expect(timer.snapshot().counts).toMatchObject({
+      lockSessionsOpened: 2,
+      lockSessionsReplaced: 1,
+    });
+
+    // A session opened for this posting is not retried: the failure is real.
+    dead = true;
+    const fresh = createCrawlIdentityLocks({ acquire });
+    await expect(fresh.run(['c'], async () => 'x')).rejects.toThrow(
+      'connection was lost',
+    );
+    await locks.close();
+    await fresh.close();
+  });
+
+  it('lets the posting’s own error stand when a release fails too, and unlocks what a failed lock left held', async () => {
+    let failUnlock = true;
+    const first = sessions({
+      answer: (sql) => {
+        if (failUnlock && sql.startsWith('SELECT pg_advisory_unlock(')) {
+          failUnlock = false;
+          throw new Error('unlock failed');
+        }
+        return undefined;
+      },
+    });
+    const locks = createCrawlIdentityLocks({ acquire: first.acquire });
+    await expect(
+      locks.run(['a'], async () => {
+        throw new Error('the posting failed');
+      }),
+    ).rejects.toThrow('the posting failed');
+    expect(first.opened[0].released).toBe(true);
+    await locks.close();
+
+    let lockCalls = 0;
+    const second = sessions({
+      answer: (sql) => {
+        if (sql.startsWith('SELECT pg_advisory_lock(')) {
+          lockCalls += 1;
+          if (lockCalls === 2) throw new Error('statement timeout');
+        }
+        return undefined;
+      },
+    });
+    const partial = createCrawlIdentityLocks({ acquire: second.acquire });
+    await expect(partial.run(['a', 'b'], async () => 'x')).rejects.toThrow(
+      'statement timeout',
+    );
+    // The first key was held: it is unlocked, and the session is dropped.
+    expect(
+      second.opened[0].statements.filter((sql) => sql.startsWith(UNLOCK)),
+    ).toEqual([`${UNLOCK} ["a"]`]);
+    expect(second.opened[0].released).toBe(true);
+    await partial.close();
+  });
+
+  it('frees its slot whatever happens to the session, and takes one per posting once closed', async () => {
+    const broken = sessions();
+    let failRelease = true;
+    const locks = createCrawlIdentityLocks({
+      acquire: async () => {
+        const session = await broken.acquire();
+        return {
+          ...session,
+          release: async () => {
+            await session.release();
+            if (failRelease) {
+              failRelease = false;
+              throw new Error('release failed');
+            }
+          },
+        };
+      },
+      capacity: 1,
+    });
+    await locks.run(['a'], async () => undefined);
+    await locks.close();
+
+    // The slot is free: another crawl holds a session.
+    const next = sessions();
+    const other = createCrawlIdentityLocks({
+      acquire: next.acquire,
+      capacity: 1,
+    });
+    await other.run(['b'], async () => undefined);
+    expect(next.opened[0].released).toBe(false);
+    await other.close();
+
+    // A posting after close still gets its locks, on a session of its own.
+    await locks.run(['c'], async () => undefined);
+    expect(broken.opened).toHaveLength(2);
+    expect(broken.opened[1].released).toBe(true);
   });
 });

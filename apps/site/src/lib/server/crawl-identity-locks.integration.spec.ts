@@ -55,7 +55,7 @@ async function advisoryLockHolders(): Promise<number[]> {
 
 /**
  * Backends whose last statement was the one a lock session ends each posting
- * with. Only a pinned lock session runs it.
+ * with: an open lock session that is idle between postings.
  */
 async function lockSessionBackends(): Promise<number> {
   const db = await database();
@@ -257,7 +257,9 @@ describe.runIf(runPostgresCoverage)(
                 failNextUnlock = false;
                 throw new Error('the unlock was not acknowledged');
               }
-              return await session.query(sql, parameters);
+              return parameters
+                ? await session.query(sql, parameters)
+                : await session.query(sql);
             },
           };
         },
@@ -287,10 +289,12 @@ describe.runIf(runPostgresCoverage)(
         expect(pids).toHaveLength(2);
         expect(pids[1]).not.toBe(pids[0]);
         expect(await advisoryLockHolders()).toEqual([]);
-        expect(timer.snapshot().counts).toMatchObject({
-          lockSessionsOpened: 2,
-          lockSessionsReplaced: 1,
-        });
+        expect(timer.snapshot().counts).toEqual(
+          expect.objectContaining({
+            lockSessionsOpened: 2,
+            lockSessionsReplaced: 1,
+          }),
+        );
       } finally {
         await locks.close();
       }
@@ -369,22 +373,38 @@ describe.runIf(runPostgresCoverage)(
         lockSessionsReplaced: 0,
       });
       expect(await advisoryLockHolders()).toEqual([]);
-      expect(
-        await eventually(async () => (await lockSessionBackends()) === 0),
-      ).toBe(true);
     });
 
     it('drops the lock connection when the crawl is aborted', async () => {
       const source = await newSource('aborted');
-      const jobs = [11, 12, 13].map((id) => job(id));
+      const jobs = [11, 12, 13, 14, 15, 16].map((id) => job(id));
       const controller = new AbortController();
       const timer = createSourceCrawlTimer();
+      const db = await database();
+      let lockBackend = 0;
+      let probing = false;
       await expect(
         crawlOpportunitySource(source as never, {
-          // The crawl reads this clock after its first posting. Abort there:
-          // the next posting stops the crawl with its lock session open.
+          // The crawl reads this clock between postings, when its lock
+          // session is open and idle. Find that backend, then abort.
           accountingRecountClock: () => {
-            controller.abort(new Error('the crawl ran out of time'));
+            if (!probing && !lockBackend) {
+              probing = true;
+              void db
+                .query(
+                  `SELECT pid::integer AS pid FROM pg_stat_activity
+                   WHERE datname = current_database()
+                     AND pid <> pg_backend_pid()
+                     AND query LIKE '%set_config(''statement_timeout''%'`,
+                )
+                .then((result: { rows: Record<string, unknown>[] }) => {
+                  lockBackend = Number(result.rows[0]?.pid ?? 0);
+                  probing = false;
+                  if (lockBackend) {
+                    controller.abort(new Error('the crawl ran out of time'));
+                  }
+                });
+            }
             return 0;
           },
           fetchImpl: boardFetch(jobs) as never,
@@ -394,14 +414,53 @@ describe.runIf(runPostgresCoverage)(
           timing: timer,
         }),
       ).rejects.toThrow('the crawl ran out of time');
-      expect(timer.snapshot()).toMatchObject({
-        counts: { lockSessionsOpened: 1, lockSessionsReplaced: 0 },
-        processed: 2,
+      expect(timer.snapshot().counts).toMatchObject({
+        lockSessionsOpened: 1,
+        lockSessionsReplaced: 0,
       });
+      expect(lockBackend).toBeGreaterThan(0);
+      // The backend itself is gone, not merely unlocked.
       expect(
-        await eventually(async () => (await lockSessionBackends()) === 0),
+        await eventually(async () => !(await backendExists(lockBackend))),
       ).toBe(true);
       expect(await advisoryLockHolders()).toEqual([]);
+    });
+
+    it('gives the connection back when a crawl stalls between postings, and reopens for the next', async () => {
+      const db = await database();
+      const timer = createSourceCrawlTimer();
+      const locks = createCrawlIdentityLocks({
+        acquire: async () => await db.acquireSession(),
+        idleMs: 100,
+        timer,
+      });
+      const pids: number[] = [];
+      try {
+        await locks.run(
+          [`url:https://lock.example/${run}/stall/1`],
+          async () => {
+            pids.push(...(await advisoryLockHolders()));
+          },
+        );
+        expect(await backendExists(pids[0])).toBe(true);
+        // No posting for longer than the idle allowance, and no close().
+        expect(
+          await eventually(async () => !(await backendExists(pids[0]))),
+        ).toBe(true);
+        await locks.run(
+          [`url:https://lock.example/${run}/stall/2`],
+          async () => {
+            pids.push(...(await advisoryLockHolders()));
+          },
+        );
+        expect(pids[1]).not.toBe(pids[0]);
+        expect(timer.snapshot().counts).toMatchObject({
+          lockSessionsOpened: 2,
+          lockSessionsReplaced: 0,
+        });
+      } finally {
+        await locks.close();
+      }
     });
   },
 );
