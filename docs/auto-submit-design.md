@@ -210,7 +210,9 @@ answers the user explicitly marked "save for reuse".
   email, phone, location, work authorization, LinkedIn, GitHub); library
   answers match by the exact normalized label saved with them. Label
   normalization percent-encodes all punctuation, including suffixes, so labels
-  that differ in any symbol never collide. No fuzzy matching, no inference: unknown or
+  that differ in any symbol never collide. A blank LinkedIn or GitHub profile
+  field falls back to the profile's link records (the links the résumé header
+  shows), and only to a link whose host is that provider's. No fuzzy matching, no inference: unknown or
   role-specific questions stay unanswered and become the only collection
   prompts.
   Legacy rows stay compatible by deriving the same canonical key from their

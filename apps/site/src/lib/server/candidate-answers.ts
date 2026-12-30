@@ -15,6 +15,7 @@
 //   explicitly saved for reuse is reused.
 
 import { createHash } from 'node:crypto';
+import { providerForLink } from '$lib/profile-link-catalog';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import type { AtsFormSchema } from './ats/types.js';
 import { parseRequiredAnswers } from './auto-submit-eligibility.js';
@@ -213,6 +214,76 @@ export function candidateProfileFacts(
   };
 }
 
+const EMPTY_PROFILE_FACTS: CandidateProfileFacts = {
+  firstName: '',
+  lastName: '',
+  fullName: '',
+  email: '',
+  phone: '',
+  location: '',
+  workAuthorization: '',
+  linkedinUrl: '',
+  githubUrl: '',
+};
+
+const LINK_FACT_BY_PROVIDER: Record<string, 'githubUrl' | 'linkedinUrl'> = {
+  github: 'githubUrl',
+  linkedin: 'linkedinUrl',
+};
+
+/**
+ * Fill a blank LinkedIn or GitHub fact from the profile's link records, the
+ * store the résumé header reads (#438). A link counts only when its host is
+ * that provider's, so nothing is guessed from a label. The profile's own
+ * field wins when it is set, and the first link in the profile's order wins
+ * among several.
+ */
+export function profileFactsWithLinks(
+  facts: CandidateProfileFacts,
+  links: readonly Record<string, unknown>[],
+): CandidateProfileFacts {
+  const filled = { ...facts };
+  const ordered = [...links].sort(
+    (left, right) =>
+      (Number(left.sortOrder) || 0) - (Number(right.sortOrder) || 0) ||
+      stringValue(left.id).localeCompare(stringValue(right.id)),
+  );
+  for (const link of ordered) {
+    const href = stringValue(link.href);
+    if (!/^https?:\/\//i.test(href)) continue;
+    const provider = providerForLink({ href });
+    const fact = provider ? LINK_FACT_BY_PROVIDER[provider.id] : undefined;
+    if (fact && !filled[fact]) filled[fact] = href;
+  }
+  return filled;
+}
+
+/**
+ * The seedable facts of the subject's profile, with link records read only
+ * when a link fact is blank on the profile itself.
+ */
+async function loadCandidateProfileFacts(
+  profile: Record<string, unknown> | null,
+  scope: Required<CandidateOnboardingSubject>,
+): Promise<CandidateProfileFacts> {
+  if (!profile) return { ...EMPTY_PROFILE_FACTS };
+  const facts = candidateProfileFacts(profile);
+  if (facts.linkedinUrl && facts.githubUrl) return facts;
+  const links = (await getCollection('CandidateProfileLink')) as unknown as {
+    list: (
+      options?: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>[]>;
+  };
+  return profileFactsWithLinks(
+    facts,
+    await links.list({
+      limit: 1000,
+      orderBy: 'id ASC',
+      where: candidateAnswerScope(scope),
+    }),
+  );
+}
+
 /** Map a normalized question label to a profile fact, or null when unmapped. */
 export function profileFactForLabel(label: unknown): ProfileFactKey | null {
   return profileSeedIndex.get(normalizeAnswerLabel(label)) ?? null;
@@ -316,19 +387,7 @@ export async function seedApplicationAnswersFromCandidateProfile(
 
   const result = seedApplicationAnswers({
     schema,
-    facts: profile
-      ? candidateProfileFacts(profile)
-      : {
-          firstName: '',
-          lastName: '',
-          fullName: '',
-          email: '',
-          phone: '',
-          location: '',
-          workAuthorization: '',
-          linkedinUrl: '',
-          githubUrl: '',
-        },
+    facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: parseRequiredAnswers(application.requiredAnswersJson),
   });
@@ -549,19 +608,7 @@ export async function loadApplicationAnswersEditorState(
   // stored yet.
   const seed = seedApplicationAnswers({
     schema,
-    facts: profile
-      ? candidateProfileFacts(profile)
-      : {
-          firstName: '',
-          lastName: '',
-          fullName: '',
-          email: '',
-          phone: '',
-          location: '',
-          workAuthorization: '',
-          linkedinUrl: '',
-          githubUrl: '',
-        },
+    facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: {},
   });
