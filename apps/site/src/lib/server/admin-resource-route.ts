@@ -72,7 +72,16 @@ import {
   isOpportunityIntelligenceEnqueueError,
 } from './opportunity-intelligence-job';
 import { loadCurrentOpportunityResumeFitReviewProjections } from './opportunity-resume-fit-review-projection.js';
-import { loadCurrentOpportunityReviewOverlays } from './opportunity-review-overlay.js';
+import {
+  loadCurrentOpportunityReviewOverlays,
+  type OpportunityReviewOverlay,
+} from './opportunity-review-overlay.js';
+import {
+  type OwnOpportunityReviewValues,
+  ownReviewValues,
+  projectOwnOpportunityReview,
+  resolveReviewSubmission,
+} from './opportunity-review-projection.js';
 import { opportunityWithSourceContent } from './opportunity-source-content';
 import { loadCurrentSourceEligibilityProjections } from './opportunity-source-eligibility-projection.js';
 import { sweepInactiveSourceOpportunities } from './opportunity-sweep';
@@ -390,7 +399,9 @@ export async function attachOpportunityDiscoveryContext(
     const application = byOpportunity.get(record.id);
     return [
       {
-        ...record,
+        // The list and triage show the signed-in user's review, never the
+        // shared row's review columns.
+        ...projectOwnOpportunityReview(record, reviewOverlays.get(record.id)),
         discoveryMatchStatus: match.status,
         discoveryMatchScore: match.score,
         discoveryMatchReasons: match.reasons,
@@ -697,8 +708,16 @@ export async function attachOpportunityContext(
     const screening = record.id
       ? screeningProjections.get(record.id)
       : undefined;
+    const ownReview = record.id
+      ? ((reviewOverlays.get(record.id) as
+          | OpportunityReviewOverlay
+          | undefined) ?? null)
+      : null;
     const relatedRecord = {
-      ...record,
+      // With a verified subject the review fields are that user's own review.
+      // Without one (the edit form) the row is left as stored, so a private
+      // review can never be saved back onto the shared row.
+      ...(subject ? projectOwnOpportunityReview(record, ownReview) : record),
       // This is an intentionally small, source-current projection. It is
       // absent until a verified candidate profile has one; the UI renders that
       // state as "unknown" and never falls back to another user's assessment.
@@ -1821,16 +1840,88 @@ export async function reviewOpportunityAction(
     locals,
     'reviewOpportunity',
     workspaceWorkflowOperation('application.review'),
-    (user) =>
-      updateOpportunityReview({
+    async (user) => {
+      const opportunityId = stringValue(form.get('opportunityId'));
+      const submitted = {
         humanRating: stringValue(form.get('humanRating')),
         humanReviewNotes: stringValue(form.get('humanReviewNotes')),
         humanReviewStatus: lastStringValue(form, 'humanReviewStatus'),
-        opportunityId: stringValue(form.get('opportunityId')),
+      };
+      const baseline = seededReviewBaseline(form);
+      const submittedRating = formRating(submitted.humanRating);
+      if (baseline && submittedRating !== undefined && opportunityId) {
+        // The record page posts what its form was seeded with. Only what the
+        // user changed is applied over their current decision, so an
+        // untouched or stale form never replaces it (#436).
+        const current = ownReviewValues(
+          (
+            await loadCurrentOpportunityReviewOverlays({
+              opportunityIds: [opportunityId],
+              subject,
+            })
+          ).get(opportunityId),
+        );
+        const { changed, values } = resolveReviewSubmission({
+          baseline,
+          current,
+          submitted: {
+            ...submitted,
+            humanRating: submittedRating,
+            humanReviewStatus: submitted.humanReviewStatus || 'needs_input',
+          },
+        });
+        if (!changed) {
+          return {
+            ...current,
+            message: 'No change to save.',
+            opportunityId,
+            unchanged: true,
+          };
+        }
+        return await updateOpportunityReview({
+          humanRating: values.humanRating ?? '',
+          humanReviewNotes: values.humanReviewNotes,
+          humanReviewStatus: values.humanReviewStatus,
+          opportunityId,
+          subject,
+          user,
+        });
+      }
+      return await updateOpportunityReview({
+        ...submitted,
+        opportunityId,
         subject,
         user,
-      }),
+      });
+    },
   );
+}
+
+/** A form rating: a number, null for blank, or undefined when not a rating. */
+function formRating(value: string): number | null | undefined {
+  if (!value) return null;
+  const rating = Number(value);
+  return Number.isInteger(rating) && rating >= 1 && rating <= 10
+    ? rating
+    : undefined;
+}
+
+/**
+ * The review values a form says it was seeded with, or null for a caller that
+ * posts none (triage decisions, which always state the review they mean).
+ */
+function seededReviewBaseline(
+  form: FormData,
+): OwnOpportunityReviewValues | null {
+  if (!form.has('baseHumanReviewStatus')) return null;
+  const rating = formRating(stringValue(form.get('baseHumanRating')));
+  if (rating === undefined) return null;
+  return {
+    humanRating: rating,
+    humanReviewNotes: stringValue(form.get('baseHumanReviewNotes')),
+    humanReviewStatus:
+      stringValue(form.get('baseHumanReviewStatus')) || 'needs_input',
+  };
 }
 
 export async function bulkReviewOpportunitiesAction(
@@ -2098,8 +2189,8 @@ export async function acceptOpportunityAction(
     locals,
     'acceptOpportunity',
     acceptOpportunityOperations,
-    (user) =>
-      acceptOpportunityForApplication({
+    async (user) => {
+      const result = await acceptOpportunityForApplication({
         opportunityId: stringValue(form.get('opportunityId')),
         preflightOverrideReason: stringValue(
           form.get('preflightOverrideReason'),
@@ -2107,8 +2198,26 @@ export async function acceptOpportunityAction(
         reason: stringValue(form.get('humanReviewNotes')),
         subject,
         user,
-      }),
+      });
+      // Either result shape names the application. The page shows the
+      // message with a link to it (#436).
+      const applicationId = acceptedApplicationId(result);
+      return applicationId
+        ? { ...result, applicationId, message: 'Application started.' }
+        : result;
+    },
   );
+}
+
+function acceptedApplicationId(result: unknown): string {
+  if (!result || typeof result !== 'object') return '';
+  const record = result as { applicationId?: unknown; task?: unknown };
+  if (typeof record.applicationId === 'string' && record.applicationId)
+    return record.applicationId;
+  const task = record.task as { applicationId?: unknown } | null | undefined;
+  return task && typeof task.applicationId === 'string'
+    ? task.applicationId
+    : '';
 }
 
 /**
