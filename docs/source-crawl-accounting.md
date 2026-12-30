@@ -106,6 +106,12 @@ rebuilt at once when a posting fails, when a posting is created, at the end of
 the crawl, and by every path that fails, times out or recovers a crawl, so a
 crawl that has ended always shows exact counters.
 
+Database migration also builds a plain index on the crawl column
+(`idx_source_crawl_items_source_crawl_id`) for the statements that select a
+crawl's attempts without an attempt key: the read of pending attempts when a
+crawl is re-entered, the terminal updates of a failed, timed-out or reaped
+crawl, and the operator repairs. The partial attempt index cannot serve them.
+
 Database migration installs a partial unique attempt index so legacy rows with
 empty attempt keys remain readable, plus validated outcome vocabulary and
 outcome/opportunity-reference constraints. Check both guards with:

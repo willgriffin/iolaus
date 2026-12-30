@@ -87,6 +87,14 @@ const OPPORTUNITY_QUERY_INDEXES = [
     statement: `CREATE INDEX CONCURRENTLY idx_opportunities_external_id_hash
       ON opportunities USING hash (external_id)`,
   },
+  // The recovery and failure paths of a crawl select its attempts by crawl
+  // alone. The attempt index is partial (it leaves out blank attempt keys), so
+  // those statements cannot use it and would read the whole table.
+  {
+    name: 'idx_source_crawl_items_source_crawl_id',
+    statement: `CREATE INDEX CONCURRENTLY idx_source_crawl_items_source_crawl_id
+      ON source_crawl_items (source_crawl_id)`,
+  },
 ] as const;
 
 export { OPPORTUNITY_TABLE_PAGE_SIZE } from '$lib/admin/resource-shell';
