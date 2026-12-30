@@ -233,7 +233,14 @@ uses the dedicated command. Local SQLite onboarding is unchanged.
 
 The pinned global application migration lock remains held through schema,
 data and final verification. The released SQL adapter owns pinned sessions and
-cleans their advisory locks on release. MigrationTracker remains the schema
+cleans their advisory locks on release. A migration that finds the lock taken
+asks for it again every second, for up to two minutes, and is idle in between:
+a migration waiting inside one blocking lock statement holds a snapshot, and
+a concurrent index build in the migration it is waiting for then waits on
+that snapshot until its own lock timeout. Check
+it against a disposable local database with
+`pnpm --filter @willgriffin/iolaus-site test:migration-lock:db`.
+MigrationTracker remains the schema
 history authority and the explicit maintenance window retains NULL-equal index
 semantics. Schema compatibility and ancillary guard helpers run as named native
 operations, not shell commands recorded as schema migrations. Released integrity
