@@ -6,6 +6,10 @@ import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getDatabase } from '@happyvertical/sql';
 import { chromium } from '@playwright/test';
+import {
+  assertServerKeepsIdleConnections,
+  serverKeepAliveEnvironment,
+} from './server-keep-alive.js';
 
 const databaseUrl = new URL(
   process.env.HOSTED_SMOKE_DATABASE_URL ?? 'invalid:',
@@ -44,6 +48,7 @@ for (const key of [
   if (process.env[key]) environment[key] = process.env[key];
 }
 Object.assign(environment, {
+  ...serverKeepAliveEnvironment,
   DATABASE_URL: databaseUrl.href,
   HOST: '127.0.0.1',
   PORT: String(port),
@@ -276,12 +281,17 @@ try {
       attempt < 100 && server.exitCode === null;
       attempt++
     ) {
+      let response: Response | undefined;
       try {
-        ready = (
-          await fetch(`${origin}/live`, { signal: AbortSignal.timeout(500) })
-        ).ok;
+        response = await fetch(`${origin}/live`, {
+          signal: AbortSignal.timeout(500),
+        });
       } catch {}
-      if (ready) break;
+      if (response?.ok) {
+        assertServerKeepsIdleConnections(response);
+        ready = true;
+        break;
+      }
       await delay(100);
     }
     assert(ready, 'Built shared-mode server did not start.');
