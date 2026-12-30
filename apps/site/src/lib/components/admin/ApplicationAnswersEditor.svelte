@@ -129,6 +129,8 @@ const pending = new Set<string>();
 // before the failure, so what is stored is unknown: the field is sent again,
 // whatever it shows, until a request for it succeeds.
 const unconfirmed = new Set<string>();
+// Suggestions the user accepted as they stood, by the value accepted.
+const acceptedSuggestion: Record<string, string> = {};
 // The answers in the request now on its way. Until it returns, these are
 // what the server is about to hold, so a later edit is compared with them
 // and not with the older confirmed value.
@@ -186,9 +188,16 @@ async function run(): Promise<void> {
       const value = (values[id] ?? '').trim();
       // A suggestion accepted as it stood is already someone's saved
       // answer or a profile fact: only an answer the user wrote is new.
+      // The acceptance is noted when first sent: a later retry of the same
+      // value is still an accepted suggestion, whatever the page data says
+      // by then.
+      if (value && !stored[id] && value === (suggestion[id] ?? '')) {
+        acceptedSuggestion[id] = value;
+      }
       if (
         questionById.get(id)?.rememberedByDefault &&
-        value !== (suggestion[id] ?? '')
+        value !== (suggestion[id] ?? '') &&
+        value !== acceptedSuggestion[id]
       ) {
         body.set(`rememberShort:${id}`, 'on');
       }
