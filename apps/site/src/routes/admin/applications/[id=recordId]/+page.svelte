@@ -127,11 +127,19 @@ function renderedMaterialBody(material: ReviewMaterial): string {
 // The answers form shows stored values. The default enhanced submit resets
 // the form after a success, which blanks every field whose stored value did
 // not change; the next save would read those blanks as deliberate clearing
-// and delete the answers. Keep what the fields show.
+// and delete the answers. Keep what the fields show. A "save for reuse" tick
+// is a one-time request, so it is cleared once the save succeeded: left
+// ticked, the next save would write the library again.
 const keepFieldValues: SubmitFunction =
   () =>
-  async ({ update }) => {
+  async ({ formElement, result, update }) => {
     await update({ reset: false });
+    if (result.type !== 'success') return;
+    for (const box of formElement.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][name^="reuse:"]',
+    )) {
+      box.checked = false;
+    }
   };
 
 function answerSourceLabel(source: AnswersEditorQuestion['source']): string {

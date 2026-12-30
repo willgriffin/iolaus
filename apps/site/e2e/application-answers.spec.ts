@@ -45,9 +45,16 @@ async function saveAnswers(page: Page): Promise<void> {
       response.request().method() === 'POST' &&
       response.url().includes('provideAnswers'),
   );
+  // The page reloads its data once the action result is applied; the form is
+  // only settled after that.
+  const reloaded = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      response.url().includes('__data.json'),
+  );
   await page.getByRole('button', { name: 'Save answers' }).click();
   expect((await saved).ok()).toBe(true);
-  // The page reloads its data after the action; let that settle.
+  expect((await reloaded).ok()).toBe(true);
   await page.waitForLoadState('networkidle');
 }
 
@@ -65,14 +72,26 @@ for (const arrival of ['a direct load', 'in-app navigation'] as const) {
       // Arrive by a client-side navigation, so the page is rendered in the
       // browser instead of from the server's markup.
       await page.goto('/admin/applications');
+      await page.waitForLoadState('networkidle');
       await page.evaluate((href) => {
+        // Lost on a full page load, so it proves the navigation stayed in
+        // the browser.
+        (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
+          true;
         const link = document.createElement('a');
         link.href = href;
         link.textContent = 'Fictional answers application';
-        document.querySelector('main')?.prepend(link);
+        document.body.prepend(link);
         link.click();
       }, `/admin/applications/${id}`);
       await expect(page).toHaveURL(new RegExp(`/admin/applications/${id}/?$`));
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { fictionalMarker?: boolean })
+              .fictionalMarker === true,
+        ),
+      ).toBe(true);
     }
     await page
       .getByRole('navigation', { name: 'Application materials' })
@@ -85,6 +104,10 @@ for (const arrival of ['a direct load', 'in-app navigation'] as const) {
 
     const edited = `Fictional ${arrival} ${Date.now()}`;
     await page.getByLabel('Fictional favourite colour').fill(edited);
+    // A reuse tick is a one-time request: it must not stay set for the next
+    // save.
+    const reuse = page.locator('input[name="reuse:fictional_shape"]');
+    await reuse.check();
     await saveAnswers(page);
     await expect
       .poll(() => fieldValues(page))
@@ -92,6 +115,7 @@ for (const arrival of ['a direct load', 'in-app navigation'] as const) {
         ...before,
         colour: edited,
       });
+    await expect(reuse).not.toBeChecked();
 
     // A second save with nothing changed stores nothing and clears nothing.
     await saveAnswers(page);
