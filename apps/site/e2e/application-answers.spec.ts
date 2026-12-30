@@ -55,7 +55,6 @@ async function saveAnswers(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Save answers' }).click();
   expect((await saved).ok()).toBe(true);
   expect((await reloaded).ok()).toBe(true);
-  await page.waitForLoadState('networkidle');
 }
 
 // Saving one answer must leave every other field showing its stored value,
@@ -71,27 +70,31 @@ for (const arrival of ['a direct load', 'in-app navigation'] as const) {
     } else {
       // Arrive by a client-side navigation, so the page is rendered in the
       // browser instead of from the server's markup.
-      await page.goto('/admin/applications');
-      await page.waitForLoadState('networkidle');
-      await page.evaluate((href) => {
-        // Lost on a full page load, so it proves the navigation stayed in
-        // the browser.
-        (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
-          true;
-        const link = document.createElement('a');
-        link.href = href;
-        link.textContent = 'Fictional answers application';
-        document.body.prepend(link);
-        link.click();
-      }, `/admin/applications/${id}`);
-      await expect(page).toHaveURL(new RegExp(`/admin/applications/${id}/?$`));
-      expect(
-        await page.evaluate(
-          () =>
-            (window as unknown as { fictionalMarker?: boolean })
-              .fictionalMarker === true,
-        ),
-      ).toBe(true);
+      // The marker is lost on a full page load, so it proves the navigation
+      // stayed in the browser. A click before the router has started does a
+      // full load; try again until the router handles it.
+      await expect(async () => {
+        await page.goto('/admin/applications');
+        await page.evaluate((href) => {
+          (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
+            true;
+          const link = document.createElement('a');
+          link.href = href;
+          link.textContent = 'Fictional answers application';
+          document.body.prepend(link);
+          link.click();
+        }, `/admin/applications/${id}`);
+        await expect(page).toHaveURL(
+          new RegExp(`/admin/applications/${id}/?$`),
+        );
+        expect(
+          await page.evaluate(
+            () =>
+              (window as unknown as { fictionalMarker?: boolean })
+                .fictionalMarker === true,
+          ),
+        ).toBe(true);
+      }).toPass({ timeout: 20_000 });
     }
     await page
       .getByRole('navigation', { name: 'Application materials' })
