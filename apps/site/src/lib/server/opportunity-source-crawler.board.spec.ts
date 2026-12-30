@@ -281,6 +281,205 @@ describe('source crawl timing', () => {
   });
 });
 
+describe('accounting round trips within one crawl', () => {
+  /**
+   * A writer that stores the resolved identities with the intent, as the SQL
+   * writer does, and records every call the crawl makes on it.
+   */
+  function recordingWriter(
+    options: { failIntentFor?: string; onFinalize?: () => void } = {},
+  ) {
+    const calls: { attemptKey: string; method: string; detail?: unknown }[] =
+      [];
+    const outcomes = new Map<string, string>();
+    const note = (method: string, attemptKey: string, detail?: unknown) =>
+      calls.push({ attemptKey, detail, method });
+    const item = (attemptKey: string) => ({
+      id: `item-${attemptKey}`,
+      save: vi.fn(async () => {}),
+    });
+    const writer = {
+      createAttempt: async (input: { attemptKey: string }) => {
+        note('createAttempt', input.attemptKey);
+        outcomes.set(input.attemptKey, 'pending');
+        return item(input.attemptKey);
+      },
+      finalizeAttempt: async (
+        input: { attemptKey: string; outcome: string },
+        finalizeOptions?: { recount?: boolean },
+      ) => {
+        note('finalizeAttempt', input.attemptKey, {
+          outcome: input.outcome,
+          recount: finalizeOptions?.recount,
+        });
+        outcomes.set(input.attemptKey, input.outcome);
+        options.onFinalize?.();
+        return item(input.attemptKey);
+      },
+      prepareAttempt: async (input: { attemptKey: string }) => {
+        note('prepareAttempt', input.attemptKey);
+        return item(input.attemptKey);
+      },
+      preparesWithIntent: true,
+      reconcile: async () => {
+        const count = (outcome: string) =>
+          [...outcomes.values()].filter((value) => value === outcome).length;
+        return {
+          attemptCount: outcomes.size,
+          createdCount: count('created'),
+          duplicateCount: count('duplicate'),
+          failedPersistenceCount: count('failed_persistence'),
+          pendingCount: count('pending'),
+          relistedCount: count('relisted'),
+          reusedCount: count('reused'),
+          skippedCount: count('skipped'),
+          terminalCount: outcomes.size - count('pending'),
+        };
+      },
+      recordPersistenceIntent: async (input: {
+        attemptKey: string;
+        intent: string;
+        prepared?: { detail?: { status?: string } };
+      }) => {
+        note('recordPersistenceIntent', input.attemptKey, {
+          intent: input.intent,
+          prepared: input.prepared?.detail?.status,
+        });
+        if (input.attemptKey === options.failIntentFor) {
+          throw new Error('intent write failed');
+        }
+        return item(input.attemptKey);
+      },
+      recordTerminalIntent: async (input: { attemptKey: string }) => {
+        note('recordTerminalIntent', input.attemptKey);
+        return item(input.attemptKey);
+      },
+      recoverAttempt: async (input: { attemptKey: string }) => {
+        note('recoverAttempt', input.attemptKey);
+        return null;
+      },
+    };
+    const methodsFor = (attemptKey: string) =>
+      calls
+        .filter((call) => call.attemptKey === attemptKey)
+        .map((call) => call.method);
+    const finalizes = () =>
+      calls
+        .filter((call) => call.method === 'finalizeAttempt')
+        .map((call) => call.detail as { outcome: string; recount?: boolean });
+    return { calls, finalizes, methodsFor, writer };
+  }
+
+  it('stores the resolved identities with the intent and does not prepare a posting separately', async () => {
+    collections();
+    const jobs = [1, 2].map((id) => boardJob(id));
+    const first = recordingWriter();
+    await crawl(boardFetch(jobs).fetchImpl, {
+      reconcileSourceBoard: (async () => undefined) as never,
+      sourceCrawlAccounting: first.writer as never,
+    });
+    // A second crawl of the same board finds both postings stored.
+    const second = recordingWriter();
+
+    const summary = await crawl(boardFetch(jobs).fetchImpl, {
+      reconcileSourceBoard: (async () => undefined) as never,
+      sourceCrawlAccounting: second.writer as never,
+    });
+
+    expect(summary).toMatchObject({ candidates: 2, errors: [], reused: 2 });
+    for (const attemptKey of ['1', '2']) {
+      expect(second.methodsFor(attemptKey)).toEqual([
+        'createAttempt',
+        'recordPersistenceIntent',
+        'finalizeAttempt',
+      ]);
+    }
+    expect(
+      second.calls
+        .filter((call) => call.method === 'recordPersistenceIntent')
+        .map((call) => call.detail),
+    ).toEqual([
+      { intent: 'reused', prepared: 'resolved' },
+      { intent: 'reused', prepared: 'resolved' },
+    ]);
+  });
+
+  it('still stores the resolved identities before an in-crawl duplicate', async () => {
+    collections();
+    const recording = recordingWriter();
+
+    const summary = await crawl(
+      boardFetch([boardJob(1), boardJob(1)]).fetchImpl,
+      { sourceCrawlAccounting: recording.writer as never },
+    );
+
+    expect(summary).toMatchObject({ candidates: 2, duplicates: 1 });
+    expect(recording.methodsFor('2')).toEqual([
+      'createAttempt',
+      'prepareAttempt',
+      'recordTerminalIntent',
+      'finalizeAttempt',
+    ]);
+  });
+
+  it('recounts on the first posting and then once per interval', async () => {
+    collections();
+    let clock = 0;
+    // Each posting takes one second of crawl time, and the interval runs
+    // from the end of the last recount.
+    const recording = recordingWriter({
+      onFinalize: () => {
+        clock += 1_000;
+      },
+    });
+
+    await crawl(
+      boardFetch([1, 2, 3, 4, 5, 6, 7].map((id) => boardJob(id))).fetchImpl,
+      {
+        accountingRecountClock: () => clock,
+        sourceCrawlAccounting: recording.writer as never,
+      },
+    );
+
+    expect(recording.finalizes().map((call) => call.recount)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it('recounts at once when a posting fails, whatever the interval', async () => {
+    collections();
+    const recording = recordingWriter({ failIntentFor: '2' });
+
+    const summary = await crawl(
+      boardFetch([1, 2, 3].map((id) => boardJob(id))).fetchImpl,
+      {
+        // The clock never moves, so only the first posting is due a recount.
+        accountingRecountClock: () => 0,
+        sourceCrawlAccounting: recording.writer as never,
+      },
+    );
+
+    expect(summary).toMatchObject({ candidates: 3, failedPersistence: 1 });
+    expect(recording.methodsFor('2')).toEqual([
+      'createAttempt',
+      'recordPersistenceIntent',
+      'recoverAttempt',
+      'finalizeAttempt',
+    ]);
+    expect(recording.finalizes()).toEqual([
+      { outcome: 'created', recount: true },
+      { outcome: 'failed_persistence', recount: true },
+      { outcome: 'created', recount: false },
+    ]);
+  });
+});
+
 describe('company discovery within one crawl', () => {
   const discoveryCounts = (summary: { timing?: { counts: unknown } }) =>
     summary.timing?.counts;

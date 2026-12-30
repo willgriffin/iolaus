@@ -159,4 +159,44 @@ describe('source crawl timer', () => {
     );
     expect(sourceCrawlTimingNote(snapshot)).not.toContain('example.com');
   });
+
+  it('adds each accounting transaction to its step', () => {
+    const timer = createSourceCrawlTimer();
+    timer.recordAccounting('create', {
+      ms: 4.4,
+      statementMs: 2.2,
+      statements: 2,
+    });
+    timer.recordAccounting('create', {
+      ms: 3.4,
+      statementMs: 1.2,
+      statements: 2,
+    });
+    timer.recordAccounting('finalizeRecount', {
+      ms: 6,
+      statementMs: 5,
+      statements: 4,
+    });
+
+    const { accounting } = timer.snapshot();
+
+    expect(accounting.create).toEqual({
+      ms: 8,
+      statementMs: 3,
+      statements: 4,
+      transactions: 2,
+    });
+    expect(accounting.finalizeRecount).toEqual({
+      ms: 6,
+      statementMs: 5,
+      statements: 4,
+      transactions: 1,
+    });
+    expect(accounting.finalize).toEqual({
+      ms: 0,
+      statementMs: 0,
+      statements: 0,
+      transactions: 0,
+    });
+  });
 });
