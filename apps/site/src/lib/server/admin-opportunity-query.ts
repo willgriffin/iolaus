@@ -67,6 +67,26 @@ const OPPORTUNITY_QUERY_INDEXES = [
     statement: `CREATE INDEX CONCURRENTLY idx_applications_opportunity_updated
       ON applications (opportunity_id, updated_at DESC)`,
   },
+  // A source crawl looks every posting up by each of its identities with a
+  // plain equality (`findExistingOpportunity`). Without these the two URL
+  // lookups read the whole table once per posting. Hash, not btree: the
+  // lookups are equality only, and a btree entry refuses a value longer than
+  // about a third of a page, which would fail the write of a long URL.
+  {
+    name: 'idx_opportunities_canonical_url_hash',
+    statement: `CREATE INDEX CONCURRENTLY idx_opportunities_canonical_url_hash
+      ON opportunities USING hash (canonical_url)`,
+  },
+  {
+    name: 'idx_opportunities_posting_url_hash',
+    statement: `CREATE INDEX CONCURRENTLY idx_opportunities_posting_url_hash
+      ON opportunities USING hash (posting_url)`,
+  },
+  {
+    name: 'idx_opportunities_external_id_hash',
+    statement: `CREATE INDEX CONCURRENTLY idx_opportunities_external_id_hash
+      ON opportunities USING hash (external_id)`,
+  },
 ] as const;
 
 export { OPPORTUNITY_TABLE_PAGE_SIZE } from '$lib/admin/resource-shell';

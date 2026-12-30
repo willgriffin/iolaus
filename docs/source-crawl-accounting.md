@@ -336,7 +336,7 @@ plus `otherMs` add up to `totalMs`.
 | `listing` | Fetching and parsing the board's listing. |
 | `resolve` | Resolving a posting's root URL and detail. |
 | `accounting` | Crawl-item accounting writes. |
-| `identityLookup` | Looking a posting up among stored opportunities. |
+| `identityLookup` | Looking a posting up among stored opportunities: one equality query on `canonical_url` and one on `posting_url` per distinct URL the posting carries, and one on `source_id` and `external_id` per external id. `db:migrate` builds a hash index for each of the three columns (`ensureOpportunityListQueryIndexes`). |
 | `identityLocks` | Taking and releasing the per-posting identity locks. |
 | `lockSession` | Opening the pinned connection those locks are taken on. |
 | `companyDiscovery` | Fetching public pages for a company's website and careers URL. |

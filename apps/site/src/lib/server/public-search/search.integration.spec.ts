@@ -88,7 +88,7 @@ async function fixture(dialect: 'sqlite' | 'postgres') {
     sources: 'id TEXT PRIMARY KEY,public_listing BOOLEAN,is_active BOOLEAN',
     companies: 'id TEXT PRIMARY KEY,name TEXT',
     opportunities:
-      'id TEXT PRIMARY KEY,source_id TEXT,company_id TEXT,title TEXT,locations TEXT,posting_url TEXT,canonical_url TEXT,apply_url TEXT,posted_at TEXT,expires_at TEXT,updated_at TEXT,status TEXT,freshness TEXT,salary_min REAL,salary_max REAL,currency TEXT,current_analysis_id TEXT,source_content_fingerprint TEXT,source_content_version INTEGER,human_notes TEXT,source_content_json TEXT',
+      'id TEXT PRIMARY KEY,source_id TEXT,external_id TEXT,company_id TEXT,title TEXT,locations TEXT,posting_url TEXT,canonical_url TEXT,apply_url TEXT,posted_at TEXT,expires_at TEXT,updated_at TEXT,status TEXT,freshness TEXT,salary_min REAL,salary_max REAL,currency TEXT,current_analysis_id TEXT,source_content_fingerprint TEXT,source_content_version INTEGER,human_notes TEXT,source_content_json TEXT',
     opportunity_analyses:
       'id TEXT PRIMARY KEY,opportunity_id TEXT,source_content_fingerprint TEXT,source_content_version INTEGER,analysis_version TEXT,status TEXT,normalized_title TEXT,seniority TEXT,function TEXT,work_mode TEXT,employment_type TEXT,skills_json TEXT,eligibility_json TEXT,compensation_json TEXT,summary_json TEXT,countries_json TEXT,skill_slugs_json TEXT,requirements_json TEXT,source_content_digest TEXT,model TEXT,prompt_version TEXT,output_schema_version TEXT,updated_at TEXT,slug TEXT,context TEXT,created_at TEXT,request_id TEXT,input_tokens INTEGER,output_tokens INTEGER,cost_micros INTEGER,error_code TEXT',
     opportunity_skills:

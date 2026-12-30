@@ -2621,6 +2621,29 @@ describe('admin-opportunity-query', () => {
     expect(scoreIndex).toContain('INCLUDE (score)');
   });
 
+  it('indexes each identity a source crawl looks a posting up by', async () => {
+    const release = vi.fn(async () => {});
+    const sessionQuery = vi.fn(async () => ({ rows: [] }));
+    const acquireSession = vi.fn(async () => ({
+      query: sessionQuery,
+      release,
+    }));
+    const { ensureOpportunityListQueryIndexes } = await import(
+      './admin-opportunity-query'
+    );
+
+    await ensureOpportunityListQueryIndexes({ acquireSession } as never);
+
+    const statements = (sessionQuery.mock.calls as unknown[][])
+      .map((call) => String(call[0]).replace(/\s+/g, ' '))
+      .filter((sql) => sql.includes('ON opportunities'));
+    expect(statements).toEqual([
+      'CREATE INDEX CONCURRENTLY idx_opportunities_canonical_url_hash ON opportunities USING hash (canonical_url)',
+      'CREATE INDEX CONCURRENTLY idx_opportunities_posting_url_hash ON opportunities USING hash (posting_url)',
+      'CREATE INDEX CONCURRENTLY idx_opportunities_external_id_hash ON opportunities USING hash (external_id)',
+    ]);
+  });
+
   it('uses only an exact current assessment materialization before paging', async () => {
     const { createOpportunityWhereSql } = await import(
       './admin-opportunity-query'
