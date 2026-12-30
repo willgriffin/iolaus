@@ -226,7 +226,8 @@ default (see "What is remembered" below).
 - **Eligibility questions across wordings.** A saved answer to a standard
   eligibility question is also offered to other known wordings of the same
   question, from a fixed table in `candidate-answer-eligibility.ts`
-  (authorized to work in a named country, sponsorship now, sponsorship now or
+  (authorized to work in a named country, currently authorized, eligible to
+  work, sponsorship now, sponsorship now or
   in the future, at least 18, over 18, country of residence, country of
   citizenship, passport country). Matching is by whole label, with no keywords
   and no model call. Opposite questions, other countries, other ages and

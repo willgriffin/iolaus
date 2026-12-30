@@ -1235,7 +1235,7 @@ describe('eligibility answers across wordings (#444)', () => {
       [
         {
           id: 'authorized',
-          label: 'Are you eligible to work in Canada?',
+          label: 'Do you have the legal right to work in Canada?',
           required: true,
           type: 'input_text',
         },
@@ -1257,7 +1257,7 @@ describe('eligibility answers across wordings (#444)', () => {
       {
         ...savedAuthorized,
         id: 'a3',
-        label: 'Are you eligible to work in Canada?',
+        label: 'Do you have the legal right to work in Canada?',
         value: 'No',
       },
     ];
@@ -1271,7 +1271,7 @@ describe('eligibility answers across wordings (#444)', () => {
       },
       {
         id: 'exact',
-        label: 'Are you eligible to work in Canada?',
+        label: 'Do you have the legal right to work in Canada?',
         required: true,
         type: 'input_text',
       },
@@ -1288,14 +1288,14 @@ describe('eligibility answers across wordings (#444)', () => {
         {
           ...savedAuthorized,
           id: 'a4',
-          label: 'Are you eligible to work in Canada?',
+          label: 'Do you have the legal right to work in Canada?',
           value: 'yes',
         },
       ],
       [
         {
           id: 'exact',
-          label: 'Are you eligible to work in Canada?',
+          label: 'Do you have the legal right to work in Canada?',
           required: true,
           type: 'input_text',
         },
@@ -1336,7 +1336,7 @@ describe('eligibility answers across wordings (#444)', () => {
       {
         ...savedAuthorized,
         id: 'a9',
-        label: 'Are you eligible to work in Canada?',
+        label: 'Do you have the legal right to work in Canada?',
         value: 'Yes, with a permit that ends next year',
       },
     ];
@@ -1406,7 +1406,7 @@ describe('eligibility answers across wordings (#444)', () => {
         ...savedAuthorized,
         active: false,
         id: 'revoked',
-        label: 'Are you eligible to work in Canada?',
+        label: 'Do you have the legal right to work in Canada?',
         updated_at: '2026-09-03T00:00:00.000Z',
         value: 'No',
       },

@@ -12,7 +12,7 @@ describe('eligibilityQuestionForLabel', () => {
     for (const label of [
       'Are you legally authorized to work in Canada?',
       'Are you legally authorised to work in Canada? *',
-      'are you eligible to work in canada',
+      'are you legally entitled to work in canada',
       'Do you have the legal right to work in Canada?',
     ]) {
       expect(eligibilityQuestionForLabel(label)).toEqual(expected);
@@ -64,6 +64,22 @@ describe('eligibilityQuestionForLabel', () => {
       'age_over_18',
     );
     expect(eligibilityQuestionForLabel('Are you 21 or older?')).toBeNull();
+    // "Currently" and "eligible" are not the untimed "authorized" question.
+    expect(
+      eligibilityQuestionForLabel(
+        'Are you currently authorized to work in Canada?',
+      )?.id,
+    ).toBe('work_authorized_currently:ca');
+    expect(
+      eligibilityQuestionForLabel('Are you eligible to work in Canada?')?.id,
+    ).toBe('work_eligible:ca');
+    // Words in another script may be a qualifier: the label matches nothing.
+    expect(
+      eligibilityQuestionForLabel(
+        'Are you authorized to work in Canada?（スポンサーなしで）',
+      ),
+    ).toBeNull();
+    expect(eligibilityLabelKey('Êtes-vous autorisé')).toBe('');
   });
 
   it('leaves unknown wordings, and wordings with anything added, unmatched', () => {

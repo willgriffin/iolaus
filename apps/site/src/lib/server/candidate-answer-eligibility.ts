@@ -38,10 +38,14 @@ interface EligibilityGroup extends EligibilityQuestion {
 
 /**
  * Key for whole-label matching against the table: lowercase, with every run
- * of characters other than ASCII letters and digits read as one space. Only
+ * of characters other than ASCII letters and digits read as one space. A
+ * label with letters outside ASCII has no key. Only
  * used for this table; the library keeps its own exact label keys.
  */
 export function eligibilityLabelKey(label: unknown): string {
+  // Words in another script cannot be read by this table, and dropping them
+  // could drop a qualifier: such a label matches nothing.
+  if (typeof label === 'string' && /[^\P{L}a-zA-Z]/u.test(label)) return '';
   return (typeof label === 'string' ? label : '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
@@ -85,13 +89,29 @@ const COUNTRY_GROUPS: readonly {
     templates: [
       'Are you authorized to work in {country}',
       'Are you legally authorized to work in {country}',
-      'Are you currently authorized to work in {country}',
-      'Are you currently legally authorized to work in {country}',
-      'Are you eligible to work in {country}',
-      'Are you legally eligible to work in {country}',
       'Are you legally entitled to work in {country}',
       'Do you have the right to work in {country}',
       'Do you have the legal right to work in {country}',
+    ],
+  },
+  {
+    // "Currently" is a time frame of its own: someone whose permit starts
+    // later answers it differently from the untimed question.
+    id: 'work_authorized_currently',
+    kind: 'yes_no',
+    templates: [
+      'Are you currently authorized to work in {country}',
+      'Are you currently legally authorized to work in {country}',
+    ],
+  },
+  {
+    // "Eligible" can be read as able to obtain a status not yet held, so it
+    // is kept apart from "authorized".
+    id: 'work_eligible',
+    kind: 'yes_no',
+    templates: [
+      'Are you eligible to work in {country}',
+      'Are you legally eligible to work in {country}',
     ],
   },
   {
