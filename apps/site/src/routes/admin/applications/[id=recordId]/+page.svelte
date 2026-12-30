@@ -51,6 +51,7 @@ let { data } = $props<{
     company: RecordLike | null;
     finalApprovalMaterialsCurrent: boolean;
     liveSubmissionAvailable: boolean;
+    answersLocked?: boolean;
     materials: ReviewMaterial[];
     opportunity: RecordLike | null;
     preflight: {
@@ -207,9 +208,13 @@ let answersEditor = $state<ReturnType<typeof ApplicationAnswersEditor>>();
 // A decision is taken on what is stored. Send any answer still being edited
 // first, and stop if one could not be saved.
 let unsavedAnswerNotice = $state(false);
-const afterPendingAnswers: SubmitFunction = async ({ cancel }) => {
+const afterPendingAnswers: SubmitFunction = async ({ action, cancel }) => {
   unsavedAnswerNotice = false;
-  if (answersEditor && !(await answersEditor.flush())) {
+  // Every decision waits for answers still being saved. Only approval is
+  // stopped by one that could not be saved: it is taken on the stored
+  // answers, while comments and tweak requests are not.
+  const saved = !answersEditor || (await answersEditor.flush());
+  if (!saved && action.search.includes('approveFinal')) {
     unsavedAnswerNotice = true;
     activeMaterialType = 'answers';
     cancel();
@@ -355,6 +360,7 @@ $effect(() => {
             <ApplicationAnswersEditor
               bind:this={answersEditor}
               questions={data.answersEditor.questions}
+              locked={data.answersLocked ?? false}
             />
             <details class="material-source">
               <summary>Diagnostic: raw ATS schema and answers</summary>
@@ -482,7 +488,7 @@ $effect(() => {
         {/if}
         {#if unsavedAnswerNotice}
           <p class="decision-missing" role="alert">
-            An answer could not be saved, so nothing was recorded. Check the
+            An answer could not be saved, so the approval was not recorded. Check the
             answers marked "Not saved" and try again.
           </p>
         {/if}

@@ -165,27 +165,36 @@ test('each kind of question has its own control, saves on its own, and unblocks 
     'Not saved',
   );
   await expect(contact).toHaveValue(address);
-  // Putting the field back does not clear the failure: the server may have
-  // stored the answer before the request failed, so it is sent again.
-  await contact.fill('');
-  await contact.blur();
-  await expect(savedState(page, 'Fictional contact address')).toHaveText(
-    'Saved',
-  );
-  await page.route('**/*provideAnswers*', (route) => route.abort(), {
-    times: 1,
-  });
-  await contact.fill(address);
-  await contact.blur();
-  await expect(savedState(page, 'Fictional contact address')).toContainText(
-    'Not saved',
-  );
   await field(page, 'Fictional contact address')
     .getByRole('button', { name: 'Try again' })
     .click();
   await expect(savedState(page, 'Fictional contact address')).toHaveText(
     'Saved',
   );
+
+  // A save can be stored and its response lost. Typing the old value back
+  // must then send it, not read as already saved.
+  await page.route(
+    '**/*provideAnswers*',
+    async (route) => {
+      await route.fetch();
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await contact.fill(`lost-${address}`);
+  await contact.blur();
+  await expect(savedState(page, 'Fictional contact address')).toContainText(
+    'Not saved',
+  );
+  await contact.fill(address);
+  await contact.blur();
+  await expect(savedState(page, 'Fictional contact address')).toHaveText(
+    'Saved',
+  );
+  await page.reload();
+  await openAnswers(page);
+  await expect(contact).toHaveValue(address);
 
   // Editing one text answer sends that one alone; the others keep theirs.
   const before = await textValues(page);

@@ -200,7 +200,8 @@ explicitly.
 The candidate profile stores verified contact/identity facts (legal name
 components, email, phone, location, canonical LinkedIn/GitHub URLs, and a
 work-authorization preference) and a private `CandidateAnswer` library holds
-answers the user explicitly marked "save for reuse".
+answers the user chose to keep, or short answers the editor remembers by
+default (see "What is remembered" below).
 
 - **Seeding happens when the schema is fetched**, during packet generation:
   known profile facts and reusable answers fill the application's missing

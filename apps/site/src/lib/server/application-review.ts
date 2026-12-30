@@ -24,7 +24,10 @@ import {
   syncApplicationWorkflowTasks,
 } from './application-workflow.js';
 import { atsLiveSubmissionAvailable } from './ats/index.js';
-import { summarizeApplicationFormAnswers } from './auto-submit-eligibility.js';
+import {
+  isApplicationPastSubmission,
+  summarizeApplicationFormAnswers,
+} from './auto-submit-eligibility.js';
 import {
   describeApplicationAnswersBody,
   loadApplicationAnswersEditorState,
@@ -992,6 +995,15 @@ export async function loadApplicationReviewPageData(
       verifiedSubject,
     ),
     autoSubmit: summarizeApplicationFormAnswers(reviewState.application),
+    // Answers cannot change once the application has gone out or while its
+    // materials are locked: the save action refuses, so the editor is
+    // read-only.
+    answersLocked:
+      isApplicationPastSubmission(jsonRecord(reviewState.application)) ||
+      applicationMaterialsAreLockedOrLeased(
+        reviewState.application.status,
+        jsonRecord(reviewState.application),
+      ),
     // Whether approving can lead to this application being sent from here.
     // False for every form today: the user submits on the employer's site.
     liveSubmissionAvailable: atsLiveSubmissionAvailable(

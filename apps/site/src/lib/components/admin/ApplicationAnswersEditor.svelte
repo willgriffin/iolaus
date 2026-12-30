@@ -32,10 +32,13 @@ let {
   questions,
   action = '?/provideAnswers',
   manageHref = '/admin/onboarding#saved-answers',
+  locked = false,
 }: {
   questions: AnswersEditorQuestion[];
   action?: string;
   manageHref?: string;
+  /** Read-only: the application has gone out or its materials are locked. */
+  locked?: boolean;
 } = $props();
 
 const shownStored = (question: AnswersEditorQuestion) =>
@@ -134,6 +137,7 @@ function needsSave(question: AnswersEditorQuestion): boolean {
 }
 
 function queue(question: AnswersEditorQuestion, force = false): void {
+  if (locked) return;
   // Nothing is sent for a field that still shows what is stored: a save
   // sends the application back for approval.
   if (!force && !needsSave(question) && !unconfirmed.has(question.id)) {
@@ -265,11 +269,15 @@ const suggestedCount = $derived(
 
 <div class="answers-editor" role="group" aria-label="Application answers">
   <p class="answers-note">
-    Answers save as you go. Short answers are remembered for future
-    applications.
+    {#if locked}
+      These answers can no longer be changed.
+    {:else}
+      Answers save as you go. Short answers are remembered for future
+      applications.
+    {/if}
     <a href={manageHref}>Manage saved answers</a>
   </p>
-  {#if suggestedCount > 0}
+  {#if suggestedCount > 0 && !locked}
     <p class="answers-suggested">
       <span
         >{suggestedCount === 1
@@ -322,12 +330,13 @@ const suggestedCount = $derived(
                   name={`answer:${question.id}`}
                   value={choice}
                   checked={values[question.id] === choice}
+                  disabled={locked}
                   onclick={() => setChoice(question, choice)}
                 />
                 <span>{choice}</span>
               </label>
             {/each}
-            {#if !question.required && values[question.id]}
+            {#if !question.required && values[question.id] && !locked}
               <button
                 type="button"
                 class="link-button"
@@ -342,6 +351,7 @@ const suggestedCount = $derived(
             id={fieldId}
             name={`answer:${question.id}`}
             aria-required={question.required}
+            disabled={locked}
             value={values[question.id] ?? ''}
             onchange={(event) =>
               setChoice(question, event.currentTarget.value)}
@@ -357,6 +367,7 @@ const suggestedCount = $derived(
             name={`answer:${question.id}`}
             aria-required={question.required}
             rows={(values[question.id] ?? '').length > 160 ? 6 : 3}
+            disabled={locked}
             bind:value={values[question.id]}
             onblur={() => queue(question)}
           ></textarea>
@@ -367,13 +378,16 @@ const suggestedCount = $derived(
             aria-required={question.required}
             type={question.control === 'email' ? 'email' : 'text'}
             autocomplete="off"
+            disabled={locked}
             bind:value={values[question.id]}
             onblur={() => queue(question)}
           />
         {/if}
 
         <div class="answers-field-foot">
-          {#if unsavedSuggestion}
+          {#if locked}
+            <!-- Read-only: nothing to accept or remember. -->
+          {:else if unsavedSuggestion}
             <span class="answer-source"
               >{sourceLabel(question) || 'Suggested'} · not saved yet</span
             >
@@ -387,7 +401,7 @@ const suggestedCount = $derived(
           {:else if sourceLabel(question) && !isDirty(question) && state === 'idle'}
             <span class="answer-source">{sourceLabel(question)}</span>
           {/if}
-          {#if !question.rememberedByDefault}
+          {#if !question.rememberedByDefault && !locked}
             {#if question.savedForReuse && !isDirty(question)}
               <span class="answer-remembered"
                 >Remembered for future applications</span

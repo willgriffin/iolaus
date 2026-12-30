@@ -6,6 +6,7 @@ function renderApplicationReview(
   requiresOverride: boolean,
   options: {
     application?: Record<string, unknown>;
+    answersLocked?: boolean;
     finalApprovalMaterialsCurrent?: boolean;
     liveSubmissionAvailable?: boolean;
     questions?: Record<string, unknown>[];
@@ -41,6 +42,7 @@ function renderApplicationReview(
           })) as never,
           reusableAnswerCount: 0,
         },
+        answersLocked: options.answersLocked ?? false,
         liveSubmissionAvailable: options.liveSubmissionAvailable ?? false,
         comments: [],
         company: { name: 'Acme' },
@@ -170,6 +172,15 @@ describe('decision panel', () => {
     expect(
       renderApplicationReview(false, { liveSubmissionAvailable: true }).body,
     ).toContain('Approving authorizes sending this application');
+  });
+
+  it('shows the answers read-only once they can no longer change', () => {
+    const { body } = renderApplicationReview(false, {
+      answersLocked: true,
+      questions: [{ answered: true, storedValue: 'x', value: 'x' }],
+    });
+    expect(body).toContain('These answers can no longer be changed.');
+    expect(body).toMatch(/<input[^>]*name="answer:q"[^>]*disabled/);
   });
 
   it('has one primary action, with the rest secondary', () => {
