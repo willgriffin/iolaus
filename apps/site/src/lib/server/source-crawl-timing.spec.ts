@@ -152,6 +152,7 @@ describe('source crawl timer', () => {
       companyDiscoveries: 1,
       companyDiscoveriesReused: 2,
       companyDiscoveriesSkipped: 0,
+      companyRecordsReused: 0,
     });
     expect(sourceCrawlTimingNote(snapshot)).toBe(
       `timing ${JSON.stringify(snapshot)}`,

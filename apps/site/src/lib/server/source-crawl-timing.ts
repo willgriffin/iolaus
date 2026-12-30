@@ -50,6 +50,8 @@ export const SOURCE_CRAWL_TIMING_COUNTERS = [
   'companyDiscoveriesReused',
   /** Postings whose stored company already had what discovery looks for. */
   'companyDiscoveriesSkipped',
+  /** Postings that took a complete company's id from earlier in the crawl. */
+  'companyRecordsReused',
 ] as const;
 
 export type SourceCrawlTimingCounter =
