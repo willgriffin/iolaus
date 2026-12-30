@@ -454,4 +454,39 @@ test('leaving the page waits for answers still being saved', async ({
   await openAnswers(page);
   await expect(colour).toHaveValue(colourValue);
   await expect(shape).toHaveValue(shapeValue);
+
+  // Spaces around an answer are not an edit: nothing is sent, and leaving
+  // needs no save.
+  saves.length = 0;
+  await colour.fill(`${colourValue}  `);
+  await colour.blur();
+  // A save that fails does not hold the user on the page: they are asked.
+  await page.route('**/*provideAnswers*', (route) => route.abort());
+  await shape.fill(`${shapeValue} unsaved`);
+  await shape.blur();
+  await expect(savedState(page, 'Fictional favourite shape')).toContainText(
+    'Not saved',
+  );
+  expect(saves).toEqual([['answer:fictional_shape']]);
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/admin/applications';
+    link.textContent = 'Fictional way out';
+    document.body.prepend(link);
+  });
+  const messages: string[] = [];
+  page.once('dialog', (dialog) => {
+    messages.push(dialog.message());
+    void dialog.dismiss();
+  });
+  await page.getByRole('link', { name: 'Fictional way out' }).click();
+  await expect.poll(() => messages.length).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`/admin/applications/${id}/?$`));
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('link', { name: 'Fictional way out' }).click();
+  await expect(page).toHaveURL(/\/admin\/applications\/?$/);
+  await page.unroute('**/*provideAnswers*');
+  await page.goto(`/admin/applications/${id}`);
+  await openAnswers(page);
+  await expect(shape).toHaveValue(shapeValue);
 });
