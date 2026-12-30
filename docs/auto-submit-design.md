@@ -222,6 +222,21 @@ answers the user explicitly marked "save for reuse".
   value seeds nothing. The library is scoped to the same profile whose facts
   seed applications (the `isDefault` profile, else profileKey `default`),
   so facts and reusable answers can never come from different profiles.
+- **Eligibility questions across wordings.** A saved answer to a standard
+  eligibility question is also offered to other known wordings of the same
+  question, from a fixed table in `candidate-answer-eligibility.ts`
+  (authorized to work in a named country, sponsorship now, sponsorship now or
+  in the future, at least 18, over 18, country of residence, country of
+  citizenship, passport country). Matching is by whole label, with no keywords
+  and no model call. Opposite questions, other countries, other ages and
+  other time frames are separate entries, and a question that names no
+  country is not in the table. An answer saved under the question's own label
+  wins. When two saved wordings of one question disagree, other wordings get
+  nothing. A free-text question takes the saved value as written; a yes/no
+  question type takes only a plain yes or no; a choice question takes nothing
+  until form schemas record its options (#445). The Q&A tab names the saved
+  question the value came from, and no library row is created for the new
+  wording unless the user ticks "save for reuse".
 - **Database identity.** The library's natural key is `(profile_key,
   label_key)`, rather than the framework's generated slug. This preserves
   punctuation-distinct questions such as `C++` and `C#`, while allowing each

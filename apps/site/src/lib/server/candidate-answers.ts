@@ -19,6 +19,11 @@ import { providerForLink } from '$lib/profile-link-catalog';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import type { AtsFormSchema } from './ats/types.js';
 import { parseRequiredAnswers } from './auto-submit-eligibility.js';
+import {
+  eligibilityQuestionForLabel,
+  eligibilityValueForQuestionType,
+  eligibilityValueKey,
+} from './candidate-answer-eligibility.js';
 import type { CandidateOnboardingSubject } from './candidate-onboarding.js';
 import { getCollection } from './smrt.js';
 
@@ -78,6 +83,18 @@ export interface SeededApplicationAnswers {
   answers: Record<string, string>;
   /** Where each seeded (non-pre-existing) answer came from. */
   seededFrom: Record<string, CandidateAnswerSource>;
+  /**
+   * For a library answer taken from another wording of the same eligibility
+   * question: the label of the saved question it came from.
+   */
+  seededFromLabel: Record<string, string>;
+}
+
+/** A reusable answer to a canonical eligibility question (#444). */
+export interface ReusableEligibilityAnswer {
+  /** Label of the saved question the value comes from. */
+  label: string;
+  value: string;
 }
 
 type ProfileFactKey = keyof CandidateProfileFacts;
@@ -309,6 +326,12 @@ export interface SeedApplicationAnswersInput {
    */
   reusableAnswers: Record<string, string>;
   /**
+   * Reusable answers keyed by canonical eligibility question, from
+   * `eligibilityAnswersFromLibrary`. Offered to another wording of the same
+   * question when no answer is saved under the question's own label.
+   */
+  eligibilityAnswers?: Record<string, ReusableEligibilityAnswer>;
+  /**
    * The application's own current answers. These always win: seeding only
    * fills gaps and never rewrites application-specific history.
    */
@@ -325,6 +348,7 @@ export function seedApplicationAnswers(
 ): SeededApplicationAnswers {
   const answers: Record<string, string> = { ...input.existingAnswers };
   const seededFrom: Record<string, CandidateAnswerSource> = {};
+  const seededFromLabel: Record<string, string> = {};
 
   for (const question of input.schema.questions) {
     if (isAtsFileQuestion(input.schema.ats, question.type)) continue;
@@ -341,6 +365,27 @@ export function seedApplicationAnswers(
       continue;
     }
 
+    // Another wording of the same eligibility question: reuse the saved
+    // answer only when this question's type can take it.
+    const eligibility = eligibilityQuestionForLabel(question.label);
+    const saved = eligibility
+      ? input.eligibilityAnswers?.[eligibility.id]
+      : undefined;
+    if (eligibility && saved) {
+      const value = eligibilityValueForQuestionType({
+        ats: input.schema.ats,
+        kind: eligibility.kind,
+        type: question.type,
+        value: saved.value,
+      });
+      if (value) {
+        answers[questionId] = value;
+        seededFrom[questionId] = 'library';
+        seededFromLabel[questionId] = saved.label;
+        continue;
+      }
+    }
+
     const fact = profileFactForLabel(question.label);
     if (!fact) continue;
     const factValue =
@@ -352,7 +397,7 @@ export function seedApplicationAnswers(
     seededFrom[questionId] = 'profile';
   }
 
-  return { answers, seededFrom };
+  return { answers, seededFrom, seededFromLabel };
 }
 
 export interface ApplicationSeedSummary {
@@ -387,16 +432,17 @@ export async function seedApplicationAnswersFromCandidateProfile(
     null;
 
   const answersCollection = await getCollection('CandidateAnswer');
-  const reusableAnswers = reusableAnswersFromLibrary(
+  const libraryRows =
     ((await answersCollection.list({
       limit: 500,
       orderBy: 'updated_at DESC',
       where: { ...candidateAnswerScope(scope), active: true },
-    })) as unknown as Record<string, unknown>[]) ?? [],
-  );
+    })) as unknown as Record<string, unknown>[]) ?? [];
+  const reusableAnswers = reusableAnswersFromLibrary(libraryRows);
 
   const result = seedApplicationAnswers({
     schema,
+    eligibilityAnswers: eligibilityAnswersFromLibrary(libraryRows),
     facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: parseRequiredAnswers(application.requiredAnswersJson),
@@ -443,6 +489,49 @@ export function reusableAnswersFromLibrary(
     }
   }
   return reusable;
+}
+
+/**
+ * Reusable answers keyed by canonical eligibility question (#444). Each saved
+ * label contributes its newest active row, as in `reusableAnswersFromLibrary`.
+ * A canonical question is included only when every saved wording of it holds
+ * the same answer: when two wordings disagree, the question is left out and
+ * other wordings get nothing. A yes/no question counts only values that read
+ * as yes or no. Rows with no label are skipped, never guessed from their key.
+ */
+export function eligibilityAnswersFromLibrary(
+  rows: readonly Record<string, unknown>[],
+): Record<string, ReusableEligibilityAnswer> {
+  const ordered = [...rows].sort((a, b) => {
+    const byTime = timestampKey(b.updated_at) - timestampKey(a.updated_at);
+    return byTime !== 0
+      ? byTime
+      : stringValue(b.id).localeCompare(stringValue(a.id));
+  });
+  const seenLabels = new Set<string>();
+  const answers: Record<string, ReusableEligibilityAnswer> = {};
+  const valueKeys: Record<string, string> = {};
+  const conflicted = new Set<string>();
+  for (const row of ordered) {
+    if (row.active === false) continue;
+    const label = stringValue(row.label);
+    const value = stringValue(row.value);
+    const labelKey = normalizeAnswerLabel(label);
+    if (!labelKey || !value || seenLabels.has(labelKey)) continue;
+    seenLabels.add(labelKey);
+    const question = eligibilityQuestionForLabel(label);
+    if (!question) continue;
+    const valueKey = eligibilityValueKey(question.kind, value);
+    if (!valueKey) continue;
+    if (!(question.id in answers)) {
+      answers[question.id] = { label, value };
+      valueKeys[question.id] = valueKey;
+    } else if (valueKeys[question.id] !== valueKey) {
+      conflicted.add(question.id);
+    }
+  }
+  for (const id of conflicted) delete answers[id];
+  return answers;
 }
 
 function timestampKey(value: unknown): number {
@@ -529,6 +618,11 @@ export interface ApplicationAnswersEditorQuestion {
   inLibrary: boolean;
   /** The library copy's value for this label, '' when absent. */
   libraryValue: string;
+  /**
+   * When the value shown is a library answer saved under another wording of
+   * the same eligibility question: that saved question's label. '' otherwise.
+   */
+  libraryLabel: string;
   /** True when that library copy matches the value shown for this question. */
   savedForReuse: boolean;
 }
@@ -618,6 +712,7 @@ export async function loadApplicationAnswersEditorState(
   // stored yet.
   const seed = seedApplicationAnswers({
     schema,
+    eligibilityAnswers: eligibilityAnswersFromLibrary(libraryRows),
     facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: {},
@@ -650,6 +745,8 @@ export async function loadApplicationAnswersEditorState(
         id,
         inLibrary,
         label: stringValue(question.label),
+        libraryLabel:
+          source === 'library' ? stringValue(seed.seededFromLabel[id]) : '',
         labelKey: questionLabelKey,
         libraryValue,
         required: Boolean(question.required),

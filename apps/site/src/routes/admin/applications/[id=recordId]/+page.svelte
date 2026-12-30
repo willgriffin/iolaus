@@ -43,6 +43,7 @@ type AnswersEditorQuestion = {
   source: 'application' | 'library' | 'profile' | 'missing';
   inLibrary: boolean;
   libraryValue: string;
+  libraryLabel: string;
   savedForReuse: boolean;
 };
 type AnswersEditorState = {
@@ -395,6 +396,12 @@ $effect(() => {
                         ? ''
                         : 'Enter answer'}
                     >{question.value}</textarea>
+                    {#if question.libraryLabel}
+                      <p class="answer-reuse-state">
+                        From your saved answer to “{question.libraryLabel}”,
+                        which asks the same thing. Check it before you save.
+                      </p>
+                    {/if}
                     {#if question.savedForReuse}
                       <p class="answer-reuse-state">
                         A reusable copy of this answer is in your saved
