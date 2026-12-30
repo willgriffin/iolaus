@@ -103,15 +103,7 @@ export function canonicalAnswerValue(
   const editing = atsQuestionEditing(ats, question);
   if (editing.control === 'yes_no') return yesNoValue(value) ?? value;
   if (editing.control === 'choice') {
-    const option = matchingOption(question.options, value);
-    if (option) return option.label;
-    if (isYesNoChoice(question.options)) {
-      const yesNo = yesNoValue(value);
-      const match = (question.options ?? []).find(
-        (candidate) => yesNoValue(candidate.label) === yesNo,
-      );
-      if (yesNo && match) return match.label;
-    }
+    return matchingOption(question.options, value)?.label ?? value;
   }
   return value;
 }
@@ -119,4 +111,23 @@ export function canonicalAnswerValue(
 /** Short answers: the ones remembered for future applications by default. */
 export function isShortAnswerControl(control: AtsQuestionControl): boolean {
   return control === 'text' || control === 'email' || control === 'yes_no';
+}
+
+/**
+ * True when the control can show this answer: yes or no on a yes/no
+ * question, one of the options on a choice, one line in a one-line field.
+ * An answer that does not fit keeps its question on multi-line text.
+ */
+export function answerFitsControl(
+  ats: unknown,
+  question: Pick<AtsFormQuestion, 'control' | 'options' | 'type'>,
+  value: string,
+): boolean {
+  if (!value) return true;
+  const { control } = atsQuestionEditing(ats, question);
+  if (control === 'yes_no') return yesNoValue(value) !== null;
+  if (control === 'choice') {
+    return matchingOption(question.options, value) !== null;
+  }
+  return control === 'long_text' || !value.includes('\n');
 }

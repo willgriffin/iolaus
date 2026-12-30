@@ -3131,6 +3131,68 @@ describe('recordApplicationFormAnswers', () => {
     );
   });
 
+  it('does not remember by default an answer its short control cannot show', async () => {
+    const question = (id: string, type: string) => ({
+      id,
+      label: `Fictional ${id}`,
+      required: false,
+      type,
+    });
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({
+        plain: 'yes',
+        prose: 'Fictional yes, with a condition',
+      }),
+      requiredQuestionsJson: JSON.stringify({
+        ...JSON.parse(schemaJson),
+        ats: 'ashby',
+        questions: [
+          question('prose', 'Boolean'),
+          question('plain', 'Boolean'),
+          question('lines', 'String'),
+        ],
+      }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:lines': 'Fictional first\nFictional second',
+        'answer:plain': 'no',
+        'answer:prose': 'Fictional yes, with another condition',
+        rememberShortAnswers: 'on',
+      }),
+      subject,
+    );
+
+    // The editor shows the prose and the two-line answer as long text, where
+    // remembering is the user's choice. Only the plain yes/no is remembered.
+    expect(result).toMatchObject({ saved: 3, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Fictional plain', value: 'No' },
+    ]);
+  });
+
+  it('remembers on request without rewriting an unchanged answer', async () => {
+    setupApplication(JSON.stringify({ q_cover: 'Fictional kept.' }));
+    mocks.collections.set('CandidateAnswer', collection());
+    const before = String(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    );
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({ 'reuse:q_cover': 'on', rememberShortAnswers: 'on' }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    ).toBe(before);
+  });
+
   it('remembers nothing by default without the editor’s flag', async () => {
     setupApplication('{}');
     mocks.collections.set('CandidateAnswer', collection());

@@ -129,6 +129,38 @@ describe('extractLeverQuestions', () => {
     ]);
   });
 
+  it('reads a question’s control only from fields carrying its own name', () => {
+    const questions = extractLeverQuestions(
+      `<form><li class="application-question custom-question"><div class="application-label">Fictional last question</div><div class="application-field"><input type="text" name="cards[a][field0]" data-type="radio"></div></li></ul>
+        <input type="hidden" name="fictionalToken" value="x">
+        <label><input type="checkbox" name="consent[marketing]" value="1"></label>
+        <select name="fictionalRegion"><option value="a">Fictional a</option></select>
+      </form>`,
+    );
+    expect(questions).toEqual([
+      {
+        control: 'text',
+        id: 'cards[a][field0]',
+        label: 'Fictional last question',
+        required: false,
+        type: 'custom-question',
+      },
+    ]);
+  });
+
+  it('leaves a multiple select without a control', () => {
+    expect(
+      extractLeverQuestions(
+        '<form><li class="application-question"><div class="application-label">Fictional several</div><div class="application-field"><select name="q" multiple><option value="a">Fictional a</option></select></div></li></form>',
+      )?.[0],
+    ).toEqual({
+      id: 'q',
+      label: 'Fictional several',
+      required: false,
+      type: 'text',
+    });
+  });
+
   it('records the input kind and the options of single-choice blocks', () => {
     const block = (inner: string) =>
       `<li class="application-question custom-question"><div class="application-label">Fictional question</div><div class="application-field">${inner}</div></li>`;

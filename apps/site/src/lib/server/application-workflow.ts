@@ -27,6 +27,7 @@ import { getAppConfig, isSharedHosted } from './app-config.js';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import {
+  answerFitsControl,
   atsQuestionEditing,
   canonicalAnswerValue,
   isShortAnswerControl,
@@ -570,6 +571,8 @@ export async function recordApplicationFormAnswers(
   const submittedValues = new Map<string, string>();
   // Questions whose stored answer this request changed to a new value.
   const changedQuestionIds = new Set<string>();
+  // What each changed question held before this request.
+  const priorValues = new Map<string, string>();
   let saved = 0;
   for (const [field, raw] of form.entries()) {
     if (!field.startsWith('answer:')) continue;
@@ -592,6 +595,7 @@ export async function recordApplicationFormAnswers(
       continue;
     }
     if (answers[questionId] !== value) {
+      priorValues.set(questionId, stringValue(answers[questionId]));
       answers[questionId] = value;
       changedQuestionIds.add(questionId);
       saved += 1;
@@ -625,6 +629,18 @@ export async function recordApplicationFormAnswers(
         isShortAnswerControl(
           atsQuestionEditing(schema.ats, question).control,
         ) &&
+        // The editor shows a question as long text, with remembering left
+        // to the user, when its answer does not fit the short control.
+        answerFitsControl(
+          schema.ats,
+          question,
+          canonicalAnswerValue(
+            schema.ats,
+            question,
+            priorValues.get(questionId) ?? '',
+          ),
+        ) &&
+        answerFitsControl(schema.ats, question, answers[questionId] ?? '') &&
         !profileFactForLabel(question.label)
       ) {
         reuseQuestionIds.add(questionId);

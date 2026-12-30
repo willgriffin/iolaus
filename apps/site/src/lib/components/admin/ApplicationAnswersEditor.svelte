@@ -132,7 +132,14 @@ function needsSave(question: AnswersEditorQuestion): boolean {
 function queue(question: AnswersEditorQuestion, force = false): void {
   // Nothing is sent for a field that still shows what is stored: a save
   // sends the application back for approval.
-  if (!force && !needsSave(question)) return;
+  if (!force && !needsSave(question)) {
+    // A failed field put back to what is stored has nothing left to save.
+    if (fieldState[question.id] === 'failed' && !isDirty(question)) {
+      fieldState[question.id] = 'idle';
+      fieldError[question.id] = '';
+    }
+    return;
+  }
   pending.add(question.id);
   fieldState[question.id] = 'saving';
   fieldError[question.id] = '';
@@ -146,42 +153,63 @@ async function run(): Promise<void> {
     const ids = [...pending];
     pending.clear();
     const sent: Record<string, string> = {};
+    const remembered: string[] = [];
     const body = new FormData();
     body.set('rememberShortAnswers', 'on');
     for (const id of ids) {
-      sent[id] = (values[id] ?? '').trim();
-      body.set(`answer:${id}`, sent[id]);
-      if (remember[id] && sent[id]) body.set(`reuse:${id}`, 'on');
+      const value = (values[id] ?? '').trim();
+      // The answer is sent only when it differs from what is stored, so a
+      // request to remember an unchanged answer never rewrites it.
+      if (value !== (stored[id] ?? '')) {
+        sent[id] = value;
+        body.set(`answer:${id}`, value);
+      }
+      if (remember[id] && value) {
+        remembered.push(id);
+        body.set(`reuse:${id}`, 'on');
+      }
     }
     let failure = '';
-    try {
-      const response = await fetch(action, {
-        body,
-        headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
-        method: 'POST',
-      });
-      const result = deserialize(await response.text());
-      if (result.type === 'error') {
-        failure =
-          (result.error as { message?: string } | undefined)?.message ||
-          'The answer could not be saved.';
-      } else if (result.type !== 'success') {
-        failure = 'The answer could not be saved.';
+    if (Object.keys(sent).length > 0 || remembered.length > 0) {
+      try {
+        const response = await fetch(action, {
+          body,
+          headers: {
+            accept: 'application/json',
+            'x-sveltekit-action': 'true',
+          },
+          method: 'POST',
+        });
+        const result = deserialize(await response.text());
+        if (result.type === 'error') {
+          failure =
+            (result.error as { message?: string } | undefined)?.message ||
+            'The answer could not be saved.';
+        } else if (result.type !== 'success') {
+          failure = 'The answer could not be saved.';
+        }
+      } catch {
+        failure = 'The answer could not be saved. Check your connection.';
       }
-    } catch {
-      failure = 'The answer could not be saved. Check your connection.';
     }
     for (const id of ids) {
       if (failure) {
         fieldState[id] = 'failed';
         fieldError[id] = failure;
-      } else {
+        continue;
+      }
+      if (id in sent) {
         stored[id] = sent[id];
         if ((values[id] ?? '').trim() === sent[id]) values[id] = sent[id];
-        remember[id] = false;
-        // A field edited again while the request was in flight is still
-        // waiting; leave its state to the next pass.
-        if (!pending.has(id)) fieldState[id] = 'saved';
+      }
+      // A tick made while the request was in flight was not sent with it:
+      // it stays set for the next pass.
+      if (remembered.includes(id)) remember[id] = false;
+      // A field edited again while the request was in flight is still
+      // waiting, and one being typed in is not saved yet.
+      if (!pending.has(id)) {
+        fieldState[id] =
+          (values[id] ?? '').trim() === (stored[id] ?? '') ? 'saved' : 'idle';
       }
     }
     if (!failure) await invalidateAll();
@@ -276,6 +304,7 @@ const suggestedCount = $derived(
             class="answer-choices"
             role="radiogroup"
             aria-labelledby={`${fieldId}-label`}
+            aria-required={question.required}
             id={fieldId}
             tabindex="-1"
           >
@@ -297,7 +326,7 @@ const suggestedCount = $derived(
                 class="link-button"
                 onclick={() => setChoice(question, '')}
               >
-                Clear
+                Clear<span class="visually-hidden">: {question.label}</span>
               </button>
             {/if}
           </div>
@@ -305,6 +334,7 @@ const suggestedCount = $derived(
           <select
             id={fieldId}
             name={`answer:${question.id}`}
+            aria-required={question.required}
             value={values[question.id] ?? ''}
             onchange={(event) =>
               setChoice(question, event.currentTarget.value)}
@@ -318,6 +348,7 @@ const suggestedCount = $derived(
           <textarea
             id={fieldId}
             name={`answer:${question.id}`}
+            aria-required={question.required}
             rows={(values[question.id] ?? '').length > 160 ? 6 : 3}
             bind:value={values[question.id]}
             onblur={() => queue(question)}
@@ -326,6 +357,7 @@ const suggestedCount = $derived(
           <input
             id={fieldId}
             name={`answer:${question.id}`}
+            aria-required={question.required}
             type={question.control === 'email' ? 'email' : 'text'}
             autocomplete="off"
             bind:value={values[question.id]}
@@ -334,24 +366,6 @@ const suggestedCount = $derived(
         {/if}
 
         <div class="answers-field-foot">
-          <span class="answer-state" role="status" data-state={state}>
-            {#if state === 'saving'}
-              Saving…
-            {:else if state === 'failed'}
-              Not saved. {fieldError[question.id]}
-            {:else if state === 'saved'}
-              Saved
-            {/if}
-          </span>
-          {#if state === 'failed'}
-            <button
-              type="button"
-              class="link-button"
-              onclick={() => queue(question, true)}
-            >
-              Try again
-            </button>
-          {/if}
           {#if unsavedSuggestion}
             <span class="answer-source"
               >{sourceLabel(question) || 'Suggested'} · not saved yet</span
@@ -361,7 +375,7 @@ const suggestedCount = $derived(
               class="link-button"
               onclick={() => queue(question, true)}
             >
-              Use this answer
+              Use this answer<span class="visually-hidden">: {question.label}</span>
             </button>
           {:else if sourceLabel(question) && !isDirty(question) && state === 'idle'}
             <span class="answer-source">{sourceLabel(question)}</span>
@@ -383,6 +397,26 @@ const suggestedCount = $derived(
                 <span>Remember this answer for future applications</span>
               </label>
             {/if}
+          {/if}
+          <!-- Last in the row, so a state appearing never moves a control
+               the pointer is already on. -->
+          <span class="answer-state" role="status" data-state={state}>
+            {#if state === 'saving'}
+              Saving…
+            {:else if state === 'failed'}
+              Not saved. {fieldError[question.id]}
+            {:else if state === 'saved'}
+              Saved
+            {/if}
+          </span>
+          {#if state === 'failed'}
+            <button
+              type="button"
+              class="link-button"
+              onclick={() => queue(question, true)}
+            >
+              Try again<span class="visually-hidden">: {question.label}</span>
+            </button>
           {/if}
         </div>
       </li>
@@ -536,6 +570,15 @@ const suggestedCount = $derived(
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .link-button {

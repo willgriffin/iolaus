@@ -184,17 +184,40 @@ test('each kind of question has its own control, saves on its own, and unblocks 
   expect(saves).toEqual([['answer:fictional_colour']]);
   expect(await textValues(page)).toEqual({ ...before, colour: edited });
 
+  // A long answer is remembered only on request. Ticking straight after
+  // typing (the tick lands while the answer is still being saved) must still
+  // reach the library, without sending the answer twice.
+  saves.length = 0;
+  await notes.fill(`Fictional notes ${Date.now()}`);
+  await field(page, 'Fictional notes')
+    .getByLabel('Remember this answer for future applications')
+    // The box clears itself once the request is sent, so this is a click,
+    // not a state to hold.
+    .click();
+  await expect(
+    field(page, 'Fictional notes').getByText(
+      'Remembered for future applications',
+    ),
+  ).toBeVisible();
+  // Two requests: the answer, then the request to remember it on its own.
+  await expect.poll(() => saves).toEqual([['answer:fictional_notes'], []]);
+  await expect(
+    editor(page).locator('.answer-state[data-state="saving"]'),
+  ).toHaveCount(0);
+  const remembered = await textValues(page);
+
   // Leaving a field unchanged sends nothing.
+  saves.length = 0;
   await notes.focus();
   await notes.blur();
   await colour.focus();
   await colour.blur();
-  expect(saves).toHaveLength(1);
+  expect(saves).toHaveLength(0);
 
   // Everything is stored: a reload shows the same answers.
   await page.reload();
   await openAnswers(page);
-  expect(await textValues(page)).toEqual({ ...before, colour: edited });
+  expect(await textValues(page)).toEqual(remembered);
   await expect(size).toHaveValue('Fictional medium');
   await expect(agreement.getByRole('radio', { name: 'Yes' })).toBeChecked();
   await expect(contact).toHaveValue(address);
@@ -234,7 +257,7 @@ test('saving one answer keeps the other fields filled after in-app navigation', 
   await openAnswers(page);
 
   const before = await textValues(page);
-  expect(before.notes).toBe('Fictional stored notes.');
+  expect(before.notes).not.toBe('');
   const edited = `Fictional shape ${Date.now()}`;
   const shape = editor(page).getByLabel('Fictional favourite shape');
   await shape.fill(edited);

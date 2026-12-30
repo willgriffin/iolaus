@@ -219,7 +219,10 @@ const afterPendingAnswers: SubmitFunction = async ({ cancel }) => {
 async function showAnswer(questionId: string): Promise<void> {
   activeMaterialType = 'answers';
   await tick();
-  const field = document.getElementById(answerFieldId(questionId));
+  const target = document.getElementById(answerFieldId(questionId));
+  // A yes/no question's id is on its group: focus the first choice.
+  const field =
+    target?.querySelector<HTMLElement>('input[type="radio"]') ?? target;
   field?.scrollIntoView({ block: 'center' });
   field?.focus();
 }
@@ -427,7 +430,7 @@ $effect(() => {
         </div>
         {#if !canRecordSubmission}
           {#if missingRequiredQuestions.length > 0}
-            <div class="decision-missing" role="group" aria-label="Required answers missing">
+            <div class="decision-missing" id="decision-missing-answers" role="group" aria-label="Required answers missing">
               <p>Answer these before approving:</p>
               <ul>
                 {#each missingRequiredQuestions as question (question.id)}
@@ -465,6 +468,9 @@ $effect(() => {
             name="finalSubmissionIntent"
             value="final_submission"
             disabled={missingRequiredQuestions.length > 0}
+            aria-describedby={missingRequiredQuestions.length > 0
+              ? 'decision-missing-answers'
+              : undefined}
           >
             <CheckCircle2 size={16} strokeWidth={2.2} />
             <span>Approve application</span>

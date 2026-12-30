@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { providerForLink } from '$lib/profile-link-catalog';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import {
+  answerFitsControl,
   atsQuestionEditing,
   canonicalAnswerValue,
   isShortAnswerControl,
@@ -676,13 +677,7 @@ export async function loadApplicationAnswersEditorState(
       // here: the canonical form is written when the user next saves.
       const raw = storedValue || seededValue;
       const shown = canonicalAnswerValue(schema.ats, question, raw);
-      const readable =
-        !shown ||
-        (editing.control === 'yes_no'
-          ? yesNoValue(shown) !== null
-          : editing.control === 'choice'
-            ? matchingOption(question.options, shown) !== null
-            : editing.control === 'long_text' || !shown.includes('\n'));
+      const readable = answerFitsControl(schema.ats, question, shown);
       const control = readable ? editing.control : 'long_text';
       return {
         answered: Boolean(storedValue),
