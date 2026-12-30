@@ -21,8 +21,11 @@ let {
 } = $props();
 
 const shell = $derived(
-  (page.data as { shell?: { appName?: string | null; brand?: Brand | null } })
-    .shell,
+  (
+    page.data as
+      | { shell?: { appName?: string | null; brand?: Brand | null } }
+      | undefined
+  )?.shell,
 );
 // The centre belongs to the page's own actions when it has any.
 const brand = $derived(!center && shell?.brand?.logo ? shell.brand : null);
@@ -71,6 +74,8 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 @media(max-width:32rem) {
   .site-header.mark .logo .wide { display:none; }
   .site-header.mark .logo .small { display:block; }
+  /* A full logo and the page's own buttons do not fit side by side. */
+  .site-header.crowded:not(.mark) .logo { display:none; }
 }
 @media(max-width:22rem) {
   .site-header.crowded .logo { display:none; }
