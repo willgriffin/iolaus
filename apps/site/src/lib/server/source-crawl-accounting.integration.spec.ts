@@ -27,12 +27,31 @@ import {
   failSourceCrawl,
 } from './source-crawl-watchdog.js';
 
+// Opt-in: needs DATABASE_URL to name a disposable PostgreSQL database that has
+// been migrated (`db:migrate -- --maintenance-window` on a fresh one). The
+// suite builds its accounting tables in a schema of its own and drops it
+// afterwards; the ORM case writes to the migrated `public.opportunities` and
+// removes its rows.
 const runPostgresCoverage = process.env.SOURCE_CRAWL_ACCOUNTING_DB === '1';
 const schema = `source_crawl_accounting_${randomUUID().replaceAll('-', '')}`;
 type SmrtDatabase = Awaited<ReturnType<typeof resolveDatabase>>;
 type DbSession = Awaited<
   ReturnType<NonNullable<SmrtDatabase['acquireSession']>>
 >;
+
+/**
+ * A running crawl as the crawler holds it when no job owns it: the owner
+ * binding the completion and failure writes check against the stored row.
+ */
+function manualCrawl(id: string) {
+  return {
+    finishedAt: null as Date | null,
+    id,
+    jobAttempt: 0,
+    jobId: '',
+    status: 'running',
+  };
+}
 
 function transactionalSession(session: DbSession): SmrtDatabase {
   return {
@@ -82,6 +101,8 @@ describe.runIf(runPostgresCoverage)(
         CREATE TABLE ${schema}.source_crawls (
           id UUID PRIMARY KEY,
           source_id TEXT NOT NULL DEFAULT 'source-1',
+          job_id TEXT NOT NULL DEFAULT '',
+          job_attempt INTEGER NOT NULL DEFAULT 0,
           status TEXT NOT NULL DEFAULT 'running',
           started_at TIMESTAMP,
           finished_at TIMESTAMP,
@@ -167,9 +188,6 @@ describe.runIf(runPostgresCoverage)(
         status: 'running',
       };
       const failed = { ...completed, id: randomUUID() };
-      await primary.query(`ALTER TABLE source_crawls
-        ADD COLUMN job_id TEXT NOT NULL DEFAULT '',
-        ADD COLUMN job_attempt INTEGER NOT NULL DEFAULT 0`);
       await primary.query('INSERT INTO source_crawls (id) VALUES (?), (?)', [
         completed.id,
         failed.id,
@@ -566,7 +584,7 @@ describe.runIf(runPostgresCoverage)(
         },
       } as unknown as SmrtDatabase;
       const completion = completeSourceCrawl(
-        { id: crawlId, status: 'running' },
+        manualCrawl(crawlId),
         { error: '', status: 'completed' },
         completionDatabase,
       );
@@ -688,7 +706,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker process disappeared after opportunity save',
           transactionalSession(primary),
         ),
@@ -768,7 +786,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'ambiguous recovery',
           transactionalSession(primary),
         ),
@@ -919,7 +937,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared before its own opportunity insert',
           transactionalSession(primary),
         ),
@@ -977,7 +995,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared after final-detail save',
           transactionalSession(primary),
         ),
@@ -1133,7 +1151,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared after save',
           transactionalSession(primary),
         ),
@@ -1172,7 +1190,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared before terminal write returned',
           transactionalSession(primary),
         ),
@@ -1254,7 +1272,7 @@ describe.runIf(runPostgresCoverage)(
       );
       await inserted;
       const watchdog = failSourceCrawl(
-        { id: crawlId, status: 'running' },
+        manualCrawl(crawlId),
         'watchdog raced the save',
         transactionalSession(concurrent),
       );
@@ -1325,7 +1343,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'process lost after foreign-source URL reuse',
           transactionalSession(primary),
         ),
@@ -1375,7 +1393,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'process lost after skipped intent',
           transactionalSession(primary),
         ),
@@ -1407,7 +1425,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'forced reconciliation failure',
           transactionalSession(primary),
         ),
