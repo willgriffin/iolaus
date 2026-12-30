@@ -573,6 +573,10 @@ export async function recordApplicationFormAnswers(
   const changedQuestionIds = new Set<string>();
   // What each changed question held before this request.
   const priorValues = new Map<string, string>();
+  // Questions sent again with the value already stored. The editor does
+  // that only after a request failed, when the answer may have been stored
+  // and its library copy not.
+  const resentQuestionIds = new Set<string>();
   let saved = 0;
   for (const [field, raw] of form.entries()) {
     if (!field.startsWith('answer:')) continue;
@@ -599,6 +603,8 @@ export async function recordApplicationFormAnswers(
       answers[questionId] = value;
       changedQuestionIds.add(questionId);
       saved += 1;
+    } else {
+      resentQuestionIds.add(questionId);
     }
   }
 
@@ -615,7 +621,7 @@ export async function recordApplicationFormAnswers(
       reuseQuestionIds.add(questionId);
     }
   }
-  for (const questionId of changedQuestionIds) {
+  for (const questionId of [...changedQuestionIds, ...resentQuestionIds]) {
     const question = questionById.get(questionId);
     if (
       question &&

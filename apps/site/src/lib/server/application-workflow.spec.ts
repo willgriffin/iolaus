@@ -3111,11 +3111,11 @@ describe('recordApplicationFormAnswers', () => {
         'answer:q_choice': 'fictional TWO',
         'answer:q_cover': 'Fictional long answer.',
         'answer:q_email': 'fictional@example.invalid',
-        'answer:q_same': 'Fictional same',
         'answer:q_start': 'Fictional new',
         'rememberShort:q_choice': 'on',
         'rememberShort:q_cover': 'on',
         'rememberShort:q_email': 'on',
+        // No answer sent for this one: only the request to remember.
         'rememberShort:q_same': 'on',
         'rememberShort:q_start': 'on',
       }),
@@ -3133,6 +3133,29 @@ describe('recordApplicationFormAnswers', () => {
     expect(JSON.parse(String(application?.requiredAnswersJson)).q_choice).toBe(
       'Fictional two',
     );
+  });
+
+  it('remembers a short answer sent again unchanged, as after a failed save', async () => {
+    // The answer was stored and its library copy was not: the editor sends
+    // the same value again.
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({ q_start: 'Fictional stored' }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_start': 'Fictional stored',
+        'rememberShort:q_start': 'on',
+      }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Start date?', value: 'Fictional stored' },
+    ]);
   });
 
   it('does not remember by default an answer its short control cannot show', async () => {

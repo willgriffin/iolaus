@@ -27,8 +27,8 @@ export function answerFieldId(questionId: string): string {
 
 <script lang="ts">
 import { deserialize } from '$app/forms';
-import { invalidateAll } from '$app/navigation';
-import { untrack } from 'svelte';
+import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
+import { onMount, untrack } from 'svelte';
 
 let {
   questions,
@@ -42,6 +42,13 @@ let {
   /** Read-only: the application has gone out or its materials are locked. */
   locked?: boolean;
 } = $props();
+
+// Saves go to the page this editor was opened on, wherever the browser has
+// moved to by the time a queued one is sent.
+let actionUrl = untrack(() => action);
+onMount(() => {
+  actionUrl = new URL(action, window.location.href).href;
+});
 
 const shownStored = (question: AnswersEditorQuestion) =>
   question.answered ? question.value : '';
@@ -122,6 +129,10 @@ const pending = new Set<string>();
 // before the failure, so what is stored is unknown: the field is sent again,
 // whatever it shows, until a request for it succeeds.
 const unconfirmed = new Set<string>();
+// The answers in the request now on its way. Until it returns, these are
+// what the server is about to hold, so a later edit is compared with them
+// and not with the older confirmed value.
+let inFlight: Record<string, string> = {};
 let running: Promise<void> | null = null;
 
 function isDirty(question: AnswersEditorQuestion): boolean {
@@ -131,10 +142,20 @@ function isDirty(question: AnswersEditorQuestion): boolean {
 // An edited field. A suggestion the user has not touched is not an edit: it
 // is stored only when the user asks for it.
 function needsSave(question: AnswersEditorQuestion): boolean {
+  const id = question.id;
+  const shown = (values[id] ?? '').trim();
+  if (id in inFlight) return shown !== inFlight[id];
   if (!isDirty(question)) return false;
-  return !(
-    !stored[question.id] &&
-    values[question.id] === (suggestion[question.id] ?? '')
+  return !(!stored[id] && values[id] === (suggestion[id] ?? ''));
+}
+
+// True while an answer is on its way, waiting, edited or not confirmed.
+function hasUnsaved(): boolean {
+  return (
+    running !== null ||
+    pending.size > 0 ||
+    unconfirmed.size > 0 ||
+    questions.some(needsSave)
   );
 }
 
@@ -183,8 +204,9 @@ async function run(): Promise<void> {
     }
     let failure = '';
     if (Object.keys(sent).length > 0 || remembered.length > 0) {
+      inFlight = sent;
       try {
-        const response = await fetch(action, {
+        const response = await fetch(actionUrl, {
           body,
           headers: {
             accept: 'application/json',
@@ -203,6 +225,7 @@ async function run(): Promise<void> {
       } catch {
         failure = 'The answer could not be saved. Check your connection.';
       }
+      inFlight = {};
     }
     for (const id of ids) {
       if (failure) {
@@ -263,7 +286,36 @@ function setChoice(question: AnswersEditorQuestion, value: string): void {
   values[question.id] = value;
   // Picking the suggested choice is how the user accepts it, so it is sent
   // even though the field already showed it.
-  queue(question, value !== (stored[question.id] ?? ''));
+  const id = question.id;
+  queue(question, value !== (id in inFlight ? inFlight[id] : (stored[id] ?? '')));
+}
+
+// A locked application shows what is recorded on it and nothing else.
+const shown = (id: string) => (locked ? (stored[id] ?? '') : (values[id] ?? ''));
+
+// Leaving waits for answers still being saved, and stays when one failed.
+let leaving = false;
+beforeNavigate((navigation) => {
+  if (locked || leaving || navigation.willUnload) return;
+  if (navigation.type !== 'link' && navigation.type !== 'popstate') return;
+  if (!hasUnsaved()) return;
+  const to = navigation.to?.url;
+  navigation.cancel();
+  void flush().then(async (saved) => {
+    if (!saved || !to) return;
+    leaving = true;
+    try {
+      await goto(to);
+    } finally {
+      leaving = false;
+    }
+  });
+});
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (locked || !hasUnsaved()) return;
+  event.preventDefault();
+  event.returnValue = '';
 }
 
 const questionById = $derived(
@@ -277,6 +329,8 @@ const suggestedCount = $derived(
   ).length,
 );
 </script>
+
+<svelte:window onbeforeunload={beforeUnload} />
 
 <div class="answers-editor" role="group" aria-label="Application answers">
   <p class="answers-note">
@@ -340,14 +394,14 @@ const suggestedCount = $derived(
                   type="radio"
                   name={`answer:${question.id}`}
                   value={choice}
-                  checked={values[question.id] === choice}
+                  checked={shown(question.id) === choice}
                   disabled={locked}
                   onclick={() => setChoice(question, choice)}
                 />
                 <span>{choice}</span>
               </label>
             {/each}
-            {#if !question.required && values[question.id] && !locked}
+            {#if !question.required && shown(question.id) && !locked}
               <button
                 type="button"
                 class="link-button"
@@ -363,7 +417,7 @@ const suggestedCount = $derived(
             name={`answer:${question.id}`}
             aria-required={question.required}
             disabled={locked}
-            value={values[question.id] ?? ''}
+            value={shown(question.id)}
             onchange={(event) =>
               setChoice(question, event.currentTarget.value)}
           >
@@ -372,6 +426,24 @@ const suggestedCount = $derived(
               <option value={option}>{option}</option>
             {/each}
           </select>
+        {:else if locked && question.control === 'long_text'}
+          <textarea
+            id={fieldId}
+            name={`answer:${question.id}`}
+            aria-required={question.required}
+            rows={shown(question.id).length > 160 ? 6 : 3}
+            disabled
+            value={shown(question.id)}
+          ></textarea>
+        {:else if locked}
+          <input
+            id={fieldId}
+            name={`answer:${question.id}`}
+            aria-required={question.required}
+            type="text"
+            disabled
+            value={shown(question.id)}
+          />
         {:else if question.control === 'long_text'}
           <textarea
             id={fieldId}

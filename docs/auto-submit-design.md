@@ -276,11 +276,19 @@ default (see "What is remembered" below).
 - **Answers save per field.** There is no save button: a field is sent when
   the user leaves it or picks a choice, one request at a time, and shows
   saving, saved or not saved. A profile or library suggestion shown on an
-  unanswered question is not an answer until the user accepts it.
+  unanswered question is not an answer until the user accepts it. A field
+  changed again while its save is on its way is compared with the value
+  being saved, so it is sent again when it ends on something else. Saves go
+  to the application the editor was opened on; leaving the page waits for
+  them and stays when one failed. A locked application shows only its
+  recorded answers, never suggestions.
 - **What is remembered.** When the editor sends `rememberShort:<questionId>` for a field it showed as remembered by default, a
   short answer (one line of text, email, yes/no) the user changed is saved
   to the private library without being asked, unless a profile fact answers
-  that question: a library copy would outrank the profile from then on.
+  that question: a library copy would outrank the profile from then on. The
+  same holds for a short answer sent again unchanged, which the editor does
+  only after a failed request, when the answer may be stored and its library
+  copy not.
   Long text and choices are remembered only when the user asks on that
   field. Callers that do not send that field save to the library only on an
   explicit `reuse:` request, as before. The raw ATS schema stays available
