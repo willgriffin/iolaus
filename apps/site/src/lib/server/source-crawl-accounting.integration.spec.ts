@@ -314,6 +314,117 @@ describe.runIf(runPostgresCoverage)(
       }
     });
 
+    it('finds an attempt through the attempt index in every statement keyed by crawl and attempt', async () => {
+      if (!primary) throw new Error('Missing primary session.');
+      const session = primary;
+      const crawlId = randomUUID();
+      const opportunityId = randomUUID();
+      await session.query('INSERT INTO source_crawls (id) VALUES (?)', [
+        crawlId,
+      ]);
+      await session.query('INSERT INTO opportunities (id) VALUES (?)', [
+        opportunityId,
+      ]);
+      const recorded: { parameters?: unknown[]; sql: string }[] = [];
+      const recording = () =>
+        transactionalSession({
+          query: async (sql: string, parameters?: unknown[]) => {
+            recorded.push({ parameters, sql });
+            return parameters
+              ? await session.query(sql, parameters)
+              : await session.query(sql);
+          },
+        } as unknown as DbSession);
+
+      // One posting written through to an opportunity, one skipped: every
+      // statement a posting's accounting runs.
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        sourceCrawlId: crawlId,
+      });
+      await prepareSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        externalId: 'indexed-1',
+        postingUrl: 'https://example.com/indexed-1',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptPersistenceIntent(recording(), {
+        attemptKey: '1',
+        intent: 'reused',
+        opportunityId,
+        sourceCrawlId: crawlId,
+      });
+      await finalizeSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        opportunityId,
+        outcome: 'reused',
+        sourceCrawlId: crawlId,
+        status: 'duplicate',
+      });
+      // Finalizing again finds nothing pending and reads the attempt back.
+      await finalizeSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        opportunityId,
+        outcome: 'reused',
+        sourceCrawlId: crawlId,
+        status: 'duplicate',
+      });
+      // The intent as a crawl writes it: together with the final identities.
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '3',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptPersistenceIntent(recording(), {
+        attemptKey: '3',
+        intent: 'reused',
+        opportunityId,
+        prepared: {
+          externalId: 'indexed-3',
+          postingUrl: 'https://example.com/indexed-3',
+        },
+        sourceCrawlId: crawlId,
+      });
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '2',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptTerminalIntent(recording(), {
+        attemptKey: '2',
+        outcome: 'skipped',
+        sourceCrawlId: crawlId,
+        status: 'skipped_not_relevant',
+      });
+      await recoverSourceCrawlAttempt(recording(), {
+        attemptKey: '2',
+        sourceCrawlId: crawlId,
+      });
+
+      const byAttempt = recorded.filter(
+        ({ sql }) => /attempt_key = \?/.test(sql) && !/^\s*INSERT/i.test(sql),
+      );
+      // Prepare, the intent with and without the final identities, finalize,
+      // terminal intent, and the two reads of an attempt.
+      expect(new Set(byAttempt.map(({ sql }) => sql)).size).toBe(7);
+      // The table here is a few rows, where the planner would read it whole
+      // whatever indexes exist. With that plan priced out, it names the
+      // attempt index only if the statement's conditions let it use one.
+      await session.query('BEGIN');
+      try {
+        await session.query('SET LOCAL enable_seqscan = off');
+        for (const { parameters, sql } of byAttempt) {
+          const plan = await session.query(`EXPLAIN ${sql}`, parameters ?? []);
+          const text = (plan.rows as Record<string, unknown>[])
+            .map((row) => String(Object.values(row)[0]))
+            .join('\n');
+          expect(text, sql).toContain(
+            'source_crawl_items_source_crawl_attempt_uidx',
+          );
+        }
+      } finally {
+        await session.query('ROLLBACK');
+      }
+    });
+
     it('fences terminal outcomes and reconciles every committed outcome', async () => {
       if (!primary) throw new Error('Missing primary session.');
       const crawlId = randomUUID();

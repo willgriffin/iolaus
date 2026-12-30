@@ -26,6 +26,8 @@ export const SOURCE_CRAWL_TIMING_PHASES = [
   'identityLookup',
   /** Taking and releasing the per-posting identity locks. */
   'identityLocks',
+  /** Opening the pinned connection the identity locks are taken on. */
+  'lockSession',
   /** Fetching public pages to find a company's website and careers URL. */
   'companyDiscovery',
   /** Reading and writing the company record. */
@@ -52,6 +54,14 @@ export const SOURCE_CRAWL_TIMING_COUNTERS = [
   'companyDiscoveriesSkipped',
   /** Postings that took a complete company's id from earlier in the crawl. */
   'companyRecordsReused',
+  /**
+   * Pinned lock connections the crawl opened. One for a crawl whose postings
+   * follow each other closely; one more after each idle release or discarded
+   * session; one per posting when the crawl had no slot to hold one.
+   */
+  'lockSessionsOpened',
+  /** Sessions dropped because their lock state was not known. */
+  'lockSessionsReplaced',
 ] as const;
 
 export type SourceCrawlTimingCounter =
