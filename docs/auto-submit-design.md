@@ -255,12 +255,12 @@ answers the user explicitly marked "save for reuse".
   the user leaves it or picks a choice, one request at a time, and shows
   saving, saved or not saved. A profile or library suggestion shown on an
   unanswered question is not an answer until the user accepts it.
-- **What is remembered.** With the editor's `rememberShortAnswers` flag, a
+- **What is remembered.** When the editor sends `rememberShort:<questionId>` for a field it showed as remembered by default, a
   short answer (one line of text, email, yes/no) the user changed is saved
   to the private library without being asked, unless a profile fact answers
   that question: a library copy would outrank the profile from then on.
   Long text and choices are remembered only when the user asks on that
-  field. Callers that do not send the flag save to the library only on an
+  field. Callers that do not send that field save to the library only on an
   explicit `reuse:` request, as before. The raw ATS schema stays available
   only as collapsed diagnostic detail.
 - **Approval needs every required answer.** The decision panel names the

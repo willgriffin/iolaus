@@ -615,36 +615,29 @@ export async function recordApplicationFormAnswers(
       reuseQuestionIds.add(questionId);
     }
   }
-
-  // The answers editor remembers short answers by default (#447): a short
-  // text, email or yes/no answer the user just changed is kept for future
-  // applications without a tick. Never a question a profile fact answers,
-  // because a library copy would outrank the profile from then on; and never
-  // long text or a choice, which need the explicit `reuse:` request above.
-  if (stringValue(form.get('rememberShortAnswers')) === 'on') {
-    for (const questionId of changedQuestionIds) {
-      const question = questionById.get(questionId);
-      if (
-        question &&
-        isShortAnswerControl(
-          atsQuestionEditing(schema.ats, question).control,
-        ) &&
-        // The editor shows a question as long text, with remembering left
-        // to the user, when its answer does not fit the short control.
-        answerFitsControl(
+  for (const questionId of changedQuestionIds) {
+    const question = questionById.get(questionId);
+    if (
+      question &&
+      // Asked for by the editor, per question: only for a field it showed
+      // as remembered by default. The checks below are the server's own.
+      stringValue(form.get(`rememberShort:${questionId}`)) === 'on' &&
+      isShortAnswerControl(atsQuestionEditing(schema.ats, question).control) &&
+      // The editor shows a question as long text, with remembering left
+      // to the user, when its answer does not fit the short control.
+      answerFitsControl(
+        schema.ats,
+        question,
+        canonicalAnswerValue(
           schema.ats,
           question,
-          canonicalAnswerValue(
-            schema.ats,
-            question,
-            priorValues.get(questionId) ?? '',
-          ),
-        ) &&
-        answerFitsControl(schema.ats, question, answers[questionId] ?? '') &&
-        !profileFactForLabel(question.label)
-      ) {
-        reuseQuestionIds.add(questionId);
-      }
+          priorValues.get(questionId) ?? '',
+        ),
+      ) &&
+      answerFitsControl(schema.ats, question, answers[questionId] ?? '') &&
+      !profileFactForLabel(question.label)
+    ) {
+      reuseQuestionIds.add(questionId);
     }
   }
 

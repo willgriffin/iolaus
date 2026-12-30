@@ -113,6 +113,10 @@ $effect(() => {
 // Edited fields waiting to be sent. One request is in flight at a time,
 // because each save is checked against the application's current revision.
 const pending = new Set<string>();
+// Fields whose last request failed. The server may have stored the answer
+// before the failure, so what is stored is unknown: the field is sent again,
+// whatever it shows, until a request for it succeeds.
+const unconfirmed = new Set<string>();
 let running: Promise<void> | null = null;
 
 function isDirty(question: AnswersEditorQuestion): boolean {
@@ -132,12 +136,7 @@ function needsSave(question: AnswersEditorQuestion): boolean {
 function queue(question: AnswersEditorQuestion, force = false): void {
   // Nothing is sent for a field that still shows what is stored: a save
   // sends the application back for approval.
-  if (!force && !needsSave(question)) {
-    // A failed field put back to what is stored has nothing left to save.
-    if (fieldState[question.id] === 'failed' && !isDirty(question)) {
-      fieldState[question.id] = 'idle';
-      fieldError[question.id] = '';
-    }
+  if (!force && !needsSave(question) && !unconfirmed.has(question.id)) {
     return;
   }
   pending.add(question.id);
@@ -155,12 +154,14 @@ async function run(): Promise<void> {
     const sent: Record<string, string> = {};
     const remembered: string[] = [];
     const body = new FormData();
-    body.set('rememberShortAnswers', 'on');
     for (const id of ids) {
       const value = (values[id] ?? '').trim();
+      if (questionById.get(id)?.rememberedByDefault) {
+        body.set(`rememberShort:${id}`, 'on');
+      }
       // The answer is sent only when it differs from what is stored, so a
       // request to remember an unchanged answer never rewrites it.
-      if (value !== (stored[id] ?? '')) {
+      if (value !== (stored[id] ?? '') || unconfirmed.has(id)) {
         sent[id] = value;
         body.set(`answer:${id}`, value);
       }
@@ -196,8 +197,10 @@ async function run(): Promise<void> {
       if (failure) {
         fieldState[id] = 'failed';
         fieldError[id] = failure;
+        unconfirmed.add(id);
         continue;
       }
+      unconfirmed.delete(id);
       if (id in sent) {
         stored[id] = sent[id];
         if ((values[id] ?? '').trim() === sent[id]) values[id] = sent[id];
@@ -247,6 +250,10 @@ function setChoice(question: AnswersEditorQuestion, value: string): void {
   // even though the field already showed it.
   queue(question, value !== (stored[question.id] ?? ''));
 }
+
+const questionById = $derived(
+  new Map(questions.map((question) => [question.id, question])),
+);
 
 const suggestedCount = $derived(
   questions.filter(

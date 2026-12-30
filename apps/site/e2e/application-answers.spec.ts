@@ -165,6 +165,21 @@ test('each kind of question has its own control, saves on its own, and unblocks 
     'Not saved',
   );
   await expect(contact).toHaveValue(address);
+  // Putting the field back does not clear the failure: the server may have
+  // stored the answer before the request failed, so it is sent again.
+  await contact.fill('');
+  await contact.blur();
+  await expect(savedState(page, 'Fictional contact address')).toHaveText(
+    'Saved',
+  );
+  await page.route('**/*provideAnswers*', (route) => route.abort(), {
+    times: 1,
+  });
+  await contact.fill(address);
+  await contact.blur();
+  await expect(savedState(page, 'Fictional contact address')).toContainText(
+    'Not saved',
+  );
   await field(page, 'Fictional contact address')
     .getByRole('button', { name: 'Try again' })
     .click();

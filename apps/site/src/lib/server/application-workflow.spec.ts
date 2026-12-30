@@ -3113,7 +3113,11 @@ describe('recordApplicationFormAnswers', () => {
         'answer:q_email': 'fictional@example.invalid',
         'answer:q_same': 'Fictional same',
         'answer:q_start': 'Fictional new',
-        rememberShortAnswers: 'on',
+        'rememberShort:q_choice': 'on',
+        'rememberShort:q_cover': 'on',
+        'rememberShort:q_email': 'on',
+        'rememberShort:q_same': 'on',
+        'rememberShort:q_start': 'on',
       }),
       subject,
     );
@@ -3161,7 +3165,9 @@ describe('recordApplicationFormAnswers', () => {
         'answer:lines': 'Fictional first\nFictional second',
         'answer:plain': 'no',
         'answer:prose': 'Fictional yes, with another condition',
-        rememberShortAnswers: 'on',
+        'rememberShort:lines': 'on',
+        'rememberShort:plain': 'on',
+        'rememberShort:prose': 'on',
       }),
       subject,
     );
@@ -3183,7 +3189,7 @@ describe('recordApplicationFormAnswers', () => {
 
     const result = await recordApplicationFormAnswers(
       'app-1',
-      formRequest({ 'reuse:q_cover': 'on', rememberShortAnswers: 'on' }),
+      formRequest({ 'reuse:q_cover': 'on' }),
       subject,
     );
 
@@ -3193,13 +3199,17 @@ describe('recordApplicationFormAnswers', () => {
     ).toBe(before);
   });
 
-  it('remembers nothing by default without the editor’s flag', async () => {
+  it('remembers nothing by default unless the editor asks for that question', async () => {
     setupApplication('{}');
     mocks.collections.set('CandidateAnswer', collection());
 
     const result = await recordApplicationFormAnswers(
       'app-1',
-      formRequest({ 'answer:q_start': 'Fictional new' }),
+      formRequest({
+        'answer:q_start': 'Fictional new',
+        // A request for another question does not cover this one.
+        'rememberShort:q_cover': 'on',
+      }),
       subject,
     );
 
@@ -3214,7 +3224,7 @@ describe('recordApplicationFormAnswers', () => {
 
     await recordApplicationFormAnswers(
       'app-1',
-      formRequest({ 'answer:q_start': '', rememberShortAnswers: 'on' }),
+      formRequest({ 'answer:q_start': '' }),
       subject,
     );
 
