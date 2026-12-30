@@ -311,8 +311,8 @@ read once, so restart the app after changing it.
 | File | Used for |
 | --- | --- |
 | `brand.css` | Colours and fonts, loaded on every page |
-| `logo.svg`, `logo-on-dark.svg` | Logo in the page header, light and dark |
-| `favicon.svg` | Browser tab icon, and the header logo on narrow screens |
+| `logo.svg`, `logo-on-dark.svg` | Logo in the page header, light and dark; the dark one needs `logo.svg` too |
+| `favicon.svg` | Browser tab icon, and the header logo on narrow screens (without it, the logo shrinks to fit) |
 | `og-card.png` | Share card, 1200 by 630 |
 | `*.woff2` | Fonts, named in lowercase with hyphens; refer to them from `brand.css` by file name |
 

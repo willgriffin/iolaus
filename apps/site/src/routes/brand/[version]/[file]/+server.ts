@@ -1,11 +1,15 @@
-import { error } from '@sveltejs/kit';
 import { getBrandFiles } from '$lib/server/brand';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ params }) => {
   const brand = getBrandFiles();
   const file = brand?.files.get(params.file);
-  if (!brand || !file) error(404, 'Not found');
+  // Another replica may already have the file, so a miss must not stick either.
+  if (!brand || !file)
+    return new Response('Not found', {
+      headers: { 'cache-control': 'no-store' },
+      status: 404,
+    });
   return new Response(file.body, {
     headers: {
       // During a rollout a page from one replica can ask another for a version

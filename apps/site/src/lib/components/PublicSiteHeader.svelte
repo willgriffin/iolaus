@@ -27,7 +27,7 @@ const shell = $derived(
 // The centre belongs to the page's own actions when it has any.
 const brand = $derived(!center && shell?.brand?.logo ? shell.brand : null);
 </script>
-<header class="site-header" class:branded={brand} class:crowded={brand && actions}>
+<header class="site-header" class:branded={brand} class:crowded={brand && actions} class:mark={brand?.favicon}>
   <nav aria-label="Main navigation">
     {#if showAccount}<a href={signedIn ? '/admin' : '/login?next=%2Fshortlist'} aria-label={signedIn ? 'Your workspace' : 'Sign in'} title={signedIn ? 'Your workspace' : 'Sign in'}><User size={22} aria-hidden="true" /></a>{/if}
     <a href={signedIn ? '/admin/tasks' : '/shortlist'} aria-label={signedIn ? 'Tasks' : 'Shortlist'} title={signedIn ? 'Tasks' : 'Shortlist'}><Heart size={22} aria-hidden="true" /></a>
@@ -37,7 +37,7 @@ const brand = $derived(!center && shell?.brand?.logo ? shell.brand : null);
     <a class="logo" href="/" aria-label={`${shell?.appName ?? 'Site'}, home`}>
       <img class="wide on-light" class:only={!brand.logoOnDark} src={brand.logo} alt="" />
       {#if brand.logoOnDark}<img class="wide on-dark" src={brand.logoOnDark} alt="" />{/if}
-      <img class="small" src={brand.favicon ?? brand.logo} alt="" />
+      {#if brand.favicon}<img class="small" src={brand.favicon} alt="" />{/if}
     </a>
   {/if}
   {#if center}<div class="header-center">{@render center()}</div>{/if}
@@ -60,7 +60,7 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 }
 .logo { grid-column:2; grid-row:1; width:auto; min-width:44px; border-radius:.5rem; }
 .logo:hover { background:none; }
-.logo img { display:block; width:auto; height:30px; }
+.logo img { display:block; width:auto; max-width:40vw; height:30px; object-fit:contain; }
 .logo .small { display:none; height:36px; }
 .logo .on-dark { display:none; }
 :global(:root[data-color-scheme='dark']) .logo .on-dark { display:block; }
@@ -69,8 +69,8 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .site-header.branded { grid-template-rows:44px; }
 }
 @media(max-width:32rem) {
-  .site-header.branded .logo .wide { display:none; }
-  .site-header.branded .logo .small { display:block; }
+  .site-header.mark .logo .wide { display:none; }
+  .site-header.mark .logo .small { display:block; }
 }
 @media(max-width:22rem) {
   .site-header.crowded .logo { display:none; }
@@ -79,6 +79,7 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 @media(max-width:48rem) {
   :global(.smrt-admin-shell) .site-header.branded { grid-template-rows:44px 56px; }
   :global(.smrt-admin-shell) .site-header.branded .logo { display:inline-flex; grid-column:1 / -1; grid-row:2; justify-self:center; }
+  :global(.smrt-admin-shell) .site-header.branded .logo img { max-width:80vw; }
   /* Unless the page's own controls already fill that row. */
   :global(.smrt-admin-shell) .site-header.branded:has(.header-auxiliary, :global(.task-header-controls), :global(.source-header-controls)) .logo { display:none; }
 }

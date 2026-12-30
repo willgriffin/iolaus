@@ -8,13 +8,15 @@ import type { Brand } from '$lib/brand';
  * by IOLAUS_BRAND_DIR. Unset, the app keeps its built-in look. The folder is
  * trusted deployment configuration, but only known file kinds are served.
  */
-const NAMED_FILES: Readonly<Record<string, string>> = {
-  'brand.css': 'text/css; charset=utf-8',
-  'favicon.svg': 'image/svg+xml',
-  'logo-on-dark.svg': 'image/svg+xml',
-  'logo.svg': 'image/svg+xml',
-  'og-card.png': 'image/png',
-};
+const NAMED_FILES = new Map(
+  Object.entries({
+    'brand.css': 'text/css; charset=utf-8',
+    'favicon.svg': 'image/svg+xml',
+    'logo-on-dark.svg': 'image/svg+xml',
+    'logo.svg': 'image/svg+xml',
+    'og-card.png': 'image/png',
+  }),
+);
 const FONT_FILE = /^[a-z0-9][a-z0-9-]*\.woff2$/u;
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -33,7 +35,8 @@ export function readBrandFiles(directory: string): BrandFiles | null {
   const digest = createHash('sha256');
   for (const name of readdirSync(directory).sort()) {
     const contentType =
-      NAMED_FILES[name] ?? (FONT_FILE.test(name) ? 'font/woff2' : undefined);
+      NAMED_FILES.get(name) ??
+      (FONT_FILE.test(name) ? 'font/woff2' : undefined);
     if (!contentType) continue;
     const path = join(directory, name);
     const stat = statSync(path);

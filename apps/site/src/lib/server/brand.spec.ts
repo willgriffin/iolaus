@@ -19,17 +19,18 @@ const request = (version: string, file: string) =>
   GET({ params: { version, file } } as unknown as Parameters<typeof GET>[0]);
 
 describe('brand folder', () => {
-  it('keeps the built-in look when unset', () => {
+  it('keeps the built-in look when unset', async () => {
     vi.stubEnv('IOLAUS_BRAND_DIR', '');
     expect(getBrandFiles()).toBeNull();
     expect(getBrand()).toBeNull();
-    expect(() => request('x', 'brand.css')).toThrow();
+    expect((await request('x', 'brand.css')).status).toBe(404);
   });
 
   it('serves only known files and versions their addresses', async () => {
     writeFileSync(join(directory, 'brand.css'), ':root{}');
     writeFileSync(join(directory, 'body-font.woff2'), 'font');
     writeFileSync(join(directory, 'notes.txt'), 'private');
+    writeFileSync(join(directory, 'constructor'), 'private');
     mkdirSync(join(directory, 'logo.svg'));
     vi.stubEnv('IOLAUS_BRAND_DIR', directory);
 
@@ -53,8 +54,11 @@ describe('brand folder', () => {
     expect(current.headers.get('cache-control')).toContain('immutable');
     const other = await request('older', 'brand.css');
     expect(other.headers.get('cache-control')).toBe('no-store');
-    expect(() => request(version, 'notes.txt')).toThrow();
-    expect(() => request(version, '../brand.css')).toThrow();
+    for (const name of ['notes.txt', '../brand.css', 'constructor']) {
+      const missing = await request(version, name);
+      expect(missing.status).toBe(404);
+      expect(missing.headers.get('cache-control')).toBe('no-store');
+    }
   });
 
   it('changes the version when a file changes', () => {
