@@ -343,10 +343,13 @@ onMount(() => {
   @media (forced-colors:active) {
     .category-directory button { border:2px solid ButtonText; }
     .category-directory button[aria-pressed='true'], .chips button[aria-pressed='true'] { forced-color-adjust:none; border-color:Highlight; background:Highlight; color:HighlightText; }
+    .search-home button:focus-visible { outline-color:CanvasText; }
   }
 
   .search-action { position:sticky; bottom:0; z-index:2; border-top:2px solid var(--border-strong); background:var(--bg); }
   .search-action .content { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding-block:.65rem; }
   .search-action span { min-width:0; color:var(--ink-3); font-size:.95rem; line-height:1.3; }
   .search-button { flex:none; min-height:3.5rem; padding:0 clamp(1.1rem, 3vw, 1.8rem); border-radius:999px; background:var(--accent); color:var(--bg); font-weight:700; }
+  /* The count is also in the selected skills heading. */
+  @media (max-width:22rem) { .search-action .content { justify-content:flex-end; } .search-action span { display:none; } }
 </style>
