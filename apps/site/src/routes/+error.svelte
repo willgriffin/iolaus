@@ -13,7 +13,7 @@ const shell = $derived(
     }
   ).shell ?? null,
 );
-const appName = $derived(shell?.appName ?? 'JobGenius');
+const appName = $derived(shell?.appName ?? 'Iolaus');
 const notFound = $derived(status === 404);
 const clientError = $derived(status >= 400 && status < 500 && !notFound);
 const heading = $derived(

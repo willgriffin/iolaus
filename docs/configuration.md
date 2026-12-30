@@ -302,6 +302,34 @@ render the published resume. When using SQLite, the root reads the current
 resume for each request and uses a digest of the content as its HTTP cache
 validator.
 
+### Your own look
+
+Set `IOLAUS_BRAND_DIR` to a folder on the server to replace the built-in look.
+Every file is optional; other files in the folder are ignored. The folder is
+read once, so restart the app after changing it.
+
+| File | Used for |
+| --- | --- |
+| `brand.css` | Colours and fonts, loaded on every page |
+| `logo.svg`, `logo-on-dark.svg` | Logo in the page header, light and dark |
+| `favicon.svg` | Browser tab icon, and the header logo on narrow screens |
+| `og-card.png` | Share card, 1200 by 630 |
+| `*.woff2` | Fonts, named in lowercase with hyphens; refer to them from `brand.css` by file name |
+
+Files are limited to 1 MiB each and are served from the app's own address under
+`/brand/`. If the folder cannot be read, the app logs it and keeps the built-in
+look.
+
+`brand.css` overrides the variables in `apps/site/src/lib/styles.css`
+(`--bg`, `--ink`, `--accent` and the others, plus `--font-heading`) for public
+pages, and the `--smrt-*` theme variables for the workspace. Repeat the
+selector so it wins over the built-in values:
+
+```css
+:root:root { --accent: #0b5; }
+:root:root[data-color-scheme="dark"] { --accent: #5e9; }
+```
+
 ### Account export and deletion
 
 Every signed-in user can manage their own data at `/admin/account` (linked from

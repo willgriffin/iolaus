@@ -263,7 +263,7 @@ onMount(() => {
   .search-home { max-width: 76rem; margin: 0 auto; padding: 1rem; }
   .hero { padding: clamp(1.5rem, 5vw, 4rem); border-radius: 1.25rem; background: linear-gradient(135deg, var(--tag-bg), var(--accent-soft)); box-shadow: var(--shadow); }
   .eyebrow { margin: 0 0 .45rem; color: var(--ink-3); font-size: .78rem; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
-  h1, h2, h3 { font-family: Georgia, 'Times New Roman', serif; } h1 { max-width: 18ch; margin: 0; font-size: clamp(2.25rem, 7vw, 4.6rem); line-height: .98; letter-spacing: -.045em; } h2 { margin: 0; font-size: clamp(1.65rem, 4vw, 2.5rem); letter-spacing: -.03em; }
+  h1, h2, h3 { font-family: var(--font-heading, Georgia, 'Times New Roman', serif); } h1 { max-width: 18ch; margin: 0; font-size: clamp(2.25rem, 7vw, 4.6rem); line-height: .98; letter-spacing: -.045em; } h2 { margin: 0; font-size: clamp(1.65rem, 4vw, 2.5rem); letter-spacing: -.03em; }
   .hero > p:not(.eyebrow) { max-width: 38rem; font-size: 1.1rem; line-height: 1.55; }
   .search-form { display: grid; gap: .65rem; max-width: 62rem; margin-top: 1.5rem; } .search-form > label, .location-row > label { font-weight: 700; } .location-row label span, .selected-skills h2 span { color: var(--ink-3); font: 500 .85rem system-ui, sans-serif; }
   input, button { box-sizing: border-box; font: inherit; } button { cursor: pointer; } button:disabled { cursor: not-allowed; opacity: .55; }
