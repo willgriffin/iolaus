@@ -8,6 +8,7 @@ import Package from '@lucide/svelte/icons/package';
 import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 import Save from '@lucide/svelte/icons/save';
 import Send from '@lucide/svelte/icons/send';
+import type { SubmitFunction } from '@sveltejs/kit';
 import { enhance } from '$app/forms';
 import ApplicationOpportunityOverview from '$lib/components/admin/ApplicationOpportunityOverview.svelte';
 import { renderSafeMarkdown } from '$lib/markdown-preview';
@@ -122,6 +123,24 @@ function commentsFor(materialType: string): RecordLike[] {
 function renderedMaterialBody(material: ReviewMaterial): string {
   return renderSafeMarkdown(material.body);
 }
+
+// The answers form shows stored values. The default enhanced submit resets
+// the form after a success, which blanks every field whose stored value did
+// not change; the next save would read those blanks as deliberate clearing
+// and delete the answers. Keep what the fields show. A "save for reuse" tick
+// is a one-time request, so it is cleared once the save succeeded: left
+// ticked, the next save would write the library again.
+const keepFieldValues: SubmitFunction =
+  () =>
+  async ({ formElement, result, update }) => {
+    await update({ reset: false });
+    if (result.type !== 'success') return;
+    for (const box of formElement.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"][name^="reuse:"]',
+    )) {
+      box.checked = false;
+    }
+  };
 
 function answerSourceLabel(source: AnswersEditorQuestion['source']): string {
   if (source === 'profile') return 'From saved profile';
@@ -351,7 +370,7 @@ $effect(() => {
               </details>
             {/if}
           {:else if material.materialType === 'answers' && data.answersEditor.hasSchema}
-            <form use:enhance
+            <form use:enhance={keepFieldValues}
               method="POST"
               action="?/provideAnswers"
               class="answers-editor"
