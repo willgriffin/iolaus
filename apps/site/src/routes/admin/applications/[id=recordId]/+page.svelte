@@ -8,6 +8,7 @@ import Package from '@lucide/svelte/icons/package';
 import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 import Save from '@lucide/svelte/icons/save';
 import Send from '@lucide/svelte/icons/send';
+import type { SubmitFunction } from '@sveltejs/kit';
 import { enhance } from '$app/forms';
 import ApplicationOpportunityOverview from '$lib/components/admin/ApplicationOpportunityOverview.svelte';
 import { renderSafeMarkdown } from '$lib/markdown-preview';
@@ -122,6 +123,16 @@ function commentsFor(materialType: string): RecordLike[] {
 function renderedMaterialBody(material: ReviewMaterial): string {
   return renderSafeMarkdown(material.body);
 }
+
+// The answers form shows stored values. The default enhanced submit resets
+// the form after a success, which blanks every field whose stored value did
+// not change; the next save would read those blanks as deliberate clearing
+// and delete the answers. Keep what the fields show.
+const keepFieldValues: SubmitFunction =
+  () =>
+  async ({ update }) => {
+    await update({ reset: false });
+  };
 
 function answerSourceLabel(source: AnswersEditorQuestion['source']): string {
   if (source === 'profile') return 'From saved profile';
@@ -351,7 +362,7 @@ $effect(() => {
               </details>
             {/if}
           {:else if material.materialType === 'answers' && data.answersEditor.hasSchema}
-            <form use:enhance
+            <form use:enhance={keepFieldValues}
               method="POST"
               action="?/provideAnswers"
               class="answers-editor"
