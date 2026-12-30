@@ -80,6 +80,11 @@ export interface OpportunityResumeFitReviewProjectionMap
 }
 
 export async function loadCurrentOpportunityResumeFitReviewProjections(input: {
+  /**
+   * Reviews rebuilt at once; 4 unless the caller is sharing a budget. Each
+   * review loads the candidate evidence two reads wide.
+   */
+  concurrency?: number;
   opportunities: Record<string, unknown>[];
   subject: WorkspaceSubject;
 }): Promise<OpportunityResumeFitReviewProjectionMap> {
@@ -162,182 +167,199 @@ export async function loadCurrentOpportunityResumeFitReviewProjections(input: {
   let next = 0;
   // Bound fresh private receipt/catalog reconstruction independently of page size.
   await Promise.all(
-    Array.from({ length: Math.min(4, opportunities.length) }, async () => {
-      while (next < opportunities.length) {
-        const opportunity = opportunities[next++];
-        const selectedVerificationVersion = verifiedVersions.get(
-          opportunity.id,
-        );
-        const selectedVerified = selectedVerificationVersion !== undefined;
-        const selectedComplete =
-          selectedVerified || completeIds.has(opportunity.id);
-        const verified = selectedVerified
-          ? await readCurrentOpportunityReviewStrengthVerification(
-              opportunity,
-              subject,
-              { version: selectedVerificationVersion },
-            )
-          : undefined;
-        if (
-          selectedVerified &&
-          (!verified ||
-            verified.contractVersion !== selectedVerificationVersion ||
-            verified.verification?.version !== selectedVerificationVersion ||
-            verified.mode !== 'independent_strength_verification' ||
-            verified.model !== OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_MODEL ||
-            verified.effectiveReview.model !== 'openai/gpt-6.1-sol' ||
-            verified.originalReview.model !== 'openai/gpt-6.1-sol')
-        )
-          continue;
-        const result = selectedVerified
-          ? verified?.effectiveReview
-          : selectedComplete
-            ? await readCurrentOpportunityResumeFitReview(
+    Array.from(
+      {
+        length: Math.min(
+          Math.max(1, Math.floor(input.concurrency ?? 4)),
+          opportunities.length,
+        ),
+      },
+      async () => {
+        while (next < opportunities.length) {
+          const opportunity = opportunities[next++];
+          const selectedVerificationVersion = verifiedVersions.get(
+            opportunity.id,
+          );
+          const selectedVerified = selectedVerificationVersion !== undefined;
+          const selectedComplete =
+            selectedVerified || completeIds.has(opportunity.id);
+          const verified = selectedVerified
+            ? await readCurrentOpportunityReviewStrengthVerification(
                 opportunity,
                 subject,
-                {
-                  version: OPPORTUNITY_RESUME_FIT_REVIEW_COMPLETE_VERSION,
-                  model: 'openai/gpt-6-luna',
-                },
+                { version: selectedVerificationVersion },
               )
-            : await readCurrentOpportunityResumeFitReview(opportunity, subject);
-        if (!result) continue;
-        if (
-          selectedComplete &&
-          (result.contractVersion !==
-            OPPORTUNITY_RESUME_FIT_REVIEW_COMPLETE_VERSION ||
-            result.model !==
-              (selectedVerified ? 'openai/gpt-6.1-sol' : 'openai/gpt-6-luna') ||
-            result.mode !== 'complete_material')
-        )
-          continue;
-        if (!selectedComplete && result.mode === 'complete_material') continue;
-        // V4 display waits for the native reader's canonical QA acceptance,
-        // independently of any model-supplied consideration flag.
-        const completion = result.coverage.completion;
-        if (
-          result.mode === 'complete_material' &&
-          (!result.evidenceFit ||
-            completion?.status !== 'reviewed_with_unknowns' ||
-            completion.consideredComplete !== true ||
-            completion.unprocessedClauseIds.length)
-        )
-          continue;
-        const probabilityPairs =
-          verified?.contractVersion ===
-          OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_VERSION
-            ? result.requirements
-                .filter((row) => row.sourceDisposition !== 'context')
-                .map((row) => {
-                  const judgment = verified.judgments.find(
-                    (item) =>
-                      item.dimension === 'partial_relevance' &&
-                      item.requirementId === row.id,
-                  );
-                  const cited =
-                    row.sourceDisposition === 'criterion' &&
-                    row.candidateCitations.length > 0 &&
-                    row.postingCitations.length > 0 &&
-                    !!judgment;
-                  return {
-                    requirementId: row.id,
-                    probability: cited ? judgment.probability : 0,
-                    evidenceStatus: cited
-                      ? ('cited' as const)
-                      : ('unestablished' as const),
-                  };
-                })
             : undefined;
-        const advisoryRelevance: OpportunityAdvisoryRelevance | undefined =
-          probabilityPairs && result.evidenceFit
-            ? {
-                kind: 'supplied_evidence_relevance',
-                criterionProbabilityPairs: probabilityPairs,
-                denominator: result.evidenceFit.consideredCriterionCount,
-                weightedMean: advisoryRelevanceMean(
-                  probabilityPairs,
-                  result.evidenceFit.consideredCriterionCount,
-                ),
-              }
-            : undefined;
-        if (selectedComplete)
-          projections.completeReviewStatuses.set(
-            opportunity.id as string,
-            'current',
-          );
-        projections.set(opportunity.id as string, {
-          version: 'opportunity-resume-fit-review-projection/v1',
-          mode: result.mode,
-          resultContractVersion: result.contractVersion,
-          ...(advisoryRelevance ? { advisoryRelevance } : {}),
-          ...(verified
-            ? {
-                verification: {
-                  sourceStatus: 'current' as const,
-                  version: verified.verification.version,
-                  model: verified.verification.model,
-                  strengthClaimCount: verified.verification.strengthClaimCount,
-                  verifiedStrengthCount:
-                    verified.verification.verifiedStrengthCount,
-                  seniorityClaimCount:
-                    verified.verification.seniorityClaimCount,
-                  verifiedSeniorityCount:
-                    verified.verification.verifiedSeniorityCount,
-                  ...(verified.verification.version ===
-                  OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_VERSION
-                    ? {
-                        partialClaimCount:
-                          verified.verification.partialClaimCount,
-                        verifiedPartialCount:
-                          verified.verification.verifiedPartialCount,
-                        partialSupportedRequirementIds: [
-                          ...(verified.verification
-                            .partialSupportedRequirementIds ?? []),
-                        ],
-                      }
-                    : {}),
-                },
-              }
-            : {}),
-          ...(result.mode === 'complete_material' && completion
-            ? {
-                evidenceFit: structuredClone(result.evidenceFit),
-                completion: {
-                  status: 'reviewed_with_unknowns' as const,
-                  consideredComplete: true as const,
-                  catalogClauseCount: completion.catalogClauseCount,
-                  reviewedMaterialClauseCount:
-                    completion.reviewedMaterialClauseCount,
-                  possibleRequirementCount: completion.possibleRequirementCount,
-                  unprocessedClauseIds: [...completion.unprocessedClauseIds],
-                },
-              }
-            : {}),
-          sourceStatus: 'current',
-          model: result.model,
-          coverage: structuredClone(result.coverage),
-          requirements: structuredClone(
-            result.requirements.map((row) => {
-              const original = verified?.originalReview.requirements.find(
-                (item) => item.id === row.id,
-              );
-              return original &&
-                (original.status === 'strength' ||
-                  original.seniority === 'supported')
-                ? {
-                    ...row,
-                    originalSolSuggestion: {
-                      status: original.status,
-                      seniority: original.seniority,
-                      note: original.note,
-                    },
-                  }
-                : row;
-            }),
-          ),
-        });
-      }
-    }),
+          if (
+            selectedVerified &&
+            (!verified ||
+              verified.contractVersion !== selectedVerificationVersion ||
+              verified.verification?.version !== selectedVerificationVersion ||
+              verified.mode !== 'independent_strength_verification' ||
+              verified.model !==
+                OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_MODEL ||
+              verified.effectiveReview.model !== 'openai/gpt-6.1-sol' ||
+              verified.originalReview.model !== 'openai/gpt-6.1-sol')
+          )
+            continue;
+          const result = selectedVerified
+            ? verified?.effectiveReview
+            : selectedComplete
+              ? await readCurrentOpportunityResumeFitReview(
+                  opportunity,
+                  subject,
+                  {
+                    version: OPPORTUNITY_RESUME_FIT_REVIEW_COMPLETE_VERSION,
+                    model: 'openai/gpt-6-luna',
+                  },
+                )
+              : await readCurrentOpportunityResumeFitReview(
+                  opportunity,
+                  subject,
+                );
+          if (!result) continue;
+          if (
+            selectedComplete &&
+            (result.contractVersion !==
+              OPPORTUNITY_RESUME_FIT_REVIEW_COMPLETE_VERSION ||
+              result.model !==
+                (selectedVerified
+                  ? 'openai/gpt-6.1-sol'
+                  : 'openai/gpt-6-luna') ||
+              result.mode !== 'complete_material')
+          )
+            continue;
+          if (!selectedComplete && result.mode === 'complete_material')
+            continue;
+          // V4 display waits for the native reader's canonical QA acceptance,
+          // independently of any model-supplied consideration flag.
+          const completion = result.coverage.completion;
+          if (
+            result.mode === 'complete_material' &&
+            (!result.evidenceFit ||
+              completion?.status !== 'reviewed_with_unknowns' ||
+              completion.consideredComplete !== true ||
+              completion.unprocessedClauseIds.length)
+          )
+            continue;
+          const probabilityPairs =
+            verified?.contractVersion ===
+            OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_VERSION
+              ? result.requirements
+                  .filter((row) => row.sourceDisposition !== 'context')
+                  .map((row) => {
+                    const judgment = verified.judgments.find(
+                      (item) =>
+                        item.dimension === 'partial_relevance' &&
+                        item.requirementId === row.id,
+                    );
+                    const cited =
+                      row.sourceDisposition === 'criterion' &&
+                      row.candidateCitations.length > 0 &&
+                      row.postingCitations.length > 0 &&
+                      !!judgment;
+                    return {
+                      requirementId: row.id,
+                      probability: cited ? judgment.probability : 0,
+                      evidenceStatus: cited
+                        ? ('cited' as const)
+                        : ('unestablished' as const),
+                    };
+                  })
+              : undefined;
+          const advisoryRelevance: OpportunityAdvisoryRelevance | undefined =
+            probabilityPairs && result.evidenceFit
+              ? {
+                  kind: 'supplied_evidence_relevance',
+                  criterionProbabilityPairs: probabilityPairs,
+                  denominator: result.evidenceFit.consideredCriterionCount,
+                  weightedMean: advisoryRelevanceMean(
+                    probabilityPairs,
+                    result.evidenceFit.consideredCriterionCount,
+                  ),
+                }
+              : undefined;
+          if (selectedComplete)
+            projections.completeReviewStatuses.set(
+              opportunity.id as string,
+              'current',
+            );
+          projections.set(opportunity.id as string, {
+            version: 'opportunity-resume-fit-review-projection/v1',
+            mode: result.mode,
+            resultContractVersion: result.contractVersion,
+            ...(advisoryRelevance ? { advisoryRelevance } : {}),
+            ...(verified
+              ? {
+                  verification: {
+                    sourceStatus: 'current' as const,
+                    version: verified.verification.version,
+                    model: verified.verification.model,
+                    strengthClaimCount:
+                      verified.verification.strengthClaimCount,
+                    verifiedStrengthCount:
+                      verified.verification.verifiedStrengthCount,
+                    seniorityClaimCount:
+                      verified.verification.seniorityClaimCount,
+                    verifiedSeniorityCount:
+                      verified.verification.verifiedSeniorityCount,
+                    ...(verified.verification.version ===
+                    OPPORTUNITY_REVIEW_STRENGTH_VERIFICATION_VERSION
+                      ? {
+                          partialClaimCount:
+                            verified.verification.partialClaimCount,
+                          verifiedPartialCount:
+                            verified.verification.verifiedPartialCount,
+                          partialSupportedRequirementIds: [
+                            ...(verified.verification
+                              .partialSupportedRequirementIds ?? []),
+                          ],
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(result.mode === 'complete_material' && completion
+              ? {
+                  evidenceFit: structuredClone(result.evidenceFit),
+                  completion: {
+                    status: 'reviewed_with_unknowns' as const,
+                    consideredComplete: true as const,
+                    catalogClauseCount: completion.catalogClauseCount,
+                    reviewedMaterialClauseCount:
+                      completion.reviewedMaterialClauseCount,
+                    possibleRequirementCount:
+                      completion.possibleRequirementCount,
+                    unprocessedClauseIds: [...completion.unprocessedClauseIds],
+                  },
+                }
+              : {}),
+            sourceStatus: 'current',
+            model: result.model,
+            coverage: structuredClone(result.coverage),
+            requirements: structuredClone(
+              result.requirements.map((row) => {
+                const original = verified?.originalReview.requirements.find(
+                  (item) => item.id === row.id,
+                );
+                return original &&
+                  (original.status === 'strength' ||
+                    original.seniority === 'supported')
+                  ? {
+                      ...row,
+                      originalSolSuggestion: {
+                        status: original.status,
+                        seniority: original.seniority,
+                        note: original.note,
+                      },
+                    }
+                  : row;
+              }),
+            ),
+          });
+        }
+      },
+    ),
   );
   return projections;
 }

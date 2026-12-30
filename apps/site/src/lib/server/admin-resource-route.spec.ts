@@ -70,6 +70,10 @@ const mocks = vi.hoisted(() => {
     loadCurrentOpportunityVideoRequirementsProjections: vi.fn(
       async () => new Map(),
     ),
+    loadCurrentSourceEligibilityProjections: vi.fn(async () => new Map()),
+    loadCurrentOpportunityResumeFitReviewProjections: vi.fn(async () =>
+      Object.assign(new Map(), { completeReviewStatuses: new Map() }),
+    ),
     latestPostingPreflightStatus: vi.fn(async (id: string) => ({
       checkedAt: '2026-09-01T00:00:00.000Z',
       reason: 'http_ok',
@@ -138,6 +142,16 @@ vi.mock('./opportunity-assessment-partial-projection', () => ({
 vi.mock('./opportunity-review-overlay', () => ({
   loadCurrentOpportunityReviewOverlays:
     mocks.loadCurrentOpportunityReviewOverlays,
+}));
+
+vi.mock('./opportunity-source-eligibility-projection.js', () => ({
+  loadCurrentSourceEligibilityProjections:
+    mocks.loadCurrentSourceEligibilityProjections,
+}));
+
+vi.mock('./opportunity-resume-fit-review-projection.js', () => ({
+  loadCurrentOpportunityResumeFitReviewProjections:
+    mocks.loadCurrentOpportunityResumeFitReviewProjections,
 }));
 
 vi.mock('./opportunity-video-requirements-projection', () => ({
@@ -1385,6 +1399,108 @@ describe('admin-resource-route', () => {
     expect(unfiltered.pagination.totalRecords).toBe(2);
   });
 
+  it('keeps the opportunity context within its read budget and returns the same context however the reads finish', async () => {
+    const reads = { inFlight: 0, peak: 0, total: 0 };
+    // Each stand-in counts for the database reads the real loader can have
+    // open at once, and stays open for some turns of the event loop.
+    const tracked =
+      <T>(weight: number, value: T, turns = 1) =>
+      async (): Promise<T> => {
+        reads.inFlight += weight;
+        reads.total += 1;
+        reads.peak = Math.max(reads.peak, reads.inFlight);
+        try {
+          for (let turn = 0; turn < turns; turn += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+          return value;
+        } finally {
+          reads.inFlight -= weight;
+        }
+      };
+    const opportunity = {
+      companyId: 'company-1',
+      id: 'opp-1',
+      title: 'Synthetic role',
+    };
+    const overlay = { humanReviewStatus: 'apply' };
+    const screening = { mode: 'coarse_screen', status: 'clear_mismatch' };
+    const video = { status: 'required' };
+    const questions = () =>
+      Object.assign(new Map([['opp-1', { status: 'current' }]]), {
+        questionScreeningEnabled: true,
+        questionScreeningStatuses: new Map([['opp-1', 'current']]),
+      });
+    const arrange = (slow: boolean) => {
+      const turns = (n: number) => (slow ? n : 1);
+      mocks.listPrivateRecords.mockImplementation(tracked(1, [], turns(2)));
+      mocks.loadCurrentOpportunityReviewOverlays.mockImplementation(
+        tracked(1, new Map([['opp-1', overlay]]), turns(7)),
+      );
+      mocks.loadOpportunityScreeningProjectionPages.mockImplementation(
+        tracked(1, new Map([['opp-1', screening]]), turns(5)),
+      );
+      mocks.loadCurrentPartialOpportunityAssessmentProjections.mockImplementation(
+        tracked(2, new Map(), turns(3)),
+      );
+      mocks.loadCurrentOpportunityAssessmentProjections.mockImplementation(
+        tracked(3, new Map(), turns(4)),
+      );
+      mocks.loadCurrentOpportunityVideoRequirementsProjections.mockImplementation(
+        tracked(4, new Map([['opp-1', video]]), turns(1)),
+      );
+      mocks.loadCurrentScreeningQuestionAssessmentProjections.mockImplementation(
+        tracked(4, questions(), turns(6)),
+      );
+      mocks.loadCurrentSourceEligibilityProjections.mockImplementation(
+        tracked(4, new Map(), turns(2)),
+      );
+      // Two reviews at a time, each two reads wide: its widest here.
+      mocks.loadCurrentOpportunityResumeFitReviewProjections.mockImplementation(
+        tracked(
+          4,
+          Object.assign(new Map(), { completeReviewStatuses: new Map() }),
+          turns(8),
+        ),
+      );
+    };
+    const { attachOpportunityContext, OPPORTUNITY_CONTEXT_READ_CAPACITY } =
+      await import('./admin-resource-route');
+
+    arrange(false);
+    const [plain] = await attachOpportunityContext([opportunity], {
+      workspaceSubject,
+    });
+    arrange(true);
+    reads.peak = 0;
+    reads.total = 0;
+    const [staggered] = await attachOpportunityContext([opportunity], {
+      workspaceSubject,
+    });
+
+    expect(OPPORTUNITY_CONTEXT_READ_CAPACITY).toBe(4);
+    expect(reads.total).toBeGreaterThanOrEqual(11);
+    expect(reads.peak).toBeLessThanOrEqual(OPPORTUNITY_CONTEXT_READ_CAPACITY);
+    expect(staggered).toEqual(plain);
+    expect(staggered?.reviewOverlay).toEqual(overlay);
+    expect(staggered?.screeningProjection).toEqual(screening);
+    expect(staggered?.videoRequirements).toEqual(video);
+    // The loaders that run their own workers are told to stay inside the
+    // same budget.
+    expect(
+      mocks.loadCurrentOpportunityVideoRequirementsProjections,
+    ).toHaveBeenLastCalledWith([opportunity], { concurrency: 4 });
+    expect(
+      mocks.loadCurrentScreeningQuestionAssessmentProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
+    expect(
+      mocks.loadCurrentSourceEligibilityProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
+    expect(
+      mocks.loadCurrentOpportunityResumeFitReviewProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 2 }));
+  });
+
   it('attaches cited coarse screening separately from assessment and human decisions', async () => {
     const opportunity = {
       id: 'opp-1',
@@ -1496,7 +1612,7 @@ describe('admin-resource-route', () => {
     });
     expect(
       mocks.loadCurrentOpportunityVideoRequirementsProjections,
-    ).toHaveBeenCalledWith([opportunity]);
+    ).toHaveBeenCalledWith([opportunity], { concurrency: 4 });
     expect(persisted?.videoRequirements).toEqual(required);
 
     const [unknown] = await attachOpportunityContext([opportunity], {
@@ -1608,6 +1724,7 @@ describe('admin-resource-route', () => {
     expect(
       mocks.loadCurrentScreeningQuestionAssessmentProjections,
     ).toHaveBeenCalledWith({
+      concurrency: 4,
       opportunities: [opportunity],
       subject: workspaceSubject,
     });

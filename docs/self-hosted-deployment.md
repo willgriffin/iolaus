@@ -463,3 +463,19 @@ If the catalog's read connection verifies the database certificate against a
 pinned CA file, that file has to be replaced when the database's CA rotates,
 and the web process restarted so new connections load it. An expired or
 replaced CA shows up here as a certificate code.
+
+## Opportunity page timing
+
+Opportunity list and detail pages load their per-row context (applications,
+assessments, eligibility, screening and review state) through one read budget:
+at most four database reads in flight for a page load, out of a hosted
+process's pool of five. To see where a page's time goes, the web process writes
+one line a minute for list pages and one for detail pages:
+
+```json
+{"event":"opportunity_context.timing","page":"list","rows":100,"totalMs":0,"capacity":4,"peakInFlight":4,"reads":{"applications":0,"assessmentProjections":0},"loadsSinceLastLine":0}
+```
+
+`reads` gives the milliseconds each of the thirteen reads took, by name;
+`loadsSinceLastLine` counts the page loads that were not printed. The line
+carries durations and counts only.

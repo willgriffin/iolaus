@@ -1152,7 +1152,12 @@ function projection(
 }
 /** One owned saved-locator selection and one candidate/question snapshot, never whole-corpus hydration. */
 export async function loadCurrentScreeningQuestionAssessmentProjections(
-  input: { opportunities: Row[]; subject: WorkspaceSubject },
+  input: {
+    /** Receipts read at once; 4 unless the caller is sharing a budget. */
+    concurrency?: number;
+    opportunities: Row[];
+    subject: WorkspaceSubject;
+  },
   deps: ScreeningQuestionAssessmentDependencies = {},
 ): Promise<ScreeningQuestionAssessmentProjectionMap> {
   const result: ScreeningQuestionAssessmentProjectionMap = Object.assign(
@@ -1239,72 +1244,82 @@ export async function loadCurrentScreeningQuestionAssessmentProjections(
       }
       let next = 0;
       await Promise.all(
-        Array.from({ length: Math.min(4, selected.length) }, async () => {
-          while (next < selected.length) {
-            const id = selected[next++]!;
-            try {
-              let prepared = await prepare(id, owned, deps, shared);
-              let actual = await receipt(prepared, owned, deps);
-              if (!actual) {
-                const preScreen = prepareOpportunityRolePreScreen(
-                  prepared,
-                  shared.profile,
-                );
-                if (preScreen) {
-                  const screened = await receipt(preScreen, owned, deps);
-                  if (screened?.result.rolePreScreen?.outcome === 'unrelated') {
-                    prepared = preScreen;
-                    actual = screened;
+        Array.from(
+          {
+            length: Math.min(
+              Math.max(1, Math.floor(input.concurrency ?? 4)),
+              selected.length,
+            ),
+          },
+          async () => {
+            while (next < selected.length) {
+              const id = selected[next++]!;
+              try {
+                let prepared = await prepare(id, owned, deps, shared);
+                let actual = await receipt(prepared, owned, deps);
+                if (!actual) {
+                  const preScreen = prepareOpportunityRolePreScreen(
+                    prepared,
+                    shared.profile,
+                  );
+                  if (preScreen) {
+                    const screened = await receipt(preScreen, owned, deps);
+                    if (
+                      screened?.result.rolePreScreen?.outcome === 'unrelated'
+                    ) {
+                      prepared = preScreen;
+                      actual = screened;
+                    }
                   }
                 }
-              }
-              const current = records.filter(
-                (row) =>
-                  row.opportunityId === id &&
-                  row.assessmentFingerprint ===
-                    opportunityQuestionScreeningInputFingerprint(
-                      prepared,
-                      owned,
-                    ),
-              );
-              if (
-                !actual ||
-                current.length !== 1 ||
-                !savedMatches(current[0]!, actual.result, owned)
-              )
-                continue;
-              const supplied = input.opportunities.find(
-                (row) => row.id === id,
-              )!;
-              if (
-                supplied.sourceContentFingerprint !==
-                  prepared.sourceContentFingerprint ||
-                Number(supplied.sourceContentVersion) !==
-                  prepared.sourceContentVersion
-              )
-                continue;
-              const currentRanks = ranks.filter(
-                (rank) => rank.opportunityId === id,
-              );
-              if (
-                currentRanks.length !== 1 ||
-                !rankMatches(
-                  currentRanks[0]!,
-                  id,
-                  supplied,
-                  current[0]!,
-                  actual,
-                  owned,
+                const current = records.filter(
+                  (row) =>
+                    row.opportunityId === id &&
+                    row.assessmentFingerprint ===
+                      opportunityQuestionScreeningInputFingerprint(
+                        prepared,
+                        owned,
+                      ),
+                );
+                if (
+                  !actual ||
+                  current.length !== 1 ||
+                  !savedMatches(current[0]!, actual.result, owned)
                 )
-              )
-                continue;
-              result.set(id, projection(prepared, actual.result));
-              result.questionScreeningStatuses.set(id, 'current');
-            } catch {
-              /* Current unknown marker remains; no fallback to stale answers. */
+                  continue;
+                const supplied = input.opportunities.find(
+                  (row) => row.id === id,
+                )!;
+                if (
+                  supplied.sourceContentFingerprint !==
+                    prepared.sourceContentFingerprint ||
+                  Number(supplied.sourceContentVersion) !==
+                    prepared.sourceContentVersion
+                )
+                  continue;
+                const currentRanks = ranks.filter(
+                  (rank) => rank.opportunityId === id,
+                );
+                if (
+                  currentRanks.length !== 1 ||
+                  !rankMatches(
+                    currentRanks[0]!,
+                    id,
+                    supplied,
+                    current[0]!,
+                    actual,
+                    owned,
+                  )
+                )
+                  continue;
+                result.set(id, projection(prepared, actual.result));
+                result.questionScreeningStatuses.set(id, 'current');
+              } catch {
+                /* Current unknown marker remains; no fallback to stale answers. */
+              }
             }
-          }
-        }),
+          },
+        ),
       );
       return result;
     });
