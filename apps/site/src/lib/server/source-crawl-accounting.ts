@@ -143,9 +143,9 @@ function nonblank(expression: string): string {
  * The only index on (source_crawl_id, attempt_key) is partial: it leaves out
  * rows with a blank key. The planner uses a partial index only when the
  * statement's own conditions imply the index's, and it cannot tell that
- * `attempt_key = $2` does. Without this condition every such statement reads
- * the whole table. A key that reaches these statements is never blank, so the
- * condition changes no result.
+ * `attempt_key = $2` does. Without this condition such a statement falls back
+ * to the plain crawl index and reads every attempt of the crawl. A key that
+ * reaches these statements is never blank, so the condition changes no result.
  */
 function attemptKeyIsIndexed(): string {
   return `${nonblank('attempt_key')} IS NOT NULL`;

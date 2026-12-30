@@ -87,6 +87,14 @@ const OPPORTUNITY_QUERY_INDEXES = [
     statement: `CREATE INDEX CONCURRENTLY idx_opportunities_external_id_hash
       ON opportunities USING hash (external_id)`,
   },
+  // The recovery and failure paths of a crawl select its attempts by crawl
+  // alone. The attempt index is partial (it leaves out blank attempt keys), so
+  // those statements cannot use it and would read the whole table.
+  {
+    name: 'idx_source_crawl_items_source_crawl_id',
+    statement: `CREATE INDEX CONCURRENTLY idx_source_crawl_items_source_crawl_id
+      ON source_crawl_items (source_crawl_id)`,
+  },
 ] as const;
 
 export { OPPORTUNITY_TABLE_PAGE_SIZE } from '$lib/admin/resource-shell';
@@ -1658,6 +1666,7 @@ export function createOpportunityWhereSql(
  */
 export async function ensureOpportunityListQueryIndexes(
   db?: SmrtDatabase,
+  report: (line: string) => void = () => {},
 ): Promise<void> {
   const database = db ?? (await resolveDatabase(getDbConfig()));
   if (typeof database.acquireSession !== 'function') {
@@ -1686,13 +1695,17 @@ export async function ensureOpportunityListQueryIndexes(
         [index.name],
       );
       const [existingIndex] = rowsFromResult(existing as QueryResult);
-      if (existingIndex?.isValid === true) continue;
+      if (existingIndex?.isValid === true) {
+        report(`${index.name}: already valid`);
+        continue;
+      }
       if (existingIndex) {
         // PostgreSQL leaves an invalid catalog entry if a concurrent build is
         // cancelled or fails. Remove it before retrying the definition.
         await session.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.name}`);
       }
       await session.query(index.statement);
+      report(`${index.name}: ${existingIndex ? 'rebuilt' : 'built'}`);
     }
   } finally {
     await session.release();

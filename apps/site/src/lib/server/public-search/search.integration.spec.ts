@@ -959,6 +959,9 @@ it.runIf(Boolean(pgUrl))(
     await db.query(
       'CREATE TABLE applications (opportunity_id text, updated_at timestamptz)',
     );
+    await db.query(
+      'CREATE TABLE source_crawl_items (source_crawl_id text, outcome text)',
+    );
     await ensureOpportunityListQueryIndexes(db as never);
     await db.query(`INSERT INTO companies (id,name)
     SELECT md5('company-' || n)::uuid, 'Synthetic Company ' || n
