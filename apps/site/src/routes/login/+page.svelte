@@ -14,7 +14,6 @@ let { data, form } = $props();
 
 <main class="login-shell">
   <section class="login-panel">
-    <p class="eyebrow">Admin</p>
     <h1>Sign in</h1>
     <p class="copy">
       {#if data.localDevLogin}
@@ -23,7 +22,7 @@ let { data, form } = $props();
         Enter the email address you were invited with and we will send you a
         sign-in link.
       {:else}
-        Sign in with your configured identity provider to continue.
+        Sign in to continue.
       {/if}
     </p>
     {#if data.magicLink}
@@ -82,14 +81,6 @@ let { data, form } = $props();
     border: 1px solid var(--border-strong, #ded8ca);
     background: var(--bg-elev, #fff);
     padding: 28px;
-  }
-
-  .eyebrow {
-    margin: 0 0 8px;
-    color: var(--ink-3, #746f65);
-    font: 700 11px/1.2 var(--font-mono, monospace);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
   }
 
   h1 {

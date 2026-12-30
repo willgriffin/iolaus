@@ -72,7 +72,7 @@ const classificationLabel = (classification: string) =>
   <AdminBackLink {...backLink} />
 {/snippet}
 
-<svelte:head><title>Discover skills · Iolaus</title></svelte:head>
+<svelte:head><title>Discover skills — Employment Search</title></svelte:head>
 <section class="skill-discovery">
   {#if !adminHeader}
     <a class="embedded-back" href={backLink.href} title={backLink.title}>{backLink.label}</a>

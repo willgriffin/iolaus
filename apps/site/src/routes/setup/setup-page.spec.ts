@@ -6,14 +6,18 @@ describe('local setup page', () => {
   it('welcomes a person and asks only for the information needed to get started', () => {
     const { head, body } = render(SetupPage, {
       props: {
-        data: { available: true, token: 'setup-token' },
+        data: {
+          appName: 'Example Jobs',
+          available: true,
+          token: 'setup-token',
+        },
         form: null,
         params: {},
       },
     });
 
-    expect(head).toContain('<title>Welcome to Iolaus</title>');
-    expect(body).toContain('<h1>Welcome to Iolaus</h1>');
+    expect(head).toContain('<title>Welcome to Example Jobs</title>');
+    expect(body).toContain('<h1>Welcome to Example Jobs</h1>');
     expect(body).toContain('Enter your name and email to get started.');
     expect(body).toContain(
       'Your information stays in your private workspace on this computer.',
@@ -37,7 +41,7 @@ describe('local setup page', () => {
   it('explains when setup is no longer available without exposing implementation details', () => {
     const { body } = render(SetupPage, {
       props: {
-        data: { available: false, token: '' },
+        data: { appName: 'Example Jobs', available: false, token: '' },
         form: null,
         params: {},
       },
@@ -51,7 +55,11 @@ describe('local setup page', () => {
   it('renders a friendly validation message', () => {
     const { body } = render(SetupPage, {
       props: {
-        data: { available: true, token: 'setup-token' },
+        data: {
+          appName: 'Example Jobs',
+          available: true,
+          token: 'setup-token',
+        },
         form: { message: 'Please enter your name and a valid email address.' },
         params: {},
       },

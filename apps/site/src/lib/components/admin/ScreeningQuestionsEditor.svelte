@@ -148,7 +148,7 @@ const importanceLabel = (value: ScreeningQuestion['importance']) =>
   <AdminBackLink {...backLink} />
 {/snippet}
 
-<svelte:head><title>Screening Questions · Iolaus</title></svelte:head>
+<svelte:head><title>Screening questions — Employment Search</title></svelte:head>
 <section class="screening-preferences">
   {#if !adminHeader}
     <a class="embedded-back" href={backLink.href} title={backLink.title}>{backLink.label}</a>

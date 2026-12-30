@@ -14,8 +14,8 @@ let { data, form } = $props();
     <a href="/admin/sources">← Sources</a>
     <h1 id="source-setup-title">Add a job source</h1>
     <p>
-      Save a job board or careers page first. Iolaus will not contact it until
-      you or your agent explicitly asks it to pull listings.
+      Save a job board or careers page first. It is not contacted until you
+      or your agent explicitly asks to pull listings.
     </p>
   </header>
 

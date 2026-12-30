@@ -31,7 +31,7 @@ $effect(() => adminHeader?.register(categoryHeaderActions));
   <AdminBackLink {...backLink} />
 {/snippet}
 
-<svelte:head><title>{navigation.label} — Iolaus</title></svelte:head>
+<svelte:head><title>{navigation.label} — Employment Search</title></svelte:head>
 
 <section class="category-overview" aria-labelledby="category-title">
   {#if !adminHeader}
