@@ -500,6 +500,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesSkipped: 0,
       // Postings 2 to 5 take the company the first one completed.
       companyRecordsReused: 4,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records).toHaveLength(1);
     expect(companies.records[0]).toMatchObject({
@@ -543,6 +545,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesReused: 0,
       companyDiscoveriesSkipped: 0,
       companyRecordsReused: 2,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(
       companies.records.map((company) => [company.name, company.websiteUrl]),
@@ -582,6 +586,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesReused: 0,
       companyDiscoveriesSkipped: 1,
       companyRecordsReused: 1,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records).toHaveLength(1);
     expect(companies.records[0].save).not.toHaveBeenCalled();
@@ -623,6 +629,8 @@ describe('company discovery within one crawl', () => {
     expect(summary.timing?.counts).toMatchObject({
       companyDiscoveriesSkipped: 1,
       companyRecordsReused: 5,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
   });
 
@@ -677,6 +685,8 @@ describe('company discovery within one crawl', () => {
     expect(summary.timing?.counts).toMatchObject({
       companyDiscoveriesSkipped: 3,
       companyRecordsReused: 0,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records).toHaveLength(1);
   });
@@ -718,6 +728,8 @@ describe('company discovery within one crawl', () => {
     expect(summary.timing?.counts).toMatchObject({
       companyDiscoveriesSkipped: 2,
       companyRecordsReused: 3,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records).toHaveLength(2);
   });
@@ -743,6 +755,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesReused: 0,
       companyDiscoveriesSkipped: 0,
       companyRecordsReused: 2,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records[0]).toMatchObject({
       careersUrl: jobs[0].absolute_url,
@@ -771,6 +785,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesSkipped: 0,
       // The company never became complete, so no posting skipped its record.
       companyRecordsReused: 0,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records).toHaveLength(1);
     expect(opportunityCompanyIds()).toEqual(
@@ -801,6 +817,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesReused: 0,
       companyDiscoveriesSkipped: 0,
       companyRecordsReused: 2,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     expect(companies.records[0]).toMatchObject({
       careersUrl: jobs[1].absolute_url,
@@ -841,6 +859,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesSkipped: 0,
       // Posting 7 takes the second company, completed by posting 5.
       companyRecordsReused: 1,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     const first = companies.records.find(
       (company) => company.name === 'First Example',
@@ -963,6 +983,8 @@ describe('company discovery within one crawl', () => {
       companyDiscoveriesReused: 0,
       companyDiscoveriesSkipped: 0,
       companyRecordsReused: 1,
+      lockSessionsOpened: 0,
+      lockSessionsReplaced: 0,
     });
     for (const company of ['alpha', 'beta']) {
       expect(
