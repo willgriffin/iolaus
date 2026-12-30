@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type BoundedRead, runBoundedReads } from './bounded-reads.js';
 
 function tracker() {
@@ -121,7 +121,10 @@ describe('bounded reads', () => {
         3,
       ),
     ).rejects.toBe(failure);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The read already in flight finishes on its own; wait for that, not for
+    // a fixed time, so a loaded machine cannot fail this.
+    await vi.waitFor(() => expect(state.inFlight).toBe(0));
+    await new Promise((resolve) => setTimeout(resolve, 5));
     expect(state.started).toEqual(['slow']);
     expect(state.inFlight).toBe(0);
   });
