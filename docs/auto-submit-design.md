@@ -226,23 +226,48 @@ answers the user explicitly marked "save for reuse".
   label_key)`, rather than the framework's generated slug. This preserves
   punctuation-distinct questions such as `C++` and `C#`, while allowing each
   candidate profile to retain its own answer for the same question.
-- **Clearing is deletion.** The review editor prefills every field with the
-  stored answer, so a submitted blank means the user cleared that answer: the
-  stored key is removed and approval re-approval follows like any other
-  answer change. Fields that are not submitted at all are ignored.
+- **Clearing is deletion.** The review editor sends only the fields the user
+  edited, so a submitted blank means the user cleared that answer: the
+  stored key is removed and re-approval follows like any other answer
+  change. Fields that are not submitted at all are ignored, so nothing is
+  deleted because a field was not shown or not touched.
 - **Revocation.** Saved reusable copies stay removable for their whole life
-  ("Remove" in the saved-reusable-answers list), including after every
+  ("Stop reusing" in the saved-answers list on the setup page), including after every
   matching application has been submitted — the revoke action is a
   profile-library decision with no application status gate and never writes
   an application.
 - **Per-application copies are the audit trail.** Seeding writes the copied
   values onto the specific application's `requiredAnswersJson`; later profile
   or library edits never retroactively mutate an existing application.
-- **Reuse is explicit.** The review page's Answers tab is the primary human
-  editor: labeled fields with source state (profile-prefilled, saved reusable
-  answer, application-specific, missing), a save action, and a per-answer
-  "save for reuse" checkbox that upserts the private library. The raw ATS
-  schema stays available only as collapsed diagnostic detail.
+- **Controls follow the stored question.** The review page's Q&A tab is the
+  primary human editor. Each question is edited with the control its stored
+  schema describes: yes/no, a single choice from the form's recorded options,
+  an email field, one line of text, or several lines. Adapters record a
+  single-choice question's options when the form is fetched (Greenhouse from
+  the field's `values`, Lever from the page's radios or select); a choice
+  without recorded options, and any type not recognised, is edited as text.
+  Ashby option lists are not recorded yet. Yes and no are stored as `Yes` and
+  `No`; a choice is stored as the form's own option label. Older free-text
+  values are read into that form for display and rewritten only when the user
+  next saves the field; a stored value the control cannot show keeps the
+  question on text so it stays visible.
+- **Answers save per field.** There is no save button: a field is sent when
+  the user leaves it or picks a choice, one request at a time, and shows
+  saving, saved or not saved. A profile or library suggestion shown on an
+  unanswered question is not an answer until the user accepts it.
+- **What is remembered.** With the editor's `rememberShortAnswers` flag, a
+  short answer (one line of text, email, yes/no) the user changed is saved
+  to the private library without being asked, unless a profile fact answers
+  that question: a library copy would outrank the profile from then on.
+  Long text and choices are remembered only when the user asks on that
+  field. Callers that do not send the flag save to the library only on an
+  explicit `reuse:` request, as before. The raw ATS schema stays available
+  only as collapsed diagnostic detail.
+- **Approval needs every required answer.** The decision panel names the
+  required questions still unanswered, links to each, and withholds
+  approval; the approval action refuses for the same reason. Where an
+  application cannot be sent from here (every form today), the panel says
+  the user submits on the employer's site and records it afterwards.
 - **Approval semantics are unchanged.** Answers (seeded or typed) are
   approval-scoped material; changing them still clears final approval and the
   user re-approves before submission. The reusable library itself is not

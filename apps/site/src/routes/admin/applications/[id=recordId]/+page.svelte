@@ -206,8 +206,14 @@ let answersEditor = $state<ReturnType<typeof ApplicationAnswersEditor>>();
 
 // A decision is taken on what is stored. Send any answer still being edited
 // first, and stop if one could not be saved.
+let unsavedAnswerNotice = $state(false);
 const afterPendingAnswers: SubmitFunction = async ({ cancel }) => {
-  if (answersEditor && !(await answersEditor.flush())) cancel();
+  unsavedAnswerNotice = false;
+  if (answersEditor && !(await answersEditor.flush())) {
+    unsavedAnswerNotice = true;
+    activeMaterialType = 'answers';
+    cancel();
+  }
 };
 
 async function showAnswer(questionId: string): Promise<void> {
@@ -467,6 +473,12 @@ $effect(() => {
             <span>Approval notes</span>
             <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
           </label>
+        {/if}
+        {#if unsavedAnswerNotice}
+          <p class="decision-missing" role="alert">
+            An answer could not be saved, so nothing was recorded. Check the
+            answers marked "Not saved" and try again.
+          </p>
         {/if}
 	      <div class="decision-secondary">
 	        {#if activeMaterialType !== 'opportunity'}

@@ -363,7 +363,7 @@ const suggestedCount = $derived(
             >
               Use this answer
             </button>
-          {:else if sourceLabel(question) && !isDirty(question)}
+          {:else if sourceLabel(question) && !isDirty(question) && state === 'idle'}
             <span class="answer-source">{sourceLabel(question)}</span>
           {/if}
           {#if !question.rememberedByDefault}
@@ -401,6 +401,12 @@ const suggestedCount = $derived(
     margin: 0;
     font: var(--smrt-typography-body-small-font);
     color: var(--smrt-color-on-surface-variant);
+  }
+
+  .answers-note a {
+    color: var(--smrt-color-primary);
+    font-weight: 700;
+    text-decoration: underline;
   }
 
   .answers-suggested {
