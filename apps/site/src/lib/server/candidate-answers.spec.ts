@@ -928,6 +928,28 @@ describe('profile link records as LinkedIn and GitHub facts (#438)', () => {
     ).toEqual({ ...blank, githubUrl: 'https://github.com/first' });
   });
 
+  it('uses only links the résumé header shows', () => {
+    expect(
+      profileFactsWithLinks(
+        blank,
+        [
+          {
+            href: 'https://github.com/hidden-old',
+            sortOrder: 0,
+            useOnResume: false,
+          },
+          {
+            href: 'https://www.linkedin.com/in/other-key',
+            profileKey: 'contract',
+            sortOrder: 0,
+          },
+          { href: 'https://github.com/current', sortOrder: 1 },
+        ],
+        'default',
+      ),
+    ).toEqual({ ...blank, githubUrl: 'https://github.com/current' });
+  });
+
   it('keeps the profile’s own field when it is set', () => {
     expect(
       profileFactsWithLinks(

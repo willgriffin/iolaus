@@ -233,21 +233,30 @@ const LINK_FACT_BY_PROVIDER: Record<string, 'githubUrl' | 'linkedinUrl'> = {
 
 /**
  * Fill a blank LinkedIn or GitHub fact from the profile's link records, the
- * store the résumé header reads (#438). A link counts only when its host is
- * that provider's, so nothing is guessed from a label. The profile's own
- * field wins when it is set, and the first link in the profile's order wins
- * among several.
+ * store the résumé header reads (#438). Only the links that header shows
+ * count: the profile's own key, and not hidden from the résumé. A link also
+ * counts only when its host is that provider's, so nothing is guessed from a
+ * label. The profile's own field wins when it is set, and the first link in
+ * the profile's order wins among several.
  */
 export function profileFactsWithLinks(
   facts: CandidateProfileFacts,
   links: readonly Record<string, unknown>[],
+  profileKey = 'default',
 ): CandidateProfileFacts {
   const filled = { ...facts };
-  const ordered = [...links].sort(
-    (left, right) =>
-      (Number(left.sortOrder) || 0) - (Number(right.sortOrder) || 0) ||
-      stringValue(left.id).localeCompare(stringValue(right.id)),
-  );
+  const ordered = links
+    .filter(
+      (link) =>
+        link.useOnResume !== false &&
+        (stringValue(link.profileKey) || 'default') ===
+          (profileKey || 'default'),
+    )
+    .sort(
+      (left, right) =>
+        (Number(left.sortOrder) || 0) - (Number(right.sortOrder) || 0) ||
+        stringValue(left.id).localeCompare(stringValue(right.id)),
+    );
   for (const link of ordered) {
     const href = stringValue(link.href);
     if (!/^https?:\/\//i.test(href)) continue;
@@ -281,6 +290,7 @@ async function loadCandidateProfileFacts(
       orderBy: 'id ASC',
       where: candidateAnswerScope(scope),
     }),
+    stringValue(profile.profileKey),
   );
 }
 
