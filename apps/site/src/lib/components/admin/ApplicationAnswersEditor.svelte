@@ -14,6 +14,8 @@ export type AnswersEditorQuestion = {
   suggested: boolean;
   savedForReuse: boolean;
   rememberedByDefault: boolean;
+  /** Label of the saved question a cross-wording answer came from. */
+  libraryLabel?: string;
 };
 
 type FieldState = 'failed' | 'idle' | 'saved' | 'saving';
@@ -160,7 +162,12 @@ async function run(): Promise<void> {
     const body = new FormData();
     for (const id of ids) {
       const value = (values[id] ?? '').trim();
-      if (questionById.get(id)?.rememberedByDefault) {
+      // A suggestion accepted as it stood is already someone's saved
+      // answer or a profile fact: only an answer the user wrote is new.
+      if (
+        questionById.get(id)?.rememberedByDefault &&
+        value !== (suggestion[id] ?? '')
+      ) {
         body.set(`rememberShort:${id}`, 'on');
       }
       // The answer is sent only when it differs from what is stored, so a
@@ -244,7 +251,11 @@ export function useSuggestions(): void {
 
 function sourceLabel(question: AnswersEditorQuestion): string {
   if (question.source === 'profile') return 'From your profile';
-  if (question.source === 'library') return 'From a saved answer';
+  if (question.source === 'library') {
+    return question.libraryLabel
+      ? `From your saved answer to “${question.libraryLabel}”, which asks the same thing`
+      : 'From a saved answer';
+  }
   return '';
 }
 
