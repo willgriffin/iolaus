@@ -76,28 +76,32 @@ function createAdvisoryLockDatabase(
 ) {
   let lockHeld = false;
   let sessionCount = 0;
-  const waiters: Array<() => void> = [];
   const acquireSession = vi.fn(async () => {
     const sessionId = ++sessionCount;
     let ownsLock = false;
+    let waiting = false;
 
     return {
       query: vi.fn(async (sql: string) => {
-        if (!sql.includes('pg_advisory_lock')) {
+        if (!sql.includes('pg_try_advisory_lock')) {
           return { rows: [], rowCount: 0 };
         }
 
-        events.push(`session-${sessionId}:lock-request`);
+        // The lock answers at once, taken or not: a waiter is never inside a
+        // statement while it waits.
         if (lockHeld) {
-          events.push(`session-${sessionId}:waiting`);
-          onWait?.();
-          await new Promise<void>((resolve) => waiters.push(resolve));
+          if (!waiting) {
+            waiting = true;
+            events.push(`session-${sessionId}:waiting`);
+            onWait?.();
+          }
+          return { rows: [{ acquired: false }], rowCount: 1 };
         }
 
         lockHeld = true;
         ownsLock = true;
         events.push(`session-${sessionId}:lock-acquired`);
-        return { rows: [], rowCount: 1 };
+        return { rows: [{ acquired: true }], rowCount: 1 };
       }),
       isActive: () => true,
       release: vi.fn(async () => {
@@ -106,7 +110,6 @@ function createAdvisoryLockDatabase(
 
         ownsLock = false;
         lockHeld = false;
-        waiters.shift()?.();
       }),
     };
   });
@@ -279,7 +282,7 @@ describe('SMRT database migration lock', () => {
           firstEntered.resolve();
           await firstCanFinish.promise;
         }
-      }, lockedDatabase);
+      }, lockedDatabase, { pollMs: 1 });
 
     const first = runStartupMigration('first');
     await firstEntered.promise;
@@ -307,7 +310,10 @@ describe('SMRT database migration lock', () => {
 
   it('releases the advisory-lock session when startup work fails', async () => {
     const release = vi.fn(async () => {});
-    const query = vi.fn(async () => ({ rows: [], rowCount: 0 }));
+    const query = vi.fn(async (_sql: string, _parameters?: unknown[]) => ({
+      rows: [{ acquired: true }],
+      rowCount: 1,
+    }));
     const lockedDatabase = {
       acquireSession: vi.fn(async () => ({
         query,
@@ -322,21 +328,80 @@ describe('SMRT database migration lock', () => {
       }, lockedDatabase),
     ).rejects.toThrow('startup migration failed');
 
-    expect(query).toHaveBeenNthCalledWith(
-      1,
-      "SELECT set_config('lock_timeout', $1, false)",
-      ['120s'],
+    expect(query.mock.calls).toEqual([
+      [
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS acquired',
+        ['@willgriffin/iolaus-site:smrt-database-migration'],
+      ],
+    ]);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('waits by asking again, never inside one blocking statement', async () => {
+    let held = true;
+    const statements: string[] = [];
+    const sleeps: number[] = [];
+    const release = vi.fn(async () => {});
+    const lockedDatabase = {
+      acquireSession: vi.fn(async () => ({
+        query: vi.fn(async (sql: string) => {
+          statements.push(sql);
+          return { rows: [{ acquired: !held }], rowCount: 1 };
+        }),
+        isActive: () => true,
+        release,
+      })),
+    } as never;
+
+    await expect(
+      withSmrtDatabaseMigrationLock(async () => 'migrated', lockedDatabase, {
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          if (sleeps.length === 3) held = false;
+        },
+      }),
+    ).resolves.toBe('migrated');
+
+    expect(sleeps).toEqual([1000, 1000, 1000]);
+    expect(statements).toHaveLength(4);
+    // A blocking lock statement holds a snapshot for as long as it waits,
+    // which stops a concurrent index build in the migration it waits for.
+    expect(
+      statements.every((sql) => sql.includes('pg_try_advisory_lock(')),
+    ).toBe(true);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('gives up at the deadline without running the work, and releases the session', async () => {
+    let clock = 0;
+    const work = vi.fn(async () => 'migrated');
+    const release = vi.fn(async () => {});
+    const sleeps: number[] = [];
+    const lockedDatabase = {
+      acquireSession: vi.fn(async () => ({
+        query: vi.fn(async () => ({ rows: [{ acquired: false }], rowCount: 1 })),
+        isActive: () => true,
+        release,
+      })),
+    } as never;
+
+    await expect(
+      withSmrtDatabaseMigrationLock(work, lockedDatabase, {
+        now: () => clock,
+        pollMs: 1_000,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+        waitMs: 2_500,
+      }),
+    ).rejects.toThrow(
+      'Timed out after 3s waiting for the SMRT database migration lock',
     );
-    expect(query).toHaveBeenNthCalledWith(
-      2,
-      "SELECT set_config('statement_timeout', $1, false)",
-      ['125s'],
-    );
-    expect(query).toHaveBeenNthCalledWith(
-      3,
-      'SELECT pg_advisory_lock(hashtext($1))',
-      ['@willgriffin/iolaus-site:smrt-database-migration'],
-    );
+
+    // The last wait is cut to what is left before the deadline.
+    expect(sleeps).toEqual([1000, 1000, 500]);
+    expect(work).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   });
 });

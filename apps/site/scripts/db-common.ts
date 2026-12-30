@@ -76,8 +76,10 @@ export const resumeSourceBackfillVersion = '20260526_resume_source_model_backfil
 type SmrtDatabase = Awaited<ReturnType<typeof resolveDatabase>>;
 
 const smrtDatabaseMigrationLockId = '@willgriffin/iolaus-site:smrt-database-migration';
-const smrtDatabaseMigrationLockTimeout = '120s';
-const smrtDatabaseMigrationStatementTimeout = '125s';
+/** How long a migration waits for another one to finish. */
+const smrtDatabaseMigrationLockWaitMs = 120_000;
+/** How often a waiting migration asks for the lock again. */
+const smrtDatabaseMigrationLockPollMs = 1_000;
 
 function getStatementsFromDiff(diff: Awaited<ReturnType<typeof generateSchemaDiff>>): string[] {
   const statements: string[] = [];
@@ -95,6 +97,15 @@ function getStatementsFromDiff(diff: Awaited<ReturnType<typeof generateSchemaDif
   return statements.filter((statement) => statement.trim().length > 0);
 }
 
+export interface SmrtDatabaseMigrationLockWait {
+  /** Give up after this long. */
+  waitMs?: number;
+  /** Ask again this often. */
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
 /**
  * Serialize complete startup schema work across deployment replicas.
  *
@@ -103,10 +114,18 @@ function getStatementsFromDiff(diff: Awaited<ReturnType<typeof generateSchemaDif
  * and a session advisory lock rather than a transaction-scoped lock. The
  * session is released in all cases, which releases the advisory lock even if
  * this process cannot explicitly unlock it.
+ *
+ * A migration that has to wait asks for the lock again every second and is
+ * idle in between. It must not wait inside one blocking `pg_advisory_lock`
+ * statement: a running statement holds a snapshot, and `CREATE INDEX
+ * CONCURRENTLY` in the migration that holds the lock waits for every older
+ * snapshot to end. The waiter's would not end until it got the lock, so the
+ * index build timed out whenever another replica was waiting.
  */
 export async function withSmrtDatabaseMigrationLock<T>(
   work: (database: SmrtDatabase) => Promise<T>,
   db?: SmrtDatabase,
+  wait: SmrtDatabaseMigrationLockWait = {},
 ): Promise<T> {
   const database = db ?? (await resolveDatabase(getDbConfig()));
   if (typeof database.acquireSession !== 'function') {
@@ -115,20 +134,31 @@ export async function withSmrtDatabaseMigrationLock<T>(
     );
   }
 
+  const waitMs = wait.waitMs ?? smrtDatabaseMigrationLockWaitMs;
+  const pollMs = wait.pollMs ?? smrtDatabaseMigrationLockPollMs;
+  const now = wait.now ?? Date.now;
+  const sleep =
+    wait.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
   const session = await database.acquireSession();
   try {
-    // `set_config(..., false)` applies to this pinned session only. Its bounded
-    // settings govern advisory-lock acquisition; MigrationTracker retains its
-    // own bounded transaction and concurrent-index execution settings.
-    await session.query("SELECT set_config('lock_timeout', $1, false)", [
-      smrtDatabaseMigrationLockTimeout,
-    ]);
-    await session.query("SELECT set_config('statement_timeout', $1, false)", [
-      smrtDatabaseMigrationStatementTimeout,
-    ]);
-    await session.query('SELECT pg_advisory_lock(hashtext($1))', [
-      smrtDatabaseMigrationLockId,
-    ]);
+    const deadline = now() + waitMs;
+    for (;;) {
+      const result = await session.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS acquired',
+        [smrtDatabaseMigrationLockId],
+      );
+      const [row] = (result?.rows ?? []) as { acquired?: unknown }[];
+      if (row?.acquired === true) break;
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        throw new Error(
+          `Timed out after ${Math.round(waitMs / 1000)}s waiting for the SMRT database migration lock: another migration is still running.`,
+        );
+      }
+      await sleep(Math.min(pollMs, remaining));
+    }
     return await work(database);
   } finally {
     await session.release();
