@@ -6,6 +6,7 @@ import {
   getPublicLinks,
   isSharedHosted,
 } from '$lib/server/app-config';
+import { getBrandFiles } from '$lib/server/brand';
 import { PUBLIC_RESUME_CACHE_CONTROL } from '$lib/server/public-cache';
 import { getCachedPublishedResume } from '$lib/server/resume-data';
 import type { PageServerLoad } from './$types';
@@ -20,11 +21,12 @@ import type { PageServerLoad } from './$types';
  *
  * The build version is mixed in because the rendered page is a function of both
  * the data and the build that renders it — a deploy that changes markup or asset
- * hashes without touching the database must not reuse the previous ETag.
+ * hashes without touching the database must not reuse the previous ETag. The
+ * brand version is mixed in for the same reason: the page names its files.
  */
 function pageEtag(contentHash: string): string {
   const digest = createHash('sha256')
-    .update(`${version}\n${contentHash}`)
+    .update(`${version}\n${getBrandFiles()?.version ?? ''}\n${contentHash}`)
     .digest('hex');
   return `"${digest}"`;
 }

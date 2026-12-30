@@ -583,7 +583,7 @@ function educationRecord(title: string): AdminRecord | undefined {
 
   .resume-head h1 {
     font-size: 32px;
-    font-family: Georgia, serif;
+    font-family: var(--font-heading, Georgia, serif);
   }
 
   .contact-row {
@@ -651,7 +651,7 @@ function educationRecord(title: string): AdminRecord | undefined {
   }
 
   .experience-card h4 {
-    font: 600 20px/1.25 Georgia, serif;
+    font: 600 20px/1.25 var(--font-heading, Georgia, serif);
   }
 
   .experience-card h4 span {
