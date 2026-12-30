@@ -110,7 +110,9 @@ Database migration also builds a plain index on the crawl column
 (`idx_source_crawl_items_source_crawl_id`) for the statements that select a
 crawl's attempts without an attempt key: the read of pending attempts when a
 crawl is re-entered, the terminal updates of a failed, timed-out or reaped
-crawl, and the operator repairs. The partial attempt index cannot serve them.
+crawl, and the operator repairs. The partial attempt index cannot serve them. `db:migrate` prints one
+`Query index <name>: built | rebuilt | already valid` line for each
+supplemental index it checks.
 
 Database migration installs a partial unique attempt index so legacy rows with
 empty attempt keys remain readable, plus validated outcome vocabulary and

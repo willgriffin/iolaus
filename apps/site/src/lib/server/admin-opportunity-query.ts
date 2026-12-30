@@ -1666,6 +1666,7 @@ export function createOpportunityWhereSql(
  */
 export async function ensureOpportunityListQueryIndexes(
   db?: SmrtDatabase,
+  report: (line: string) => void = () => {},
 ): Promise<void> {
   const database = db ?? (await resolveDatabase(getDbConfig()));
   if (typeof database.acquireSession !== 'function') {
@@ -1694,13 +1695,17 @@ export async function ensureOpportunityListQueryIndexes(
         [index.name],
       );
       const [existingIndex] = rowsFromResult(existing as QueryResult);
-      if (existingIndex?.isValid === true) continue;
+      if (existingIndex?.isValid === true) {
+        report(`${index.name}: already valid`);
+        continue;
+      }
       if (existingIndex) {
         // PostgreSQL leaves an invalid catalog entry if a concurrent build is
         // cancelled or fails. Remove it before retrying the definition.
         await session.query(`DROP INDEX CONCURRENTLY IF EXISTS ${index.name}`);
       }
       await session.query(index.statement);
+      report(`${index.name}: ${existingIndex ? 'rebuilt' : 'built'}`);
     }
   } finally {
     await session.release();

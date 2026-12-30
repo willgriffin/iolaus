@@ -2644,7 +2644,7 @@ describe('admin-opportunity-query', () => {
     ]);
   });
 
-  it('indexes crawl attempts by crawl', async () => {
+  it('indexes crawl attempts by crawl and reports each index it checks', async () => {
     const release = vi.fn(async () => {});
     const sessionQuery = vi.fn(async (sql: string, params?: unknown[]) => ({
       rows:
@@ -2660,11 +2660,15 @@ describe('admin-opportunity-query', () => {
       query: sessionQuery,
       release,
     }));
+    const lines: string[] = [];
     const { ensureOpportunityListQueryIndexes } = await import(
       './admin-opportunity-query'
     );
 
-    await ensureOpportunityListQueryIndexes({ acquireSession } as never);
+    await ensureOpportunityListQueryIndexes(
+      { acquireSession } as never,
+      (line) => lines.push(line),
+    );
 
     const statements = (sessionQuery.mock.calls as unknown[][])
       .map((call) => String(call[0]).replace(/\s+/g, ' '))
@@ -2672,6 +2676,15 @@ describe('admin-opportunity-query', () => {
     expect(statements).toEqual([
       'DROP INDEX CONCURRENTLY IF EXISTS idx_source_crawl_items_source_crawl_id',
       'CREATE INDEX CONCURRENTLY idx_source_crawl_items_source_crawl_id ON source_crawl_items (source_crawl_id)',
+    ]);
+    expect(lines).toEqual([
+      'idx_companies_id_text: built',
+      'idx_evaluation_scores_opportunity_fingerprint_updated: built',
+      'idx_applications_opportunity_updated: built',
+      'idx_opportunities_canonical_url_hash: built',
+      'idx_opportunities_posting_url_hash: built',
+      'idx_opportunities_external_id_hash: already valid',
+      'idx_source_crawl_items_source_crawl_id: rebuilt',
     ]);
   });
 
