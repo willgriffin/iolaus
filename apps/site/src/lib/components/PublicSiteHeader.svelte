@@ -79,6 +79,8 @@ a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 @media(max-width:48rem) {
   :global(.smrt-admin-shell) .site-header.branded { grid-template-rows:44px 56px; }
   :global(.smrt-admin-shell) .site-header.branded .logo { display:inline-flex; grid-column:1 / -1; grid-row:2; justify-self:center; }
+  /* Unless the page's own controls already fill that row. */
+  :global(.smrt-admin-shell) .site-header.branded:has(.header-auxiliary, :global(.task-header-controls), :global(.source-header-controls)) .logo { display:none; }
 }
 @media(max-width:32rem) {
   :global(.smrt-admin-shell) .site-header.branded .logo .small { display:none; }

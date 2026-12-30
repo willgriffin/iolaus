@@ -332,6 +332,9 @@ selector so it wins over the built-in values:
 :root[data-color-scheme="dark"] [data-theme][data-theme] { --accent: #5e9; --smrt-color-primary: #5e9; }
 ```
 
+The signed-in workspace frame takes its background from `--smrt-surface-ground`
+and `--smrt-surface-panel`, so set those too when you change `--bg`.
+
 ### Account export and deletion
 
 Every signed-in user can manage their own data at `/admin/account` (linked from
