@@ -134,7 +134,8 @@ let inFlight: Record<string, string> = {};
 let running: Promise<void> | null = null;
 
 function isDirty(question: AnswersEditorQuestion): boolean {
-  return (values[question.id] ?? '') !== (stored[question.id] ?? '');
+  // Surrounding spaces are not part of an answer: they are never sent.
+  return (values[question.id] ?? '').trim() !== (stored[question.id] ?? '');
 }
 
 // An edited field. A suggestion the user has not touched is not an edit: it
@@ -144,7 +145,7 @@ function needsSave(question: AnswersEditorQuestion): boolean {
   const shown = (values[id] ?? '').trim();
   if (id in inFlight) return shown !== inFlight[id];
   if (!isDirty(question)) return false;
-  return !(!stored[id] && values[id] === (suggestion[id] ?? ''));
+  return !(!stored[id] && shown === (suggestion[id] ?? ''));
 }
 
 // True while an answer is on its way, waiting, edited or not confirmed.
@@ -291,7 +292,16 @@ beforeNavigate((navigation) => {
   const to = navigation.to?.url;
   navigation.cancel();
   void flush().then(async (saved) => {
-    if (!saved || !to) return;
+    if (!to) return;
+    // A save that keeps failing must not hold the user on the page.
+    if (
+      !saved &&
+      !window.confirm(
+        'Some answers could not be saved. Leave anyway? Choose Cancel to stay and try again.',
+      )
+    ) {
+      return;
+    }
     leaving = true;
     try {
       await goto(to);
