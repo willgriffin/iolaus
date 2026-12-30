@@ -78,7 +78,7 @@ async function backendExists(pid: number): Promise<boolean> {
 }
 
 async function eventually(check: () => Promise<boolean>): Promise<boolean> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  for (let attempt = 0; attempt < 250; attempt += 1) {
     if (await check()) return true;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -376,6 +376,10 @@ describe.runIf(runPostgresCoverage)(
     });
 
     it('drops the lock connection when the crawl is aborted', async () => {
+      // No lock session of an earlier case may still be going away.
+      expect(
+        await eventually(async () => (await lockSessionBackends()) === 0),
+      ).toBe(true);
       const source = await newSource('aborted');
       const jobs = [11, 12, 13, 14, 15, 16].map((id) => job(id));
       const controller = new AbortController();
@@ -395,14 +399,18 @@ describe.runIf(runPostgresCoverage)(
                   `SELECT pid::integer AS pid FROM pg_stat_activity
                    WHERE datname = current_database()
                      AND pid <> pg_backend_pid()
-                     AND query LIKE '%set_config(''statement_timeout''%'`,
+                     AND query LIKE '%set_config(''statement_timeout''%'
+                   ORDER BY backend_start DESC LIMIT 1`,
                 )
                 .then((result: { rows: Record<string, unknown>[] }) => {
                   lockBackend = Number(result.rows[0]?.pid ?? 0);
-                  probing = false;
                   if (lockBackend) {
                     controller.abort(new Error('the crawl ran out of time'));
                   }
+                })
+                .catch(() => undefined)
+                .finally(() => {
+                  probing = false;
                 });
             }
             return 0;

@@ -7531,14 +7531,20 @@ export function crawlLockSessionCapacity(
 }
 
 /**
- * How long a crawl keeps its lock session without using it. A crawl between
- * two postings is idle for milliseconds; one that waits this long is stuck in
- * a fetch, and gives the connection back until its next posting.
+ * How long a crawl keeps its lock session without using it. The time between
+ * two postings' locked sections is the next posting's listing-side work: its
+ * detail fetch, its accounting, and any postings skipped on the way. A crawl
+ * that goes this long without locking gives the connection back until it
+ * next needs one, so a slow board costs at most a connection per posting, as
+ * before.
  */
 export const CRAWL_LOCK_SESSION_IDLE_MS = 5_000;
 
 export interface CrawlIdentityLocks {
-  /** Run `work` while holding every key's identity lock. */
+  /**
+   * Run `work` while holding every key's identity lock. One call at a time:
+   * a crawl processes its postings in sequence.
+   */
   run<T>(lockKeys: string[], work: () => Promise<T>): Promise<T>;
   /** Drop the crawl's lock connection. Safe to call more than once. */
   close(): Promise<void>;
@@ -7571,7 +7577,6 @@ export function createCrawlIdentityLocks(options: {
   const idleMs = options.idleMs ?? CRAWL_LOCK_SESSION_IDLE_MS;
   let held: PinnedLockSession | null = null;
   let closed = false;
-  let running = false;
   let idle: ReturnType<typeof setTimeout> | undefined;
 
   const open = async () => {
@@ -7650,6 +7655,7 @@ export function createCrawlIdentityLocks(options: {
         ]);
         acquired.push(lockKey);
       }
+      progress.locked = true;
       return await work();
     } finally {
       try {
@@ -7674,21 +7680,18 @@ export function createCrawlIdentityLocks(options: {
   return {
     async run(lockKeys, work) {
       stopIdleTimer();
-      running = true;
       try {
         if (held && held.isActive?.() === false) await discard();
         let reused = held !== null;
+        // No room to keep a connection for the crawl: one session per
+        // posting, released when the posting is done.
+        const perPosting = async () =>
+          await withOpportunityIdentityKeyLocks(await open(), lockKeys, work, {
+            statementTimeoutMs: options.statementTimeoutMs,
+          });
+        const noSlot = () => closed || heldCrawlLockSessions >= capacity;
         if (!held) {
-          if (closed || heldCrawlLockSessions >= capacity) {
-            // No room to keep a connection for the crawl: one session per
-            // posting, released when the posting is done.
-            return await withOpportunityIdentityKeyLocks(
-              await open(),
-              lockKeys,
-              work,
-              { statementTimeoutMs: options.statementTimeoutMs },
-            );
-          }
+          if (noSlot()) return await perPosting();
           await hold();
         }
         for (;;) {
@@ -7703,15 +7706,18 @@ export function createCrawlIdentityLocks(options: {
             // nothing ran: take a fresh session and try once more.
             if (!reused || progress.locked || held !== null) throw error;
             reused = false;
+            // Another crawl may have taken the slot meanwhile.
+            if (noSlot()) return await perPosting();
             await hold();
           }
         }
       } finally {
-        running = false;
+        // Armed only once the posting is done and cleared when the next one
+        // starts, so it cannot fire under a posting that holds its locks.
         if (held && !closed) {
           idle = setTimeout(() => {
             idle = undefined;
-            if (!running) void release();
+            void release();
           }, idleMs);
           idle.unref?.();
         }

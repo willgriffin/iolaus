@@ -360,6 +360,75 @@ describe('the identity lock session of one crawl', () => {
     await fresh.close();
   });
 
+  it('never runs the work twice, and takes a session per posting when the slot went to another crawl during a retry', async () => {
+    // No keys, the work throws, and the reset fails: the session is dropped
+    // with nothing locked, which must not look like a failure before work.
+    let failReset = false;
+    const first = sessions({
+      answer: (sql) => {
+        if (failReset && sql.includes("'0', false")) {
+          failReset = false;
+          throw new Error('reset failed');
+        }
+        return undefined;
+      },
+    });
+    const locks = createCrawlIdentityLocks({ acquire: first.acquire });
+    await locks.run(['a'], async () => undefined);
+    failReset = true;
+    let ran = 0;
+    await expect(
+      locks.run([], async () => {
+        ran += 1;
+        throw new Error('the posting failed');
+      }),
+    ).rejects.toThrow('the posting failed');
+    expect(ran).toBe(1);
+    await locks.close();
+
+    // A kept session dies; while it is being dropped another crawl takes the
+    // only slot. The retry must not hold a second session beyond the cap.
+    let dead = false;
+    const other = sessions();
+    const rival = createCrawlIdentityLocks({
+      acquire: other.acquire,
+      capacity: 1,
+    });
+    const second = sessions({
+      answer: (sql) => {
+        if (dead && sql.includes('set_config')) {
+          dead = false;
+          throw new Error('Session connection was lost');
+        }
+        return undefined;
+      },
+    });
+    const crawl = createCrawlIdentityLocks({
+      acquire: async () => {
+        const session = await second.acquire();
+        return {
+          ...session,
+          release: async () => {
+            await session.release();
+            if (second.opened.length === 1) {
+              await rival.run(['z'], async () => undefined);
+            }
+          },
+        };
+      },
+      capacity: 1,
+    });
+    await crawl.run(['a'], async () => undefined);
+    dead = true;
+    expect(await crawl.run(['b'], async () => 'done')).toBe('done');
+    expect(other.opened[0].released).toBe(false);
+    // The retried posting used a session of its own and gave it back.
+    expect(second.opened).toHaveLength(2);
+    expect(second.opened[1].released).toBe(true);
+    await rival.close();
+    await crawl.close();
+  });
+
   it('lets the posting’s own error stand when a release fails too, and unlocks what a failed lock left held', async () => {
     let failUnlock = true;
     const first = sessions({

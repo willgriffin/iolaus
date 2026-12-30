@@ -449,10 +449,13 @@ needs locks, and takes and releases each posting's locks on it:
   any lock is asked for, and the posting is tried once more on a fresh
   session. A connection that hangs without an error is not detected here; the
   crawl stalls until its caller's time limit.
-- The session is held between postings, not across a stall. After
-  `CRAWL_LOCK_SESSION_IDLE_MS` (five seconds) without a posting it is
-  released and the next posting opens another. A crawl stuck in a fetch, and
-  one that never returns to its caller, therefore keeps no connection.
+- The session is held between postings, not across a stall between them.
+  After `CRAWL_LOCK_SESSION_IDLE_MS` (five seconds) without a posting taking
+  its locks it is released, and the next posting that needs locks opens
+  another. A crawl stuck between postings, in a detail fetch or a run of
+  skipped postings, therefore keeps no connection, whether or not it ever
+  returns to its caller. A crawl stuck inside a posting's locked section
+  keeps the session and the locks, as it did before.
 - A crawl that ends drops the session at once: a normal end, an error, an
   abort and a time limit it stops for.
 - A held session takes one pool connection while the crawl works on others.
@@ -464,7 +467,8 @@ needs locks, and takes and releases each posting's locks on it:
 
 The timing counts `lockSessionsOpened` and `lockSessionsReplaced`, and the
 `lockSession` phase holds the time spent taking those sessions from the pool.
-A crawl that never stalls opens one. Where the pool has no idle connection to
+A crawl whose postings follow each other within the idle allowance opens one;
+a slow board opens more, at most one per posting. Where the pool has no idle connection to
 hand over, that time is the cost of opening a connection.
 
 ## Deployment monitor
