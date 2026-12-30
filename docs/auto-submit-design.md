@@ -242,8 +242,11 @@ default (see "What is remembered" below).
   field takes the saved value (a yes/no answer as `Yes` or `No`), and a
   question whose input kind is unknown (a Lever question with no recorded
   control, a choice with no recorded options) takes nothing. The Q&A tab
-  names the saved question the value came from. Accepting such a suggestion
-  unchanged creates no library row for the new wording.
+  names the saved question the value came from. A match from another wording
+  is only a suggestion: packet generation does not write it to
+  `requiredAnswersJson`, the question counts as missing until the user
+  accepts the value on that form ("Use this answer" or "Use them all"), and
+  accepting it unchanged creates no library row for the new wording.
 - **Database identity.** The library's natural key is `(profile_key,
   label_key)`, rather than the framework's generated slug. This preserves
   punctuation-distinct questions such as `C++` and `C#`, while allowing each

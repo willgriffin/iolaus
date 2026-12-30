@@ -336,7 +336,8 @@ export interface SeedApplicationAnswersInput {
   /**
    * Reusable answers keyed by canonical eligibility question, from
    * `eligibilityAnswersFromLibrary`. Offered to another wording of the same
-   * question when no answer is saved under the question's own label.
+   * question when no answer is saved under the question's own label. Passed
+   * only to build editor suggestions, never when writing to an application.
    */
   eligibilityAnswers?: Record<string, ReusableEligibilityAnswer>;
   /**
@@ -448,9 +449,11 @@ export async function seedApplicationAnswersFromCandidateProfile(
     })) as unknown as Record<string, unknown>[]) ?? [];
   const reusableAnswers = reusableAnswersFromLibrary(libraryRows);
 
+  // No `eligibilityAnswers` here: an answer saved under another wording is
+  // only ever a suggestion in the editor. Nothing is recorded on the
+  // application until the user accepts it on this form (#444).
   const result = seedApplicationAnswers({
     schema,
-    eligibilityAnswers: eligibilityAnswersFromLibrary(libraryRows),
     facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: parseRequiredAnswers(application.requiredAnswersJson),
@@ -757,8 +760,11 @@ export async function loadApplicationAnswersEditorState(
       const storedValue = stringValue(stored[id]);
       const seededFrom = seed.seededFrom[id];
       const seededValue = stringValue(seed.answers[id]);
+      // Packet generation never stores an answer from another wording, so
+      // a stored value that equals one was entered on this application.
+      const otherWording = stringValue(seed.seededFromLabel[id]);
       const source: CandidateAnswerSource | 'missing' = storedValue
-        ? seededFrom && seededValue === storedValue
+        ? seededFrom && seededValue === storedValue && !otherWording
           ? seededFrom
           : 'application'
         : seededFrom
@@ -785,8 +791,7 @@ export async function loadApplicationAnswersEditorState(
         id,
         inLibrary,
         label: stringValue(question.label),
-        libraryLabel:
-          source === 'library' ? stringValue(seed.seededFromLabel[id]) : '',
+        libraryLabel: storedValue ? '' : otherWording,
         labelKey: questionLabelKey,
         libraryValue,
         options: control === 'choice' ? editing.options : [],

@@ -1535,10 +1535,31 @@ describe('eligibility answers across wordings (#444)', () => {
       application,
       candidateSubject,
     );
-    expect(summary.seeded).toBe(2);
-    expect(JSON.parse(application.requiredAnswersJson)).toEqual({
-      q1: 'Yes',
-      q2: 'Yes',
+    // Packet generation records the exact-label answer only. The other
+    // wording stays a suggestion: unanswered until accepted on this form.
+    expect(summary.seeded).toBe(1);
+    expect(JSON.parse(application.requiredAnswersJson)).toEqual({ q2: 'Yes' });
+    const after = await loadApplicationAnswersEditorState(
+      application,
+      candidateSubject,
+    );
+    expect(after.questions[0]).toMatchObject({
+      answered: false,
+      libraryLabel: 'Are you legally authorized to work in Canada?',
+      suggested: true,
+    });
+
+    // Once the user accepts it, it is this application's own answer.
+    application.requiredAnswersJson = JSON.stringify({ q1: 'Yes', q2: 'Yes' });
+    const accepted = await loadApplicationAnswersEditorState(
+      application,
+      candidateSubject,
+    );
+    expect(accepted.questions[0]).toMatchObject({
+      answered: true,
+      libraryLabel: '',
+      source: 'application',
+      suggested: false,
     });
   });
 });
