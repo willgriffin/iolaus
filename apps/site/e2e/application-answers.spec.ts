@@ -212,6 +212,11 @@ test('each kind of question has its own control, saves on its own, and unblocks 
   // typing (the tick lands while the answer is still being saved) must still
   // reach the library, without sending the answer twice.
   saves.length = 0;
+  const reuseRequests: string[] = [];
+  page.on('request', (request) => {
+    if ((request.postData() ?? '').includes('name="reuse:fictional_notes"'))
+      reuseRequests.push(request.url());
+  });
   await notes.fill(`Fictional notes ${Date.now()}`);
   await field(page, 'Fictional notes')
     .getByLabel('Remember this answer for future applications')
@@ -223,8 +228,10 @@ test('each kind of question has its own control, saves on its own, and unblocks 
       'Remembered for future applications',
     ),
   ).toBeVisible();
-  // Two requests: the answer, then the request to remember it on its own.
-  await expect.poll(() => saves).toEqual([['answer:fictional_notes'], []]);
+  // The answer goes once, and the request to remember it reaches the
+  // server: with the answer, or on its own when the tick lands mid-save.
+  await expect.poll(() => reuseRequests.length).toBe(1);
+  expect(saves.flat()).toEqual(['answer:fictional_notes']);
   await expect(
     editor(page).locator('.answer-state[data-state="saving"]'),
   ).toHaveCount(0);
@@ -294,4 +301,157 @@ test('saving one answer keeps the other fields filled after in-app navigation', 
   await page.reload();
   await openAnswers(page);
   expect(await textValues(page)).toEqual({ ...before, shape: edited });
+});
+
+// A request held until released, to act while a save is on its way.
+async function holdNextSave(page: Page): Promise<() => void> {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    '**/*provideAnswers*',
+    async (route) => {
+      await gate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  return release;
+}
+
+const settled = async (page: Page) =>
+  await expect(
+    editor(page).locator('.answer-state[data-state="saving"]'),
+  ).toHaveCount(0);
+
+test('an answer changed back while its save is on its way ends as shown', async ({
+  page,
+}, testInfo) => {
+  const id = answersApplicationId(testInfo.project.name);
+  await page.goto(`/admin/applications/${id}`);
+  await openAnswers(page);
+  const saves = recordSaves(page);
+  const agreement = editor(page).getByRole('radiogroup', {
+    name: 'Fictional agreement',
+  });
+  const colour = editor(page).getByLabel('Fictional favourite colour');
+
+  // A choice: start from a stored No.
+  await agreement.getByRole('radio', { name: 'No' }).check();
+  await settled(page);
+  await page.reload();
+  await openAnswers(page);
+  await expect(agreement.getByRole('radio', { name: 'No' })).toBeChecked();
+
+  saves.length = 0;
+  let release = await holdNextSave(page);
+  await agreement.getByRole('radio', { name: 'Yes' }).check();
+  await expect.poll(() => saves.length).toBe(1);
+  await agreement.getByRole('radio', { name: 'No' }).check();
+  release();
+  await expect(savedState(page, 'Fictional agreement')).toHaveText('Saved');
+  // The Yes on its way was followed by the No now shown.
+  expect(saves).toEqual([
+    ['answer:fictional_agree'],
+    ['answer:fictional_agree'],
+  ]);
+  await page.reload();
+  await openAnswers(page);
+  await expect(agreement.getByRole('radio', { name: 'No' })).toBeChecked();
+
+  // A text answer: typing the old text back during the save.
+  const first = `Fictional first ${Date.now()}`;
+  await colour.fill(first);
+  await colour.blur();
+  await expect(savedState(page, 'Fictional favourite colour')).toHaveText(
+    'Saved',
+  );
+  saves.length = 0;
+  release = await holdNextSave(page);
+  await colour.fill(`${first} changed`);
+  await colour.blur();
+  await expect.poll(() => saves.length).toBe(1);
+  await colour.fill(first);
+  await colour.blur();
+  release();
+  await expect(savedState(page, 'Fictional favourite colour')).toHaveText(
+    'Saved',
+  );
+  expect(saves).toHaveLength(2);
+  await page.reload();
+  await openAnswers(page);
+  await expect(colour).toHaveValue(first);
+
+  // Text still being typed when a save returns is not sent until the field
+  // is left.
+  saves.length = 0;
+  release = await holdNextSave(page);
+  await colour.fill(`${first} again`);
+  await colour.blur();
+  await expect.poll(() => saves.length).toBe(1);
+  await colour.fill(`${first} half`);
+  const finished = page.waitForResponse((response) =>
+    response.url().includes('provideAnswers'),
+  );
+  release();
+  await finished;
+  await settled(page);
+  await expect(
+    field(page, 'Fictional favourite colour').locator('.answer-state'),
+  ).toHaveAttribute('data-state', 'idle');
+  expect(saves).toHaveLength(1);
+  await colour.blur();
+  await expect(savedState(page, 'Fictional favourite colour')).toHaveText(
+    'Saved',
+  );
+  expect(saves).toHaveLength(2);
+  await page.reload();
+  await openAnswers(page);
+  await expect(colour).toHaveValue(`${first} half`);
+});
+
+test('leaving the page waits for answers still being saved', async ({
+  page,
+}, testInfo) => {
+  const id = answersApplicationId(testInfo.project.name);
+  await page.goto(`/admin/applications/${id}`);
+  await openAnswers(page);
+  const saves = recordSaves(page);
+  const urls: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().includes('provideAnswers'))
+      urls.push(new URL(request.url()).pathname);
+  });
+  const colour = editor(page).getByLabel('Fictional favourite colour');
+  const shape = editor(page).getByLabel('Fictional favourite shape');
+  const colourValue = `Fictional leaving colour ${Date.now()}`;
+  const shapeValue = `Fictional leaving shape ${Date.now()}`;
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/admin/applications';
+    link.textContent = 'Fictional way out';
+    document.body.prepend(link);
+  });
+
+  const release = await holdNextSave(page);
+  await colour.fill(colourValue);
+  await colour.blur();
+  await expect.poll(() => saves.length).toBe(1);
+  // The second answer is queued behind the first when the link is clicked.
+  await shape.fill(shapeValue);
+  await page.getByRole('link', { name: 'Fictional way out' }).click();
+  await expect(page).toHaveURL(new RegExp(`/admin/applications/${id}/?$`));
+  release();
+  await expect(page).toHaveURL(/\/admin\/applications\/?$/);
+  // Both requests went to this application.
+  expect(urls).toEqual([
+    `/admin/applications/${id}/`,
+    `/admin/applications/${id}/`,
+  ]);
+
+  await page.goto(`/admin/applications/${id}`);
+  await openAnswers(page);
+  await expect(colour).toHaveValue(colourValue);
+  await expect(shape).toHaveValue(shapeValue);
 });

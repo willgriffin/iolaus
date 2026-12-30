@@ -357,11 +357,15 @@ $effect(() => {
               </details>
             {/if}
           {:else if material.materialType === 'answers' && data.answersEditor.hasSchema}
-            <ApplicationAnswersEditor
-              bind:this={answersEditor}
-              questions={data.answersEditor.questions}
-              locked={data.answersLocked ?? false}
-            />
+            <!-- One editor per application: its saves are addressed to the
+                 page it was opened on. -->
+            {#key value(data.application, 'id')}
+              <ApplicationAnswersEditor
+                bind:this={answersEditor}
+                questions={data.answersEditor.questions}
+                locked={data.answersLocked ?? false}
+              />
+            {/key}
             <details class="material-source">
               <summary>Diagnostic: raw ATS schema and answers</summary>
               <pre>{value(data.application, 'requiredQuestionsJson') || 'No ATS schema stored.'}</pre>

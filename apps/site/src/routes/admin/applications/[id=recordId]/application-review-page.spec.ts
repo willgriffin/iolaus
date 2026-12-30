@@ -1,6 +1,12 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ApplicationReviewPage from './+page.svelte';
+
+vi.mock('$app/navigation', () => ({
+  beforeNavigate: vi.fn(),
+  goto: vi.fn(),
+  invalidateAll: vi.fn(),
+}));
 
 function renderApplicationReview(
   requiresOverride: boolean,
@@ -181,6 +187,33 @@ describe('decision panel', () => {
     });
     expect(body).toContain('These answers can no longer be changed.');
     expect(body).toMatch(/<input[^>]*name="answer:q"[^>]*disabled/);
+  });
+
+  it('shows only recorded answers once they can no longer change', () => {
+    const { body } = renderApplicationReview(false, {
+      answersLocked: true,
+      questions: [
+        {
+          answered: false,
+          source: 'library',
+          suggested: true,
+          value: 'Fictional suggestion',
+        },
+        {
+          answered: false,
+          control: 'yes_no',
+          id: 'q2',
+          label: 'Fictional yes or no',
+          source: 'library',
+          suggested: true,
+          value: 'Yes',
+        },
+      ],
+    });
+    // A suggestion was never recorded on the application.
+    expect(body).not.toContain('Fictional suggestion');
+    expect(body).not.toMatch(/<input[^>]*type="radio"[^>]*checked/);
+    expect(body).not.toContain('From a saved answer');
   });
 
   it('has one primary action, with the rest secondary', () => {
