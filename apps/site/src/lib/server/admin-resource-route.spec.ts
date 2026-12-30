@@ -1083,7 +1083,11 @@ describe('admin-resource-route', () => {
       ownerLocals(),
     );
 
-    expect(result).toEqual({ applicationId: 'app-1', status: 'accepted' });
+    expect(result).toEqual({
+      applicationId: 'app-1',
+      message: 'Application started.',
+      status: 'accepted',
+    });
     expect(mocks.acceptOpportunityForApplication).toHaveBeenCalledWith({
       opportunityId: 'opp-1',
       preflightOverrideReason: 'Posting verified by hand',
@@ -1546,6 +1550,188 @@ describe('admin-resource-route', () => {
     );
     expect(staleRecord?.screeningProjection).toBeNull();
     expect(staleRecord?.reviewOverlay).toEqual(humanReview);
+  });
+
+  it('shows the signed-in user’s own review on the record, and the stored row without a subject', async () => {
+    const row = {
+      humanRating: 2,
+      humanReviewNotes: 'Shared row note.',
+      humanReviewStatus: 'reject',
+      id: 'opp-1',
+      reviewedByUserId: 'user-2',
+    };
+    const own = {
+      humanRating: 8,
+      humanReviewNotes: 'Mine.',
+      humanReviewStatus: 'maybe',
+      reviewedAt: '2026-01-02T03:04:05.000Z',
+      reviewedByProfileId: 'profile-1',
+      reviewedByUserId: 'user-1',
+    };
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+      new Map([['opp-1', own]]),
+    );
+    const { attachOpportunityContext } = await import('./admin-resource-route');
+
+    const [reviewed] = await attachOpportunityContext([row], {
+      workspaceSubject,
+    });
+    expect(reviewed).toMatchObject(own);
+
+    // No decision of the user's own: unreviewed, never the row's columns.
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(new Map());
+    const [unreviewed] = await attachOpportunityContext([row], {
+      workspaceSubject,
+    });
+    expect(unreviewed).toMatchObject({
+      humanRating: null,
+      humanReviewNotes: '',
+      humanReviewStatus: 'needs_input',
+      reviewedByUserId: '',
+    });
+
+    // The edit form loads without a subject and saves what it shows, so it
+    // must keep the stored row.
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+      new Map([['opp-1', own]]),
+    );
+    const [stored] = await attachOpportunityContext([row]);
+    expect(stored).toMatchObject(row);
+  });
+
+  it('gives the application a confirmation when Apply resolves a recommendation task', async () => {
+    mocks.acceptOpportunityForApplication.mockResolvedValue({
+      decision: { id: 'decision-1' },
+      task: { applicationId: 'app-2', id: 'task-1' },
+    });
+    const { acceptOpportunityAction } = await import('./admin-resource-route');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const result = await acceptOpportunityAction(
+      postForm('/admin/opportunities', { opportunityId: 'opp-1' }),
+      ownerLocals(),
+    );
+
+    expect(result).toMatchObject({
+      applicationId: 'app-2',
+      message: 'Application started.',
+      task: { applicationId: 'app-2', id: 'task-1' },
+    });
+    info.mockRestore();
+  });
+
+  describe('Save review on the record page', () => {
+    const existing = {
+      humanRating: 8,
+      humanReviewNotes: 'Worth a closer look.',
+      humanReviewStatus: 'maybe',
+      reviewedAt: '2026-01-02T03:04:05.000Z',
+      reviewedByProfileId: 'profile-1',
+      reviewedByUserId: 'user-1',
+    };
+    const seededFromDecision = {
+      baseHumanRating: '8',
+      baseHumanReviewNotes: 'Worth a closer look.',
+      baseHumanReviewStatus: 'maybe',
+      humanRating: '8',
+      humanReviewNotes: 'Worth a closer look.',
+      humanReviewStatus: 'maybe',
+      opportunityId: 'opp-1',
+    };
+    const seededFromNothing = {
+      baseHumanRating: '',
+      baseHumanReviewNotes: '',
+      baseHumanReviewStatus: 'needs_input',
+      humanRating: '',
+      humanReviewNotes: '',
+      humanReviewStatus: 'needs_input',
+      opportunityId: 'opp-1',
+    };
+    const save = async (fields: Record<string, string>) => {
+      const { reviewOpportunityAction } = await import(
+        './admin-resource-route'
+      );
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        return await reviewOpportunityAction(
+          postForm('/admin/opportunities/opp-1', fields),
+          ownerLocals(),
+        );
+      } finally {
+        info.mockRestore();
+      }
+    };
+
+    beforeEach(() => {
+      mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+        new Map([['opp-1', existing]]),
+      );
+      mocks.updateOpportunityReview.mockResolvedValue({ id: 'decision-2' });
+    });
+
+    it('leaves an existing decision unchanged when the form is untouched', async () => {
+      const result = await save(seededFromDecision);
+
+      expect(mocks.updateOpportunityReview).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        humanRating: 8,
+        humanReviewNotes: 'Worth a closer look.',
+        humanReviewStatus: 'maybe',
+        unchanged: true,
+      });
+      expect(mocks.loadCurrentOpportunityReviewOverlays).toHaveBeenCalledWith({
+        opportunityIds: ['opp-1'],
+        subject: workspaceSubject,
+      });
+    });
+
+    it('leaves an existing decision unchanged when an untouched form was seeded before it existed', async () => {
+      const result = await save(seededFromNothing);
+
+      expect(mocks.updateOpportunityReview).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        humanReviewStatus: 'maybe',
+        unchanged: true,
+      });
+    });
+
+    it('writes only what the user changed over the current decision', async () => {
+      await save({ ...seededFromNothing, humanRating: '5' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith({
+        humanRating: 5,
+        humanReviewNotes: 'Worth a closer look.',
+        humanReviewStatus: 'maybe',
+        opportunityId: 'opp-1',
+        subject: workspaceSubject,
+        user: { id: 'user-1' },
+      });
+    });
+
+    it('clears the decision when the user chose needs input', async () => {
+      await save({ ...seededFromDecision, humanReviewStatus: 'needs_input' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          humanRating: 8,
+          humanReviewNotes: 'Worth a closer look.',
+          humanReviewStatus: 'needs_input',
+        }),
+      );
+    });
+
+    it('still writes a decision a caller states without a baseline', async () => {
+      await save({ humanReviewStatus: 'reject', opportunityId: 'opp-1' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith({
+        humanRating: '',
+        humanReviewNotes: '',
+        humanReviewStatus: 'reject',
+        opportunityId: 'opp-1',
+        subject: workspaceSubject,
+        user: { id: 'user-1' },
+      });
+    });
   });
 
   it('attaches only the verified workspace assessment projection', async () => {
