@@ -19,6 +19,7 @@ import {
   getConfiguredUserAgent,
   getSafeOutboundHeaderValue,
 } from './app-config.js';
+import { hostedDatabasePoolMax } from './application-runtime.js';
 import { cancelStaleOpportunityIntelligenceTasks } from './application-workflow.js';
 import {
   ashbyApiCompensation,
@@ -7489,6 +7490,7 @@ async function withOpportunityIdentityLocks<T>(
   sourceId: string,
   dryRun: boolean | undefined,
   work: () => Promise<T>,
+  crawlLocks?: CrawlIdentityLocks,
 ): Promise<T> {
   if (dryRun) return await work();
   const lockKeys = opportunityIdentityLockKeys(candidate, sourceId, detail);
@@ -7504,8 +7506,253 @@ async function withOpportunityIdentityLocks<T>(
   const database = await resolveDatabase(getDbConfig());
   if (typeof database.acquireSession !== 'function') return await work();
 
+  if (crawlLocks) return await crawlLocks.run(lockKeys, work);
   const session = await database.acquireSession();
   return await withOpportunityIdentityKeyLocks(session, lockKeys, work);
+}
+
+interface PinnedLockSession {
+  isActive?: () => boolean;
+  query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+  release: () => Promise<void>;
+}
+
+/**
+ * Lock sessions that crawls in this process are holding open. A held session
+ * keeps one pool connection while the crawl works on others, so only as many
+ * crawls hold one as the pool can serve two connections each.
+ */
+let heldCrawlLockSessions = 0;
+
+export function crawlLockSessionCapacity(
+  poolMax: number = hostedDatabasePoolMax(),
+): number {
+  return Math.max(0, Math.floor((poolMax - 1) / 2));
+}
+
+/**
+ * How long a crawl keeps its lock session without using it. The time between
+ * two postings' locked sections is the next posting's listing-side work: its
+ * detail fetch, its accounting, and any postings skipped on the way. A crawl
+ * that goes this long without locking gives the connection back until it
+ * next needs one, so a slow board costs at most a connection per posting, as
+ * before.
+ */
+export const CRAWL_LOCK_SESSION_IDLE_MS = 5_000;
+
+export interface CrawlIdentityLocks {
+  /**
+   * Run `work` while holding every key's identity lock. One call at a time:
+   * a crawl processes its postings in sequence.
+   */
+  run<T>(lockKeys: string[], work: () => Promise<T>): Promise<T>;
+  /** Drop the crawl's lock connection. Safe to call more than once. */
+  close(): Promise<void>;
+}
+
+/**
+ * The identity locks of one crawl, taken on one pinned connection.
+ *
+ * Releasing a pinned session destroys its connection, so a session per
+ * posting costs a new connection per posting. The crawl keeps one session and
+ * takes and releases each posting's locks on it.
+ *
+ * The session is only reused while its lock state is known. If a lock
+ * statement fails, or an unlock does not report the lock released, the session
+ * is discarded: destroying the connection drops every lock it held. The next
+ * posting opens a fresh one.
+ *
+ * The session is held between postings, not across a stall: after
+ * `idleMs` without a posting it is released, so a crawl stuck in a fetch, or
+ * one that never returns, keeps neither a connection nor a slot.
+ */
+export function createCrawlIdentityLocks(options: {
+  acquire: () => Promise<PinnedLockSession>;
+  capacity?: number;
+  idleMs?: number;
+  statementTimeoutMs?: number;
+  timer?: SourceCrawlTimer;
+}): CrawlIdentityLocks {
+  const capacity = options.capacity ?? crawlLockSessionCapacity();
+  const idleMs = options.idleMs ?? CRAWL_LOCK_SESSION_IDLE_MS;
+  let held: PinnedLockSession | null = null;
+  let closed = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+
+  const open = async () => {
+    const acquire = async () => await options.acquire();
+    const session = options.timer
+      ? await options.timer.time('lockSession', acquire)
+      : await acquire();
+    options.timer?.count('lockSessionsOpened');
+    return session;
+  };
+  const stopIdleTimer = () => {
+    if (idle) clearTimeout(idle);
+    idle = undefined;
+  };
+  const release = async () => {
+    stopIdleTimer();
+    const session = held;
+    if (!session) return;
+    held = null;
+    heldCrawlLockSessions -= 1;
+    try {
+      await session.release();
+    } catch {
+      // The connection is being destroyed; the server drops its locks when
+      // the backend ends.
+    }
+  };
+  /** Drop a session whose lock state is not known, and say so in the timing. */
+  const discard = async () => {
+    if (held) options.timer?.count('lockSessionsReplaced');
+    await release();
+  };
+  const hold = async () => {
+    // Count the slot before the first await so two crawls starting together
+    // cannot both take the last one.
+    heldCrawlLockSessions += 1;
+    try {
+      held = await open();
+    } catch (error) {
+      heldCrawlLockSessions -= 1;
+      throw error;
+    }
+    return held;
+  };
+
+  const lockAndRun = async <T>(
+    session: PinnedLockSession,
+    lockKeys: string[],
+    work: () => Promise<T>,
+    // Set once any lock is held: from then on the posting cannot be retried
+    // on another session.
+    progress: { locked: boolean },
+  ): Promise<T> => {
+    let certain = true;
+    const statement = async (sql: string, parameters?: unknown[]) => {
+      try {
+        // The adapter spreads its arguments into bind values, so a
+        // statement without parameters must be sent without the argument.
+        return parameters
+          ? await session.query(sql, parameters)
+          : await session.query(sql);
+      } catch (error) {
+        certain = false;
+        throw error;
+      }
+    };
+    const acquired: string[] = [];
+    try {
+      await statement("SELECT set_config('statement_timeout', ?, false)", [
+        String(options.statementTimeoutMs ?? 30000),
+      ]);
+      for (const lockKey of [...new Set(lockKeys)].sort()) {
+        progress.locked = true;
+        await statement('SELECT pg_advisory_lock(hashtextextended(?, 0))', [
+          lockKey,
+        ]);
+        acquired.push(lockKey);
+      }
+      progress.locked = true;
+      return await work();
+    } finally {
+      try {
+        for (const lockKey of acquired.reverse()) {
+          const released = await statement(
+            'SELECT pg_advisory_unlock(hashtextextended(?, 0)) AS released',
+            [lockKey],
+          );
+          if (firstRow(released)?.released !== true) certain = false;
+        }
+        await statement("SELECT set_config('statement_timeout', '0', false)");
+      } catch {
+        certain = false;
+      }
+      // Never keep a session whose locks cannot be stated. Destroying the
+      // connection releases whatever it still holds. The posting's own
+      // result, or its own error, stands.
+      if (!certain) await discard();
+    }
+  };
+
+  return {
+    async run(lockKeys, work) {
+      stopIdleTimer();
+      try {
+        if (held && held.isActive?.() === false) await discard();
+        let reused = held !== null;
+        // No room to keep a connection for the crawl: one session per
+        // posting, released when the posting is done.
+        const perPosting = async () =>
+          await withOpportunityIdentityKeyLocks(await open(), lockKeys, work, {
+            statementTimeoutMs: options.statementTimeoutMs,
+          });
+        const noSlot = () => closed || heldCrawlLockSessions >= capacity;
+        if (!held) {
+          if (noSlot()) return await perPosting();
+          await hold();
+        }
+        for (;;) {
+          const session = held;
+          if (!session) throw new Error('The crawl has no lock session.');
+          const progress = { locked: false };
+          try {
+            return await lockAndRun(session, lockKeys, work, progress);
+          } catch (error) {
+            // A session kept from an earlier posting can have died unseen.
+            // If it failed before any lock was asked for, nothing is held and
+            // nothing ran: take a fresh session and try once more.
+            if (!reused || progress.locked || held !== null) throw error;
+            reused = false;
+            // Another crawl may have taken the slot meanwhile.
+            if (noSlot()) return await perPosting();
+            await hold();
+          }
+        }
+      } finally {
+        // Armed only once the posting is done and cleared when the next one
+        // starts, so it cannot fire under a posting that holds its locks.
+        if (held && !closed) {
+          idle = setTimeout(() => {
+            idle = undefined;
+            void release();
+          }, idleMs);
+          idle.unref?.();
+        }
+      }
+    },
+    async close() {
+      closed = true;
+      await release();
+    },
+  };
+}
+
+function firstRow(result: unknown): Record<string, unknown> | undefined {
+  const rows = Array.isArray(result)
+    ? result
+    : (result as { rows?: unknown[] } | null | undefined)?.rows;
+  const [row] = Array.isArray(rows) ? rows : [];
+  return row && typeof row === 'object'
+    ? (row as Record<string, unknown>)
+    : undefined;
+}
+
+/** The identity locks a crawl uses, or none where today's path applies. */
+async function crawlIdentityLocksFor(
+  dryRun: boolean | undefined,
+  timer: SourceCrawlTimer,
+): Promise<CrawlIdentityLocks | undefined> {
+  if (dryRun || getDbConfig().type === 'sqlite') return undefined;
+  const database = await resolveDatabase(getDbConfig());
+  const acquireSession = database.acquireSession;
+  if (typeof acquireSession !== 'function') return undefined;
+  return createCrawlIdentityLocks({
+    acquire: async () => await acquireSession.call(database),
+    timer,
+  });
 }
 
 /** Execute work while holding every supplied identity lock in sorted order. */
@@ -8682,6 +8929,7 @@ export async function crawlOpportunitySource(
    * identify is recorded as seen instead.
    */
   let unidentifiedBoardItems = 0;
+  let crawlLocks: CrawlIdentityLocks | undefined;
 
   /**
    * A skipped candidate is a posting the board *did* list, so it must never
@@ -8727,6 +8975,7 @@ export async function crawlOpportunitySource(
   };
 
   try {
+    crawlLocks = await crawlIdentityLocksFor(options.dryRun, timer);
     const candidates = await timer.time(
       'listing',
       async () => await discoverOpportunityCandidates(source, options),
@@ -9040,6 +9289,7 @@ export async function crawlOpportunitySource(
                 },
                 sourceId,
               }),
+            crawlLocks,
           ),
         );
         durableOpportunityId = result.opportunityId;
@@ -9249,6 +9499,10 @@ export async function crawlOpportunitySource(
       );
     }
     throw error;
+  } finally {
+    // Every way out of the crawl drops its lock connection: a normal end, an
+    // error, an abort and the time limit.
+    await crawlLocks?.close();
   }
 }
 
