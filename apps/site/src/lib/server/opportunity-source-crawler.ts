@@ -144,6 +144,11 @@ interface SourceCrawlAccountingWriter {
     opportunityId: string;
     persist: (database: unknown) => Promise<MutableRecord>;
     postingUrl?: string;
+    /** As on `recordPersistenceIntent`. */
+    prepared?: {
+      candidate: OpportunitySourceCandidate;
+      detail: Extract<OpportunityDetailResult, { status: 'resolved' }>;
+    };
     rawJson?: string;
     sourceCrawlId: string;
     status: string;
@@ -6872,12 +6877,20 @@ async function getSourceCrawlAccountingWriter(
             sourceCrawlId,
           }),
         )) as unknown as MutableRecord,
-      persistCreatedOpportunity: async ({ persist, ...input }) =>
+      persistCreatedOpportunity: async ({ persist, prepared, ...input }) =>
         (
           await during('created', () =>
             persistCreatedSourceCrawlAttempt(
               database,
-              input,
+              {
+                ...input,
+                prepared: prepared
+                  ? sourceCrawlAttemptPreparedIdentities(
+                      prepared.candidate,
+                      prepared.detail,
+                    )
+                  : undefined,
+              },
               async (transaction) => await persist(transaction),
             ),
           )
@@ -8990,6 +9003,9 @@ export async function crawlOpportunitySource(
                               'opportunityWrite',
                               async () => await persist(database),
                             ),
+                          prepared: accountingWriter.preparesWithIntent
+                            ? { candidate: resolvedCandidate, detail }
+                            : undefined,
                           sourceCrawlId,
                           status: 'created_opportunity',
                         });

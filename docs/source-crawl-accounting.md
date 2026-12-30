@@ -96,8 +96,11 @@ only after reconciliation succeeds with `pendingCount=0`.
 The counters on a crawl row are rebuilt from its attempt rows, which is a scan
 of every attempt of that crawl. A running crawl does that on its first posting
 and then at most once every three seconds
-(`SOURCE_CRAWL_RECOUNT_INTERVAL_MS`), not on every posting, so what a running
-crawl shows can lag its rows by a few seconds. The terminal outcome of each
+(`SOURCE_CRAWL_RECOUNT_INTERVAL_MS`), not on every posting. The recount rides
+on a posting's terminal write, so what a running crawl shows lags its rows by a
+few seconds while postings keep finishing, and by as long as one posting takes
+when a posting is slow or the worker is lost, until the path that ends the
+crawl recounts. The terminal outcome of each
 attempt is still written under the parent lock, per posting. The counters are
 rebuilt at once when a posting fails, when a posting is created, at the end of
 the crawl, and by every path that fails, times out or recovers a crawl, so a
@@ -360,7 +363,9 @@ Each step gives `transactions`, `statements` (run inside them), `statementMs`
 transaction costs its statements plus a BEGIN and a COMMIT, so round trips are
 `statements + 2 × transactions`, and `ms − statementMs` is what taking a
 connection, BEGIN and COMMIT cost. An unchanged posting is three transactions
-and six statements: `create`, `intent` and `finalize`.
+and six statements: `create`, `intent` and `finalize`. The `created` step counts the
+accounting statements only, not the opportunity insert that runs in the same
+transaction.
 
 The timing holds counts and durations only. It is returned on the crawl summary
 and written to the crawl's `notes` as `timing {…}` when the crawl ends, whether

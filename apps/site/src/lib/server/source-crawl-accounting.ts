@@ -93,6 +93,8 @@ export interface FinalizeSourceCrawlAttemptInput {
 export interface PersistCreatedSourceCrawlAttemptInput
   extends Omit<FinalizeSourceCrawlAttemptInput, 'outcome'> {
   opportunityId: string;
+  /** Stored with the intent, in place of a separate prepare write. */
+  prepared?: SourceCrawlAttemptPreparedIdentities;
 }
 
 export interface SourceCrawlAccounting {
@@ -570,10 +572,11 @@ export async function recoverPendingSourceCrawlAttempts(
     // terminal outcome. Whatever matched was persisted by an earlier crawl. On
     // a re-crawl almost every posting matches one, so refusing here would make
     // any interrupted crawl irrecoverable. Leave the attempt pending and
-    // uncredited; the caller records it as failed. (Preparing an attempt
-    // resets its status, so this relies on an attempt being processed once
-    // per crawl. Re-entering a crawl would at worst leave a reused posting
-    // uncredited here, never credit one falsely.)
+    // uncredited; the caller records it as failed. (Preparing an attempt, or
+    // recording an intent together with its prepared identities, resets its
+    // status, so this relies on an attempt being processed once per crawl.
+    // Re-entering a crawl would at worst leave a reused posting uncredited
+    // here, never credit one falsely.)
     if (item.itemStatus === SOURCE_CRAWL_ATTEMPT_NO_INTENT_STATUS) continue;
     const [intentStatus = '', intendedOpportunityId = ''] =
       item.itemStatus.split(':', 2);
@@ -657,17 +660,19 @@ export async function persistCreatedSourceCrawlAttempt<T>(
   if (typeof db.transaction !== 'function') {
     throw new Error('Source crawl accounting requires database transactions.');
   }
+  const { prepared, ...terminal } = input;
   return await db.transaction(async (transaction) => {
     await lockRunningSourceCrawl(transaction, sourceCrawlId);
     await recordPersistenceIntentLocked(transaction, {
       attemptKey,
       intent: 'created',
       opportunityId,
+      prepared,
       sourceCrawlId,
     });
     const value = await persistOpportunity(transaction);
     const attempt = await finalizeLockedSourceCrawlAttempt(transaction, {
-      ...input,
+      ...terminal,
       attemptKey,
       opportunityId,
       outcome: 'created',
@@ -833,8 +838,12 @@ async function recordPersistenceIntentLocked(
            `
          : ''
 }status = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
-       AND status IN ('pending', ?)
+     WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'${
+       // Preparing an attempt resets its status, so a decision left by an
+       // attempt that died is replaced when the posting is processed again.
+       // A write that carries the prepared identities stands for both.
+       prepared ? '' : "\n       AND status IN ('pending', ?)"
+}
      RETURNING
        ${returnedId()} AS id,
        source_crawl_id AS "sourceCrawlId",
@@ -859,7 +868,7 @@ async function recordPersistenceIntentLocked(
       status,
       input.sourceCrawlId,
       input.attemptKey,
-      status,
+      ...(prepared ? [] : [status]),
     ],
   );
   if (result.rows.length !== 1) {

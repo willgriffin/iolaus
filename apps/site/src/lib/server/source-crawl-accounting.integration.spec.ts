@@ -1848,6 +1848,109 @@ describe.runIf(runPostgresCoverage)(
         expect(prepared.row).toMatchObject(rest);
       });
 
+      it('replaces a decision left by an attempt that died, as the separate prepare write did', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const run = async (kind: 'separate' | 'merged' | 'created') => {
+          const sourceId = `source-reentry-${kind}`;
+          const crawlId = await newCrawl(sourceId);
+          const opportunityId =
+            kind === 'created'
+              ? randomUUID()
+              : await insertOpportunity(sourceId);
+          await createSourceCrawlAttempt(database, {
+            ...listed,
+            attemptKey: '1',
+            sourceCrawlId: crawlId,
+          });
+          // An earlier attempt of the same crawl decided "duplicate" and died
+          // before its terminal write.
+          await recordSourceCrawlAttemptTerminalIntent(database, {
+            attemptKey: '1',
+            outcome: 'duplicate',
+            sourceCrawlId: crawlId,
+            status: 'duplicate',
+          });
+          // The posting is processed again.
+          if (kind === 'separate') {
+            await prepareSourceCrawlAttempt(database, {
+              ...resolved,
+              attemptKey: '1',
+              sourceCrawlId: crawlId,
+            });
+          }
+          if (kind === 'created') {
+            await persistCreatedSourceCrawlAttempt(
+              database,
+              {
+                ...terminalMetadata,
+                attemptKey: '1',
+                opportunityId,
+                prepared: resolved,
+                sourceCrawlId: crawlId,
+                status: 'created_opportunity',
+              },
+              async (transaction) => {
+                await transaction.query(
+                  `INSERT INTO opportunities (id, source_id, canonical_url)
+                   VALUES (?, ?, ?)`,
+                  [opportunityId, sourceId, resolved.canonicalUrl],
+                );
+                return opportunityId;
+              },
+            );
+          } else {
+            await recordSourceCrawlAttemptPersistenceIntent(database, {
+              attemptKey: '1',
+              intent: 'reused',
+              opportunityId,
+              prepared: kind === 'merged' ? resolved : undefined,
+              sourceCrawlId: crawlId,
+            });
+          }
+          const [row] = await attemptRows(crawlId);
+          return {
+            ...row,
+            opportunity_id: row.opportunity_id ? 'opportunity' : null,
+            status: String(row.status).replace(opportunityId, 'opportunity'),
+          };
+        };
+
+        const separate = await run('separate');
+        const merged = await run('merged');
+        expect(merged).toEqual(separate);
+        expect(merged).toMatchObject({
+          outcome: 'pending',
+          status: 'pending_reused:opportunity',
+        });
+        expect(await run('created')).toMatchObject({
+          opportunity_id: 'opportunity',
+          outcome: 'created',
+        });
+
+        // Without the prepared identities the intent still refuses to replace
+        // another decision.
+        const crawlId = await newCrawl('source-reentry-guarded');
+        await createSourceCrawlAttempt(database, {
+          attemptKey: '1',
+          sourceCrawlId: crawlId,
+        });
+        await recordSourceCrawlAttemptTerminalIntent(database, {
+          attemptKey: '1',
+          outcome: 'duplicate',
+          sourceCrawlId: crawlId,
+          status: 'duplicate',
+        });
+        await expect(
+          recordSourceCrawlAttemptPersistenceIntent(database, {
+            attemptKey: '1',
+            intent: 'reused',
+            opportunityId: randomUUID(),
+            sourceCrawlId: crawlId,
+          }),
+        ).rejects.toThrow(/cannot record persistence intent/);
+      });
+
       it('leaves the counters alone when told not to recount, and every ending rebuilds them from the rows', async () => {
         if (!primary) throw new Error('Missing primary session.');
         const database = transactionalSession(primary);
