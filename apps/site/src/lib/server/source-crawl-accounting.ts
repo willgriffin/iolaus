@@ -137,6 +137,21 @@ function nonblank(expression: string): string {
 }
 
 /**
+ * The condition of the attempt index, to repeat in every statement that finds
+ * an attempt by crawl and key.
+ *
+ * The only index on (source_crawl_id, attempt_key) is partial: it leaves out
+ * rows with a blank key. The planner uses a partial index only when the
+ * statement's own conditions imply the index's, and it cannot tell that
+ * `attempt_key = $2` does. Without this condition every such statement reads
+ * the whole table. A key that reaches these statements is never blank, so the
+ * condition changes no result.
+ */
+function attemptKeyIsIndexed(): string {
+  return `${nonblank('attempt_key')} IS NOT NULL`;
+}
+
+/**
  * Add the database-level natural key and outcome guard after SMRT has added
  * the modeled columns. Empty legacy attempt keys remain outside the index.
  */
@@ -355,6 +370,7 @@ export async function prepareSourceCrawlAttempt(
            title = ?, company_name = ?, raw_json = ?,
            status = ?, updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
+         AND ${attemptKeyIsIndexed()}
        RETURNING
          ${returnedId()} AS id,
          source_crawl_id AS "sourceCrawlId",
@@ -445,6 +461,7 @@ export async function recordSourceCrawlAttemptTerminalIntent(
       `UPDATE source_crawl_items
        SET status = ?, updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
+         AND ${attemptKeyIsIndexed()}
          AND status IN ('pending', ?)
        RETURNING
          ${returnedId()} AS id,
@@ -700,7 +717,8 @@ export async function recoverSourceCrawlAttempt(
     const result = await transaction.query(
       `SELECT outcome
        FROM source_crawl_items
-       WHERE source_crawl_id = ? AND attempt_key = ?`,
+       WHERE source_crawl_id = ? AND attempt_key = ?
+         AND ${attemptKeyIsIndexed()}`,
       [sourceCrawlId, attemptKey],
     );
     const outcome = textValue(result.rows[0]?.outcome);
@@ -771,6 +789,7 @@ async function finalizeLockedSourceCrawlAttempt(
            updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ?
          AND attempt_key = ?
+         AND ${attemptKeyIsIndexed()}
          AND outcome = 'pending'
        RETURNING
          ${returnedId()} AS id,
@@ -838,11 +857,12 @@ async function recordPersistenceIntentLocked(
            `
          : ''
 }status = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'${
-       // Preparing an attempt resets its status, so a decision left by an
-       // attempt that died is replaced when the posting is processed again.
-       // A write that carries the prepared identities stands for both.
-       prepared ? '' : "\n       AND status IN ('pending', ?)"
+     WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
+       AND ${attemptKeyIsIndexed()}${
+         // Preparing an attempt resets its status, so a decision left by an
+         // attempt that died is replaced when the posting is processed again.
+         // A write that carries the prepared identities stands for both.
+         prepared ? '' : "\n       AND status IN ('pending', ?)"
 }
      RETURNING
        ${returnedId()} AS id,
@@ -1057,7 +1077,8 @@ async function selectAttempt(
        COALESCE(reason, '') AS reason,
        terminal_at AS "terminalAt"
      FROM source_crawl_items
-     WHERE source_crawl_id = ? AND attempt_key = ?`,
+     WHERE source_crawl_id = ? AND attempt_key = ?
+       AND ${attemptKeyIsIndexed()}`,
     [sourceCrawlId, attemptKey],
   );
   return result.rows.length === 1 ? attemptRecord(result.rows[0]) : null;

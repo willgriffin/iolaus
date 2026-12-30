@@ -114,6 +114,14 @@ outcome/opportunity-reference constraints. Check both guards with:
 pnpm --filter @willgriffin/iolaus-site db:status
 ```
 
+That index is the only one on a crawl's attempts, and PostgreSQL uses a partial
+index only when a statement's own conditions imply the index's. Every
+statement that finds an attempt by crawl and attempt key therefore repeats the
+index condition (`NULLIF(BTRIM(attempt_key), '') IS NOT NULL`); without it the
+statement reads the whole table. A statement added later that looks an attempt
+up the same way must carry it too. The opt-in PostgreSQL accounting spec
+checks the plan of each one.
+
 ## Board reconciliation and posting freshness
 
 A crawl of a listable board is the only trustworthy signal that a posting is
