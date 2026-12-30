@@ -282,6 +282,9 @@ onMount(() => {
   input::placeholder { color:var(--ink-3); opacity:1; }
   input:focus-visible, button:focus-visible, a:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 
+  /* Keyboard focus must not land behind the bar that stays at the bottom. */
+  .search-home > .content :is(input, button, a) { scroll-margin-bottom:7rem; }
+
   .hero { display:grid; gap:.75rem clamp(1.1rem, 3vw, 2.5rem); align-items:center; margin-bottom:clamp(1.25rem, 3vw, 2.1rem); }
   .hero p { max-width:34rem; margin:.7rem 0 0; color:var(--ink-3); font-size:1.1rem; line-height:1.45; text-wrap:pretty; }
   .hero-picture { width:clamp(6rem, 16vw, 11rem); height:auto; }
@@ -336,6 +339,11 @@ onMount(() => {
   .selected-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 1rem; margin-bottom:.4rem; }
   .selected-heading h2 { font-size:1.35rem; }
   .selected-heading h2 span { margin-left:.3rem; color:var(--ink-3); font:400 1rem var(--font-sans); }
+
+  @media (forced-colors:active) {
+    .category-directory button { border:2px solid ButtonText; }
+    .category-directory button[aria-pressed='true'], .chips button[aria-pressed='true'] { forced-color-adjust:none; border-color:Highlight; background:Highlight; color:HighlightText; }
+  }
 
   .search-action { position:sticky; bottom:0; z-index:2; border-top:2px solid var(--border-strong); background:var(--bg); }
   .search-action .content { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding-block:.65rem; }
