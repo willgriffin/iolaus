@@ -57,6 +57,49 @@ export const SOURCE_CRAWL_TIMING_COUNTERS = [
 export type SourceCrawlTimingCounter =
   (typeof SOURCE_CRAWL_TIMING_COUNTERS)[number];
 
+/**
+ * The accounting phase by step. Each step is one kind of accounting
+ * transaction; a finalize that also rebuilt the crawl's counters is counted
+ * apart from one that did not, so the difference is what the recount costs.
+ */
+export const SOURCE_CRAWL_ACCOUNTING_STEPS = [
+  /** Creating the pending attempt. */
+  'create',
+  /** Storing resolved identities on their own (before a duplicate). */
+  'prepare',
+  /** Recording the intended outcome, with the resolved identities. */
+  'intent',
+  /** Recording a duplicate or skipped decision before its terminal write. */
+  'terminalIntent',
+  /** The terminal write alone. */
+  'finalize',
+  /** The terminal write together with a recount of the crawl's rows. */
+  'finalizeRecount',
+  /** A created opportunity with its intent, terminal write and recount. */
+  'created',
+  /** Recovering one uncertain attempt after an error. */
+  'recover',
+  /** The recount at the end of the crawl. */
+  'reconcile',
+] as const;
+
+export type SourceCrawlAccountingStep =
+  (typeof SOURCE_CRAWL_ACCOUNTING_STEPS)[number];
+
+export interface SourceCrawlAccountingStepTiming {
+  /** Transactions run. Each adds a BEGIN and a COMMIT round trip. */
+  transactions: number;
+  /** Statements run inside those transactions. */
+  statements: number;
+  /** Time inside those statements, summed. */
+  statementMs: number;
+  /**
+   * Wall time of the transactions. Less `statementMs`, it is what taking a
+   * connection, BEGIN and COMMIT cost.
+   */
+  ms: number;
+}
+
 export interface SourceCrawlTimingSnapshot {
   /** Postings the listing returned, known before the first one is processed. */
   listed: number;
@@ -76,6 +119,11 @@ export interface SourceCrawlTimingSnapshot {
    */
   fetchMs: number;
   counts: Record<SourceCrawlTimingCounter, number>;
+  /** The accounting phase by step, for crawls that write through SQL. */
+  accounting: Record<
+    SourceCrawlAccountingStep,
+    SourceCrawlAccountingStepTiming
+  >;
 }
 
 type FetchFunction = (
@@ -98,6 +146,11 @@ export interface SourceCrawlTimer {
   /** Run `work` and add its own time, less nested phases, to `phase`. */
   time<T>(phase: SourceCrawlTimingPhase, work: () => Promise<T>): Promise<T>;
   count(counter: SourceCrawlTimingCounter, by?: number): void;
+  /** Add one accounting transaction to its step. */
+  recordAccounting(
+    step: SourceCrawlAccountingStep,
+    sample: { ms: number; statementMs: number; statements: number },
+  ): void;
   setListed(listed: number): void;
   addProcessed(): void;
   /** A fetch that counts its calls and the time to their response headers. */
@@ -114,6 +167,12 @@ export function createSourceCrawlTimer(
 ): SourceCrawlTimer {
   const phaseMs = zeroed(SOURCE_CRAWL_TIMING_PHASES);
   const counts = zeroed(SOURCE_CRAWL_TIMING_COUNTERS);
+  const accounting = Object.fromEntries(
+    SOURCE_CRAWL_ACCOUNTING_STEPS.map((step) => [
+      step,
+      { ms: 0, statementMs: 0, statements: 0, transactions: 0 },
+    ]),
+  ) as Record<SourceCrawlAccountingStep, SourceCrawlAccountingStepTiming>;
   let startedAt: number | null = null;
   let finishedAt: number | null = null;
   let current: Frame | null = null;
@@ -144,6 +203,13 @@ export function createSourceCrawlTimer(
     },
     count(counter, by = 1) {
       counts[counter] += by;
+    },
+    recordAccounting(step, sample) {
+      const total = accounting[step];
+      total.transactions += 1;
+      total.statements += sample.statements;
+      total.statementMs += Math.max(0, sample.statementMs);
+      total.ms += Math.max(0, sample.ms);
     },
     setListed(value) {
       listed = value;
@@ -188,6 +254,17 @@ export function createSourceCrawlTimer(
       );
       const round = (value: number) => Math.round(value);
       return {
+        accounting: Object.fromEntries(
+          SOURCE_CRAWL_ACCOUNTING_STEPS.map((step) => [
+            step,
+            {
+              ms: round(accounting[step].ms),
+              statementMs: round(accounting[step].statementMs),
+              statements: accounting[step].statements,
+              transactions: accounting[step].transactions,
+            },
+          ]),
+        ) as Record<SourceCrawlAccountingStep, SourceCrawlAccountingStepTiming>,
         counts: { ...counts },
         fetchMs: round(fetchMs),
         fetches,

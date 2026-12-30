@@ -60,6 +60,7 @@ import {
   persistCreatedSourceCrawlAttempt,
   prepareSourceCrawlAttempt,
   reconcileSourceCrawlAccounting,
+  recordSourceCrawlAttemptIntelligence,
   recordSourceCrawlAttemptPersistenceIntent,
   recordSourceCrawlAttemptTerminalIntent,
   recoverSourceCrawlAttempt,
@@ -70,6 +71,7 @@ import type { SourceCrawlWriteFence } from './source-crawl-operator.js';
 import { sourceCrawlTimeLimitReason } from './source-crawl-time-limit.js';
 import {
   createSourceCrawlTimer,
+  type SourceCrawlAccountingStep,
   type SourceCrawlTimer,
   type SourceCrawlTimingSnapshot,
   sourceCrawlTimingNote,
@@ -116,6 +118,14 @@ interface SourceCrawlAccountingWriter {
     attemptKey: string;
     intent: 'created' | 'relisted' | 'reused';
     opportunityId: string;
+    /**
+     * The resolved posting, for a writer that stores its identities together
+     * with the intent (`preparesWithIntent`).
+     */
+    prepared?: {
+      candidate: OpportunitySourceCandidate;
+      detail: Extract<OpportunityDetailResult, { status: 'resolved' }>;
+    };
     sourceCrawlId: string;
   }) => Promise<MutableRecord | null>;
   recordTerminalIntent?: (input: {
@@ -134,6 +144,11 @@ interface SourceCrawlAccountingWriter {
     opportunityId: string;
     persist: (database: unknown) => Promise<MutableRecord>;
     postingUrl?: string;
+    /** As on `recordPersistenceIntent`. */
+    prepared?: {
+      candidate: OpportunitySourceCandidate;
+      detail: Extract<OpportunityDetailResult, { status: 'resolved' }>;
+    };
     rawJson?: string;
     sourceCrawlId: string;
     status: string;
@@ -143,28 +158,46 @@ interface SourceCrawlAccountingWriter {
     attemptKey: string;
     sourceCrawlId: string;
   }) => Promise<SourceCrawlTerminalOutcome | null>;
-  finalizeAttempt: (input: {
-    attemptKey: string;
-    canonicalUrl?: string;
-    companyName?: string;
-    contentFingerprint?: string;
-    contentVersion?: number;
-    externalId?: string;
-    opportunityId?: string;
-    outcome: SourceCrawlTerminalOutcome;
-    postingUrl?: string;
-    rawJson?: string;
-    reason?: string;
-    sourceCrawlId: string;
-    status: string;
-    title?: string;
-  }) => Promise<MutableRecord | null>;
+  finalizeAttempt: (
+    input: {
+      attemptKey: string;
+      canonicalUrl?: string;
+      companyName?: string;
+      contentFingerprint?: string;
+      contentVersion?: number;
+      externalId?: string;
+      opportunityId?: string;
+      outcome: SourceCrawlTerminalOutcome;
+      postingUrl?: string;
+      rawJson?: string;
+      reason?: string;
+      sourceCrawlId: string;
+      status: string;
+      title?: string;
+    },
+    /** `recount: false` leaves the crawl's counters for a later recount. */
+    options?: { recount?: boolean },
+  ) => Promise<MutableRecord | null>;
   reconcile: (
     sourceCrawlId: string,
     options?: { requireTerminal?: boolean },
   ) => Promise<SourceCrawlAccounting>;
   durable?: boolean;
+  /**
+   * True when `recordPersistenceIntent` stores the resolved identities in the
+   * same write. The crawl then calls `prepareAttempt` only before an in-crawl
+   * duplicate, the one path that ends without a persistence intent.
+   */
+  preparesWithIntent?: boolean;
 }
+
+/**
+ * How often a running crawl rebuilds its counters from its rows. Counting is a
+ * scan of every attempt of the crawl, so doing it on every posting grows with
+ * the board. What a running crawl shows may lag by this long; the end of the
+ * crawl and every failure path recount regardless.
+ */
+export const SOURCE_CRAWL_RECOUNT_INTERVAL_MS = 3_000;
 
 export class SourceCrawlOwnershipError extends Error {
   constructor(message: string) {
@@ -473,6 +506,10 @@ export interface CrawlOpportunitySourcesOptions {
   findActiveOpportunityIntelligenceJob?: OpportunityIntelligenceActiveJobFinder;
   includeGeneric?: boolean;
   intelligenceEnqueueCap?: number;
+  /** Clock for the recount interval; tests supply their own. */
+  accountingRecountClock?: () => number;
+  /** Overrides `SOURCE_CRAWL_RECOUNT_INTERVAL_MS`. */
+  accountingRecountIntervalMs?: number;
   jobId?: string;
   jobAttempt?: number;
   limit?: number;
@@ -6700,30 +6737,132 @@ async function finalizeSourceCrawlItem(
   }
 }
 
+/**
+ * The accounting database, with every transaction it runs added to the crawl's
+ * timing under the step the writer is in. A crawl processes one posting at a
+ * time, so one current step is enough to tell them apart.
+ */
+function timedAccountingDatabase<Database extends object>(
+  database: Database,
+  timer: SourceCrawlTimer,
+  currentStep: () => SourceCrawlAccountingStep,
+): Database {
+  const transact = (database as { transaction?: unknown })
+    .transaction as unknown as (
+    work: (transaction: MutableRecord) => Promise<unknown>,
+  ) => Promise<unknown>;
+  const timedTransaction = async (
+    work: (transaction: MutableRecord) => Promise<unknown>,
+  ) => {
+    const step = currentStep();
+    const began = performance.now();
+    let statementMs = 0;
+    let statements = 0;
+    try {
+      return await transact.call(database, async (transaction) => {
+        const timedSession = new Proxy(transaction, {
+          get(target, property, receiver) {
+            const value = Reflect.get(target, property, receiver);
+            if (typeof value !== 'function') return value;
+            if (property !== 'query') return value.bind(target);
+            return async (...args: unknown[]) => {
+              const statementBegan = performance.now();
+              try {
+                return await value.apply(target, args);
+              } finally {
+                statements += 1;
+                statementMs += performance.now() - statementBegan;
+              }
+            };
+          },
+        });
+        return await work(timedSession);
+      });
+    } finally {
+      timer.recordAccounting(step, {
+        ms: performance.now() - began,
+        statementMs,
+        statements,
+      });
+    }
+  };
+  return new Proxy(database, {
+    get(target, property, receiver) {
+      if (property === 'transaction') return timedTransaction;
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** The resolved identities an attempt stores before an Opportunity write. */
+function sourceCrawlAttemptPreparedIdentities(
+  candidate: OpportunitySourceCandidate,
+  detail: Extract<OpportunityDetailResult, { status: 'resolved' }>,
+) {
+  return {
+    canonicalUrl: stringValue(detail.canonicalUrl || candidate.canonicalUrl),
+    companyName: stringValue(candidate.companyName),
+    externalId: stringValue(detail.externalId || candidate.externalId),
+    postingUrl: stringValue(candidate.discoveredUrl || candidate.postingUrl),
+    rawJson: sourceCrawlAttemptRawJson(candidate, detail),
+    title: candidate.title,
+  };
+}
+
 async function getSourceCrawlAccountingWriter(
   dryRun?: boolean,
+  timer: SourceCrawlTimer = createSourceCrawlTimer(),
 ): Promise<SourceCrawlAccountingWriter> {
-  const database = dryRun ? null : await resolveDatabase(getDbConfig());
-  if (database?.query && typeof database.transaction === 'function') {
+  const resolved = dryRun ? null : await resolveDatabase(getDbConfig());
+  if (resolved?.query && typeof resolved.transaction === 'function') {
+    let step: SourceCrawlAccountingStep = 'create';
+    const database = timedAccountingDatabase(resolved, timer, () => step);
+    const during = async <T>(
+      next: SourceCrawlAccountingStep,
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      step = next;
+      return await work();
+    };
     return {
       createAttempt: async ({ attemptKey, candidate, sourceCrawlId }) =>
-        (await createSourceCrawlAttempt(database, {
-          attemptKey,
-          canonicalUrl: stringValue(candidate.canonicalUrl),
-          companyName: stringValue(candidate.companyName),
-          externalId: stringValue(candidate.externalId),
-          postingUrl: stringValue(
-            candidate.discoveredUrl || candidate.postingUrl,
-          ),
-          rawJson: safeJson(candidate.rawJson),
-          sourceCrawlId,
-          title: candidate.title,
-        })) as unknown as MutableRecord,
-      finalizeAttempt: async (input) => {
-        const record = await finalizeSourceCrawlAttempt(database, input);
-        return (await (
-          await getCollection('SourceCrawlItem')
-        ).get(record.id)) as unknown as MutableRecord | null;
+        (await during('create', () =>
+          createSourceCrawlAttempt(database, {
+            attemptKey,
+            canonicalUrl: stringValue(candidate.canonicalUrl),
+            companyName: stringValue(candidate.companyName),
+            externalId: stringValue(candidate.externalId),
+            postingUrl: stringValue(
+              candidate.discoveredUrl || candidate.postingUrl,
+            ),
+            rawJson: safeJson(candidate.rawJson),
+            sourceCrawlId,
+            title: candidate.title,
+          }),
+        )) as unknown as MutableRecord,
+      finalizeAttempt: async (input, options) => {
+        const record = await during(
+          options?.recount === false ? 'finalize' : 'finalizeRecount',
+          () => finalizeSourceCrawlAttempt(database, input, options),
+        );
+        // The follow-up only records what it decided about intelligence. The
+        // terminal write already returned the row, so the attempt is not read
+        // again: this stands in for it and writes those two columns by id.
+        const item: MutableRecord = {
+          ...record,
+          intelligenceEnqueueStatus: '',
+          intelligenceJobId: '',
+          save: async () =>
+            await recordSourceCrawlAttemptIntelligence(resolved, {
+              id: record.id,
+              intelligenceEnqueueStatus: stringValue(
+                item.intelligenceEnqueueStatus,
+              ),
+              intelligenceJobId: stringValue(item.intelligenceJobId),
+            }),
+        };
+        return item;
       },
       prepareAttempt: async ({
         attemptKey,
@@ -6731,43 +6870,57 @@ async function getSourceCrawlAccountingWriter(
         detail,
         sourceCrawlId,
       }) =>
-        (await prepareSourceCrawlAttempt(database, {
-          attemptKey,
-          canonicalUrl: stringValue(
-            detail.canonicalUrl || candidate.canonicalUrl,
-          ),
-          companyName: stringValue(candidate.companyName),
-          externalId: stringValue(detail.externalId || candidate.externalId),
-          postingUrl: stringValue(
-            candidate.discoveredUrl || candidate.postingUrl,
-          ),
-          rawJson: sourceCrawlAttemptRawJson(candidate, detail),
-          sourceCrawlId,
-          title: candidate.title,
-        })) as unknown as MutableRecord,
-      persistCreatedOpportunity: async ({ persist, ...input }) =>
+        (await during('prepare', () =>
+          prepareSourceCrawlAttempt(database, {
+            attemptKey,
+            ...sourceCrawlAttemptPreparedIdentities(candidate, detail),
+            sourceCrawlId,
+          }),
+        )) as unknown as MutableRecord,
+      persistCreatedOpportunity: async ({ persist, prepared, ...input }) =>
         (
-          await persistCreatedSourceCrawlAttempt(
-            database,
-            input,
-            async (transaction) => await persist(transaction),
+          await during('created', () =>
+            persistCreatedSourceCrawlAttempt(
+              database,
+              {
+                ...input,
+                prepared: prepared
+                  ? sourceCrawlAttemptPreparedIdentities(
+                      prepared.candidate,
+                      prepared.detail,
+                    )
+                  : undefined,
+              },
+              async (transaction) => await persist(transaction),
+            ),
           )
         ).value,
-      recordPersistenceIntent: async (input) =>
-        (await recordSourceCrawlAttemptPersistenceIntent(
-          database,
-          input,
+      recordPersistenceIntent: async ({ prepared, ...input }) =>
+        (await during('intent', () =>
+          recordSourceCrawlAttemptPersistenceIntent(database, {
+            ...input,
+            prepared: prepared
+              ? sourceCrawlAttemptPreparedIdentities(
+                  prepared.candidate,
+                  prepared.detail,
+                )
+              : undefined,
+          }),
         )) as unknown as MutableRecord,
       recordTerminalIntent: async (input) =>
-        (await recordSourceCrawlAttemptTerminalIntent(
-          database,
-          input,
+        (await during('terminalIntent', () =>
+          recordSourceCrawlAttemptTerminalIntent(database, input),
         )) as unknown as MutableRecord,
       recoverAttempt: async (input) =>
-        await recoverSourceCrawlAttempt(database, input),
+        await during('recover', () =>
+          recoverSourceCrawlAttempt(database, input),
+        ),
       reconcile: async (sourceCrawlId, options) =>
-        await reconcileSourceCrawlAccounting(database, sourceCrawlId, options),
+        await during('reconcile', () =>
+          reconcileSourceCrawlAccounting(database, sourceCrawlId, options),
+        ),
       durable: true,
+      preparesWithIntent: true,
     };
   }
 
@@ -8456,7 +8609,7 @@ export async function crawlOpportunitySource(
   try {
     accountingWriter =
       options.sourceCrawlAccounting ??
-      (await getSourceCrawlAccountingWriter(options.dryRun));
+      (await getSourceCrawlAccountingWriter(options.dryRun, timer));
   } catch (error) {
     await writeFence(
       async () =>
@@ -8596,6 +8749,11 @@ export async function crawlOpportunitySource(
     }
 
     const fetchImpl = timer.wrapFetch(options.fetchImpl ?? fetch);
+    // The first posting recounts; after that, one recount per interval.
+    const recountClock = options.accountingRecountClock ?? (() => Date.now());
+    const recountIntervalMs =
+      options.accountingRecountIntervalMs ?? SOURCE_CRAWL_RECOUNT_INTERVAL_MS;
+    let lastRecountAt = Number.NEGATIVE_INFINITY;
     for (const [candidateIndex, candidate] of limitedCandidates.entries()) {
       timer.addProcessed();
       const attemptKey = String(candidateIndex + 1);
@@ -8623,6 +8781,9 @@ export async function crawlOpportunitySource(
           Parameters<SourceCrawlAccountingWriter['finalizeAttempt']>[0],
           'attemptKey' | 'sourceCrawlId'
         >,
+        // A failure path always recounts, so what the crawl shows is exact
+        // whenever something went wrong.
+        recountNow = false,
       ) => {
         intendedTerminalValues = values;
         if (
@@ -8636,12 +8797,18 @@ export async function crawlOpportunitySource(
             status: values.status ?? values.outcome,
           });
         }
-        crawlItem = await accountingWriter.finalizeAttempt({
-          ...terminalMetadata,
-          ...values,
-          attemptKey,
-          sourceCrawlId,
-        });
+        const recount =
+          recountNow || recountClock() - lastRecountAt >= recountIntervalMs;
+        crawlItem = await accountingWriter.finalizeAttempt(
+          {
+            ...terminalMetadata,
+            ...values,
+            attemptKey,
+            sourceCrawlId,
+          },
+          { recount },
+        );
+        if (recount) lastRecountAt = recountClock();
         attemptOutcome = values.outcome;
       };
       let durableOpportunityId = '';
@@ -8761,12 +8928,18 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        crawlItem = await accountingWriter.prepareAttempt({
-          attemptKey,
-          candidate: resolvedCandidate,
-          detail,
-          sourceCrawlId,
-        });
+        // A writer that stores the resolved identities with the intent does
+        // not need them stored here as well. An in-crawl duplicate records no
+        // persistence intent, so it stores them itself, below.
+        const prepareAttempt = async () => {
+          crawlItem = await accountingWriter.prepareAttempt({
+            attemptKey,
+            candidate: resolvedCandidate,
+            detail,
+            sourceCrawlId,
+          });
+        };
+        if (!accountingWriter.preparesWithIntent) await prepareAttempt();
 
         const identityKeys = opportunityIdentityLockKeys(
           resolvedCandidate,
@@ -8776,6 +8949,7 @@ export async function crawlOpportunitySource(
         if (
           sharesSeenOpportunityIdentity(seenOpportunityIdentities, identityKeys)
         ) {
+          if (accountingWriter.preparesWithIntent) await prepareAttempt();
           await finishAttempt({
             outcome: 'duplicate',
             status: 'duplicate',
@@ -8818,7 +8992,7 @@ export async function crawlOpportunitySource(
                             'Atomic created Opportunity persistence is unavailable.',
                           );
                         }
-                        return await persistCreated({
+                        const created = await persistCreated({
                           ...terminalMetadata,
                           attemptKey,
                           contentFingerprint,
@@ -8829,9 +9003,15 @@ export async function crawlOpportunitySource(
                               'opportunityWrite',
                               async () => await persist(database),
                             ),
+                          prepared: accountingWriter.preparesWithIntent
+                            ? { candidate: resolvedCandidate, detail }
+                            : undefined,
                           sourceCrawlId,
                           status: 'created_opportunity',
                         });
+                        // That write recounts in its own transaction.
+                        lastRecountAt = recountClock();
+                        return created;
                       }
                     : undefined,
                 recordPersistenceIntent: async (created, opportunityId) => {
@@ -8844,6 +9024,9 @@ export async function crawlOpportunitySource(
                     attemptKey,
                     intent,
                     opportunityId,
+                    prepared: accountingWriter.preparesWithIntent
+                      ? { candidate: resolvedCandidate, detail }
+                      : undefined,
                     sourceCrawlId,
                   });
                   if (!created) {
@@ -8937,7 +9120,7 @@ export async function crawlOpportunitySource(
         try {
           if (durableOpportunityId && durableTerminalValues) {
             seenOpportunityIds.add(durableOpportunityId);
-            await finishAttempt(durableTerminalValues);
+            await finishAttempt(durableTerminalValues, true);
             if (durableTerminalValues.outcome === 'created') {
               summary.created += 1;
             } else if (durableTerminalValues.outcome === 'relisted') {
@@ -8962,7 +9145,7 @@ export async function crawlOpportunitySource(
                 Parameters<SourceCrawlAccountingWriter['finalizeAttempt']>[0],
                 'attemptKey' | 'sourceCrawlId'
               >;
-              await finishAttempt(retryValues);
+              await finishAttempt(retryValues, true);
               if (retryValues.outcome === 'duplicate') {
                 summary.duplicates += 1;
               } else if (retryValues.outcome === 'skipped') {
@@ -8971,11 +9154,14 @@ export async function crawlOpportunitySource(
                 summary.failedPersistence += 1;
               }
             } else {
-              await finishAttempt({
-                outcome: 'failed_persistence',
-                reason: message,
-                status: 'persistence_error',
-              });
+              await finishAttempt(
+                {
+                  outcome: 'failed_persistence',
+                  reason: message,
+                  status: 'persistence_error',
+                },
+                true,
+              );
               summary.failedPersistence += 1;
             }
           }

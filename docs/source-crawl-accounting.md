@@ -48,6 +48,15 @@ intent that matches multiple Opportunities, or whose recorded intent is not one
 recovery understands, fails closed and leaves the crawl retryable instead of
 inventing an outcome.
 
+For a posting that already exists, the resolved identities and the intent are
+one write: recovery never sees an intent without the identities it matches on.
+A within-crawl duplicate records no persistence intent, so it stores its
+resolved identities in a write of their own first, as before. A created
+posting stores them in the transaction that creates it. Until the intent
+commits, an attempt keeps the identities the listing gave it; if the worker
+disappears in that window the attempt ends as `failed_persistence` with those
+identities, and is credited nothing either way.
+
 A pending attempt that recorded no intent never reached persistence: the
 crawler commits an intent before it updates an existing Opportunity, and a
 created Opportunity commits in one transaction with its intent and terminal
@@ -83,6 +92,19 @@ terminalCount = created + reused + relisted + duplicate + skipped + failedPersis
 `duplicateCount`, and `skippedCount` remain the compatibility-facing counters;
 the other outcomes have dedicated fields. A crawl may be declared terminal
 only after reconciliation succeeds with `pendingCount=0`.
+
+The counters on a crawl row are rebuilt from its attempt rows, which is a scan
+of every attempt of that crawl. A running crawl does that on its first posting
+and then at most once every three seconds
+(`SOURCE_CRAWL_RECOUNT_INTERVAL_MS`), not on every posting. The recount rides
+on a posting's terminal write, so what a running crawl shows lags its rows by a
+few seconds while postings keep finishing, and by as long as one posting takes
+when a posting is slow or the worker is lost, until the path that ends the
+crawl recounts. The terminal outcome of each
+attempt is still written under the parent lock, per posting. The counters are
+rebuilt at once when a posting fails, when a posting is created, at the end of
+the crawl, and by every path that fails, times out or recovers a crawl, so a
+crawl that has ended always shows exact counters.
 
 Database migration installs a partial unique attempt index so legacy rows with
 empty attempt keys remain readable, plus validated outcome vocabulary and
@@ -320,6 +342,30 @@ first is processed), `processed` (postings the crawl started on), `fetches` and
 `fetchMs` (per-posting requests and the summed time to their response headers;
 requests can overlap and run inside phases, so this is not a share of the
 total), and `counts` of company discoveries.
+
+`accounting` breaks the accounting phase into its steps, for crawls that write
+through SQL. Each step is one kind of transaction:
+
+| Step | Transaction |
+| --- | --- |
+| `create` | Creating the pending attempt. |
+| `prepare` | Storing resolved identities on their own, before a within-crawl duplicate. |
+| `intent` | Recording the intended outcome with the resolved identities. |
+| `terminalIntent` | Recording a duplicate or skipped decision. |
+| `finalize` | The terminal write alone. |
+| `finalizeRecount` | The terminal write with a recount of the crawl's rows. |
+| `created` | A created opportunity with its intent, terminal write and recount. |
+| `recover` | Recovering one uncertain attempt after an error. |
+| `reconcile` | The recount at the end of the crawl. |
+
+Each step gives `transactions`, `statements` (run inside them), `statementMs`
+(time inside those statements) and `ms` (wall time of the transactions). A
+transaction costs its statements plus a BEGIN and a COMMIT, so round trips are
+`statements + 2 × transactions`, and `ms − statementMs` is what taking a
+connection, BEGIN and COMMIT cost. An unchanged posting is three transactions
+and six statements: `create`, `intent` and `finalize`. The `created` step counts the
+accounting statements only, not the opportunity insert that runs in the same
+transaction.
 
 The timing holds counts and durations only. It is returned on the crawl summary
 and written to the crawl's `notes` as `timing {…}` when the crawl ends, whether
