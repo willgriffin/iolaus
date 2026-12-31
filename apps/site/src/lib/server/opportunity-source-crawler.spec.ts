@@ -4440,6 +4440,26 @@ describe('opportunity source crawler discovery', () => {
       ).toMatchObject({ hourlyMax: 90, hourlyMin: 60 });
     });
 
+    it('stores an hourly project as hourly and names no bound it lacks', async () => {
+      const hourlyDetail = async (budget: Record<string, number>) => {
+        const [candidate] = await discoverFreelancerCandidates(
+          source,
+          projectsResponse([{ ...project, budget, type: 'hourly' }]),
+        );
+        return candidate?.resolvedDetail;
+      };
+
+      expect(await hourlyDetail({ maximum: 60, minimum: 40 })).toMatchObject({
+        hourlyMax: 60,
+        hourlyMin: 40,
+        salaryMax: null,
+        salaryMin: null,
+      });
+      const withoutBudget = await hourlyDetail({});
+      expect(withoutBudget).not.toHaveProperty('hourlyMin');
+      expect(withoutBudget).not.toHaveProperty('hourlyMax');
+    });
+
     it('stores a new posting with no yearly bounds', async () => {
       const [candidate] = await discoverFreelancerCandidates(
         source,
