@@ -20,6 +20,11 @@ import {
   applicationMaterialsAreLockedOrLeased,
   hasFinalApplicationApproval,
 } from '$lib/objects/application-approval-scope';
+import {
+  applicationOutcomeOptions,
+  applicationStatusDefinitions,
+  canTransitionApplicationStatus,
+} from '$lib/objects/lifecycle';
 
 type RecordLike = Record<string, unknown> & { id?: string };
 type ReviewMaterial = {
@@ -174,6 +179,59 @@ const canRecordSubmission = $derived(
     data.finalApprovalMaterialsCurrent &&
     hasFinalApplicationApproval(data.application),
 );
+// Approval is offered only where the server accepts it: where the lifecycle
+// allows a move to approved (#461).
+const canApprove = $derived(
+  canTransitionApplicationStatus(applicationStatus, 'approved'),
+);
+const applicationStatusLabel = $derived(
+  applicationStatusDefinitions.find(
+    (definition) => definition.value === applicationStatus,
+  )?.label ?? applicationStatus,
+);
+// A submission was recorded: its record stays on the page in every later
+// status.
+const wasSubmitted = $derived(Boolean(value(data.application, 'submittedAt')));
+// What can be recorded next for an application that has been sent: the same
+// list the server checks.
+const outcomeOptions = $derived(applicationOutcomeOptions(applicationStatus));
+let chosenOutcome = $state('');
+let outcomeRefused = $state('');
+const chosenOutcomeOption = $derived(
+  outcomeOptions.find((option) => option.value === chosenOutcome),
+);
+function localToday(): string {
+  const now = new Date();
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+let outcomePending = $state(false);
+const recordingOutcome: SubmitFunction = ({ cancel }) => {
+  // One request at a time: a second would lose to the first and report a
+  // conflict over a change that was recorded.
+  if (outcomePending) {
+    cancel();
+    return;
+  }
+  outcomePending = true;
+  outcomeRefused = '';
+  return async ({ result, update }) => {
+    outcomePending = false;
+    if (result.type === 'error') {
+      // Keep the form and what was typed instead of an error page.
+      const status = result.status ?? 500;
+      outcomeRefused =
+        status >= 400 && status < 500 && result.error?.message
+          ? String(result.error.message)
+          : 'The outcome could not be recorded. Try again.';
+      return;
+    }
+    chosenOutcome = '';
+    // The form is rebuilt for the new status below, with today's date
+    // again; a plain reset would leave the date empty.
+    await update({ reset: false });
+  };
+};
 const finalApproverId = $derived(
   value(data.application, 'finalApprovedByUserId'),
 );
@@ -457,10 +515,18 @@ $effect(() => {
             </p>
           {/if}
         </div>
-        {#if applicationStatus === 'submitted'}
-          <!-- Already sent: there is nothing left to approve. -->
+        {#if !canApprove && !canRecordSubmission}
+          <!-- The server would refuse an approval here, so none is offered. -->
           <p class="decision-explainer">
-            This application has been submitted. Its record is below.
+            {#if applicationStatus === 'submitted'}
+              This application has been submitted. Its record is below.
+            {:else if wasSubmitted}
+              This application is {applicationStatusLabel.toLowerCase()}. Its
+              submission record is below.
+            {:else}
+              Approval is not available while this application is
+              {applicationStatusLabel.toLowerCase()}.
+            {/if}
           </p>
         {:else if !canRecordSubmission}
           {#if missingRequiredQuestions.length > 0}
@@ -744,7 +810,75 @@ $effect(() => {
     </section>
   {/if}
 
-  {#if applicationStatus === 'submitted'}
+  {#if outcomeOptions.length > 0}
+    <section class="submission-row" aria-label="Outcome">
+      {#key applicationStatus}
+      <form
+        use:enhance={recordingOutcome}
+        method="POST"
+        action="?/recordOutcome"
+        class="submission-panel"
+      >
+        <h2>
+          <CheckCircle2 size={16} strokeWidth={2.2} />
+          <span>Record outcome</span>
+        </h2>
+        <p>
+          Record what happened after you applied. Only the status changes;
+          the submission record is kept.
+        </p>
+        <fieldset class="outcome-choices">
+          <legend>What happened</legend>
+          {#each outcomeOptions as option (option.value)}
+            <label>
+              <input
+                type="radio"
+                name="outcome"
+                value={option.value}
+                bind:group={chosenOutcome}
+                required
+              />
+              <span>{option.label}</span>
+            </label>
+          {/each}
+        </fieldset>
+        <div class="submission-fields">
+          <label>
+            <span>Date</span>
+            <input name="outcomeDate" type="date" value={localToday()} max={localToday()} />
+          </label>
+          <label class="wide">
+            <span>Note (optional)</span>
+            <textarea name="outcomeNote" rows="2" maxlength="500" placeholder="Kept with the record of this change"></textarea>
+          </label>
+        </div>
+        {#if chosenOutcomeOption?.closes}
+          <!-- Rejected and withdrawn end the application: one explicit
+               confirmation before it is recorded. -->
+          <label class="outcome-confirm">
+            <input name="confirmOutcome" type="checkbox" required />
+            <span>
+              This ends the application. Its open follow-up tasks are closed
+              and it cannot be reopened from here.
+            </span>
+          </label>
+        {/if}
+        {#if outcomeRefused}
+          <p class="outcome-refused" role="alert">{outcomeRefused}</p>
+        {/if}
+        <button class="primary-button" type="submit" disabled={outcomePending}>
+          <span>
+            {chosenOutcomeOption
+              ? `Record as ${chosenOutcomeOption.label.toLowerCase()}`
+              : 'Record outcome'}
+          </span>
+        </button>
+      </form>
+      {/key}
+    </section>
+  {/if}
+
+  {#if wasSubmitted}
     <section class="submission-summary" aria-label="Submission record">
       <h2>
         <CheckCircle2 size={16} strokeWidth={2.2} />
@@ -1430,6 +1564,48 @@ $effect(() => {
     border: 1px solid var(--smrt-color-outline-variant);
     border-radius: 8px;
     background: var(--smrt-color-surface-container-low);
+  }
+
+  .outcome-choices {
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 0;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .outcome-choices legend {
+    color: var(--smrt-color-on-surface-variant);
+    font: 800 11px/1.2 var(--smrt-font-family-mono, monospace);
+    margin-bottom: 6px;
+    padding: 0;
+    text-transform: uppercase;
+  }
+
+  .outcome-choices label,
+  .outcome-confirm {
+    align-items: center;
+    display: flex;
+    gap: 8px;
+    min-height: 44px;
+  }
+
+  .outcome-confirm {
+    align-items: flex-start;
+    font-size: 13px;
+    line-height: 1.4;
+    min-height: 0;
+  }
+
+  .outcome-confirm input {
+    margin-top: 3px;
+  }
+
+  .submission-panel > p.outcome-refused {
+    color: var(--smrt-color-error);
+    font-size: 13px;
   }
 
   .submission-panel.blocker {

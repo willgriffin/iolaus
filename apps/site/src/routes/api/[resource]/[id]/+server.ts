@@ -6,6 +6,7 @@ import {
 import {
   applicationApprovalScopeChanged,
   applicationApprovalShouldInvalidate,
+  applicationDedicatedActionMessage,
   applicationMaterialsAreLockedOrLeased,
   applicationSubmissionRequiresDedicatedAction,
   clearApplicationApprovalFields,
@@ -208,10 +209,7 @@ function assertApplicationUpdatePayload(
   if (
     applicationSubmissionRequiresDedicatedAction({ currentRecord, payload })
   ) {
-    error(
-      400,
-      'Application submission must be recorded from the application review page.',
-    );
+    error(400, applicationDedicatedActionMessage({ currentRecord, payload }));
   }
 
   const hasStatus = Object.hasOwn(payload, 'status');

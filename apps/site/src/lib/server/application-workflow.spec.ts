@@ -13,6 +13,7 @@ import {
   processRecommendationTask,
   recordAgentAudit,
   recordApplicationFormAnswers,
+  recordApplicationOutcome,
   recordApplicationSubmission,
   recordApplicationSubmissionBlocker,
   recordExplicitOpportunityDecision,
@@ -4041,5 +4042,205 @@ describe('recordSentApplication', () => {
       403,
     );
     expect(mocks.collections.get('Application')?.records).toEqual([]);
+  });
+});
+
+describe('recordApplicationOutcome', () => {
+  const submittedAt = new Date('2026-06-02T12:00:00.000Z');
+  function seed(status = 'submitted', overrides: Record<string, unknown> = {}) {
+    mocks.collections.clear();
+    mocks.databaseUpdate.mockReset();
+    mocks.databaseUpdate.mockResolvedValue({ affected: 1 });
+    mocks.collections.set(
+      'Application',
+      collection([
+        record({
+          ...applicationOwnership,
+          accountStatus: 'none_needed',
+          approvedByUserId: 'user-1',
+          id: 'app-1',
+          opportunityId: 'opp-1',
+          status,
+          submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+          submissionMethod: 'company_site',
+          submittedAt,
+          submittedByRole: 'owner',
+          submittedByUserId: 'user-1',
+          ...overrides,
+        }),
+      ]),
+    );
+    mocks.collections.set(
+      'Opportunity',
+      collection([record({ id: 'opp-1', status: 'applied' })]),
+    );
+    mocks.collections.set('AgentRun', collection());
+    mocks.collections.set(
+      'Task',
+      collection(
+        ['follow_up', 'check_status'].map((taskType) =>
+          record({
+            ...applicationOwnership,
+            applicationId: 'app-1',
+            id: `task-${taskType}`,
+            kanbanColumn: 'submitted',
+            status: 'open',
+            taskType,
+          }),
+        ),
+      ),
+    );
+  }
+  const application = () => mocks.collections.get('Application')?.records[0];
+  const tasks = () => mocks.collections.get('Task')?.records ?? [];
+  const audits = () => mocks.collections.get('AgentRun')?.records ?? [];
+  const call = (options: Record<string, unknown>) =>
+    recordApplicationOutcome({
+      applicationId: 'app-1',
+      outcome: 'interviewing',
+      subject,
+      user: { id: 'user-1' },
+      ...options,
+    });
+
+  it('records an interview: status only, audited, with the follow-up work closed', async () => {
+    seed();
+    const result = await call({
+      note: 'Fictional note.',
+      occurredOn: '2026-06-10',
+    });
+
+    expect(result).toMatchObject({ status: 'interviewing' });
+    // Only the status is written; submission and approval fields are not.
+    expect(mocks.databaseUpdate).toHaveBeenCalledTimes(1);
+    const written = mocks.databaseUpdate.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(written[0]).toBe('applications');
+    expect(Object.keys(written[2]).sort()).toEqual(['status', 'updated_at']);
+    expect(written[2].status).toBe('interviewing');
+    expect(application()).toMatchObject({
+      approvedByUserId: 'user-1',
+      submissionMethod: 'company_site',
+      submittedAt,
+    });
+    expect(audits()).toHaveLength(1);
+    expect(audits()[0]).toMatchObject({
+      applicationId: 'app-1',
+      runType: 'application_outcome',
+      status: 'succeeded',
+    });
+    expect(JSON.stringify(audits()[0])).toContain('Fictional note.');
+    expect(JSON.stringify(audits()[0])).toContain('2026-06-10');
+    for (const type of ['follow_up', 'check_status']) {
+      expect(tasks().find((task) => task.id === `task-${type}`)).toMatchObject({
+        status: 'done',
+      });
+    }
+    expect(tasks()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: 'open', taskType: 'interview_prep' }),
+      ]),
+    );
+  });
+
+  it.each([
+    'rejected',
+    'withdrawn',
+  ])('asks for a confirmation before recording %s, then ends the open work', async (outcome) => {
+    seed();
+    await expect(call({ outcome })).rejects.toMatchObject({ status: 400 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    expect(audits()).toHaveLength(0);
+    expect(mocks.databaseUpdate).not.toHaveBeenCalled();
+
+    await call({ confirmed: true, outcome });
+    expect(application()).toMatchObject({ status: outcome });
+    expect(tasks().filter((task) => task.status === 'open')).toEqual([]);
+    expect(tasks().filter((task) => task.status === 'canceled')).toHaveLength(
+      2,
+    );
+  });
+
+  it.each([
+    ['draft', 'interviewing'],
+    ['approved', 'rejected'],
+    ['offer', 'withdrawn'],
+    ['offer', 'interviewing'],
+    ['rejected', 'offer'],
+    ['submitted', 'archived'],
+    ['submitted', 'submitted'],
+    ['submitted', ''],
+  ])('refuses %s to %s, which the lifecycle does not offer as an outcome', async (status, outcome) => {
+    seed(status);
+    await expect(call({ confirmed: true, outcome })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(application()).toMatchObject({ status });
+    expect(audits()).toHaveLength(0);
+    expect(mocks.databaseUpdate).not.toHaveBeenCalled();
+  });
+
+  it('counts a line break in the note as one character, as the form does', async () => {
+    seed();
+    // 500 characters as the form counts them, 501 as the browser sends them.
+    const line = 'x'.repeat(249);
+    await call({ note: `x${line}\r\n${line}`, occurredOn: '2026-06-10' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
+  it('accepts the day the application was sent', async () => {
+    seed();
+    await call({ occurredOn: '2026-06-02' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
+  it('follows the lifecycle from interviewing and offer', async () => {
+    seed('interviewing');
+    await call({ outcome: 'offer' });
+    expect(application()).toMatchObject({ status: 'offer' });
+    seed('offer');
+    await call({ confirmed: true, outcome: 'rejected' });
+    expect(application()).toMatchObject({ status: 'rejected' });
+  });
+
+  it.each([
+    [{ occurredOn: '10/06/2026' }],
+    [{ occurredOn: '2026-02-31' }],
+    [{ occurredOn: '2999-01-01' }],
+    // Before the application was sent.
+    [{ occurredOn: '2026-05-20' }],
+    [{ note: 'x'.repeat(501) }],
+  ])('refuses %j before anything is written', async (options) => {
+    seed();
+    await expect(call(options)).rejects.toMatchObject({ status: 400 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    expect(audits()).toHaveLength(0);
+  });
+
+  it('records nothing as done when the guarded write loses a race', async () => {
+    seed();
+    mocks.databaseUpdate.mockResolvedValueOnce({ affected: 0 });
+    await expect(call({})).rejects.toMatchObject({ status: 409 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    // The attempt was audited before the write, as for a submission; the
+    // row after it says the write did not happen.
+    expect(audits().map((audit) => [audit.runType, audit.status])).toEqual([
+      ['application_outcome', 'succeeded'],
+      ['application_outcome_blocked', 'failed'],
+    ]);
+    expect(tasks().filter((task) => task.status === 'open')).toHaveLength(2);
+  });
+
+  it("does not find another owner's application or accept another actor", async () => {
+    seed('submitted', { ownerUserId: 'user-2' });
+    await expect(call({})).rejects.toMatchObject({ status: 404 });
+    seed();
+    await expect(call({ user: { id: 'user-2' } })).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(application()).toMatchObject({ status: 'submitted' });
   });
 });

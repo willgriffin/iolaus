@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
     requireAdminResource: vi.fn(),
     acceptOpportunityForApplication: vi.fn(),
     ensureOpportunityForSentApplication: vi.fn(),
+    recordApplicationOutcome: vi.fn(),
     recordSentApplication: vi.fn(),
     bulkUpdateOpportunityReviews: vi.fn(),
     ensureCompanyResearch: vi.fn(),
@@ -168,6 +169,7 @@ vi.mock('./opportunity-video-requirements-projection', () => ({
 
 vi.mock('./application-workflow', () => ({
   acceptOpportunityForApplication: mocks.acceptOpportunityForApplication,
+  recordApplicationOutcome: mocks.recordApplicationOutcome,
   recordSentApplication: mocks.recordSentApplication,
   ensureCompanyResearch: mocks.ensureCompanyResearch,
   processRecommendationTask: mocks.processRecommendationTask,
@@ -1191,6 +1193,61 @@ describe('admin-resource-route', () => {
     });
     expect(auditEntries(info)).toContainEqual(
       expect.objectContaining({ action: 'admin.recordSentApplication' }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it('records an outcome only with the workflow rights, as the signed-in owner', async () => {
+    mocks.recordApplicationOutcome.mockReset();
+    mocks.recordApplicationOutcome.mockResolvedValue({
+      id: 'app-9',
+      status: 'rejected',
+    });
+    const { recordApplicationOutcomeAction } = await import(
+      './admin-resource-route'
+    );
+    const fields = {
+      confirmOutcome: 'on',
+      outcome: 'rejected',
+      outcomeDate: '2026-06-10',
+      outcomeNote: 'A note.',
+    };
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+    ]) {
+      await expect(
+        recordApplicationOutcomeAction(
+          'app-9',
+          postForm('/admin/applications/app-9', fields),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({ body: { message: 'Forbidden' }, status: 403 });
+    }
+    expect(mocks.recordApplicationOutcome).not.toHaveBeenCalled();
+
+    const result = await recordApplicationOutcomeAction(
+      'app-9',
+      postForm('/admin/applications/app-9', fields),
+      ownerLocals(),
+    );
+
+    expect(result).toEqual({ outcome: 'rejected', status: 'outcome_recorded' });
+    expect(mocks.recordApplicationOutcome).toHaveBeenCalledWith({
+      applicationId: 'app-9',
+      confirmed: true,
+      note: 'A note.',
+      occurredOn: '2026-06-10',
+      outcome: 'rejected',
+      subject: workspaceSubject,
+      user: { id: 'user-1' },
+    });
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: 'admin.recordApplicationOutcome' }),
     );
     info.mockRestore();
   }, 30_000);

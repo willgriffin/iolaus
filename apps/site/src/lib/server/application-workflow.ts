@@ -10,6 +10,7 @@ import {
   hasFinalApplicationApproval,
 } from '../objects/application-approval-scope.js';
 import {
+  applicationOutcomeOptions,
   normalizeApplicationStatus,
   toApplicationStatus,
   validateApplicationStatusTransition,
@@ -3660,6 +3661,148 @@ export async function recordApplicationSubmissionBlocker(options: {
     application: jsonRecord(application),
     task: jsonRecord(task),
   };
+}
+
+const MAX_OUTCOME_NOTE_LENGTH = 500;
+
+/** A calendar day given as YYYY-MM-DD, or null when it is not one. */
+function outcomeDay(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== value
+    ? null
+    : value;
+}
+
+/**
+ * Record what happened to an application after it was sent: an interview,
+ * an offer, a rejection, or the owner withdrawing (#461).
+ *
+ * The generic edit paths refuse these moves because the statuses lock the
+ * application's materials. This is their dedicated action. It changes the
+ * status and nothing else on the application: submission and approval
+ * fields and materials are untouched. The next status must be one the
+ * lifecycle allows from the current one; an outcome that ends the
+ * application must be confirmed.
+ *
+ * The audit record is written first and carries the optional note and day,
+ * so no outcome is recorded without one. The task sync then closes the
+ * follow-up work the new status no longer needs. Nothing is fetched,
+ * generated or queued.
+ */
+export async function recordApplicationOutcome(options: {
+  applicationId: string;
+  /** Required for an outcome that ends the application. */
+  confirmed?: boolean;
+  note?: string;
+  /** The day it happened, as YYYY-MM-DD. Defaults to today. */
+  occurredOn?: string;
+  outcome: string;
+  subject: WorkspaceSubject;
+  user?: Pick<User, 'id'> | null;
+}) {
+  const subject = requireWorkspaceSubject(options.subject);
+  const actingUserId = stringValue(options.user?.id);
+  if (actingUserId && actingUserId !== subject.userId) {
+    error(403, 'Outcome actor is outside the verified workspace.');
+  }
+  const application = (await getPrivateRecord(
+    'Application',
+    stringValue(options.applicationId),
+    subject,
+    { db: decisionDatabase() },
+  )) as MutableRecord | null;
+  if (!application) {
+    error(404, 'Application not found.');
+  }
+
+  const currentStatus = normalizeApplicationStatus(application.status);
+  const requested = stringValue(options.outcome);
+  const outcome = applicationOutcomeOptions(currentStatus).find(
+    (option) => option.value === requested,
+  );
+  if (!outcome) {
+    error(
+      400,
+      requested
+        ? `An application that is ${currentStatus} cannot be recorded as ${requested}.`
+        : 'Choose what happened to the application.',
+    );
+  }
+  const violation = validateApplicationStatusTransition({
+    approvedByUserId: application.approvedByUserId,
+    currentStatus,
+    nextStatus: outcome.value,
+  });
+  if (violation) error(400, violation);
+  if (outcome.closes && options.confirmed !== true) {
+    error(
+      400,
+      `Confirm that the application is ${outcome.label.toLowerCase()}: this ends it.`,
+    );
+  }
+
+  // A browser sends a line break as two characters and counts it as one.
+  const note = stringValue(options.note).replace(/\r\n?/g, '\n');
+  if (note.length > MAX_OUTCOME_NOTE_LENGTH) {
+    error(400, `Keep the note under ${MAX_OUTCOME_NOTE_LENGTH} characters.`);
+  }
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const requestedDay = stringValue(options.occurredOn);
+  const occurredOn = requestedDay ? outcomeDay(requestedDay) : today;
+  if (!occurredOn) error(400, 'Enter the date as a calendar day.');
+  // One day of slack: the owner's "today" can be ahead of the server's.
+  const latest = new Date(now.getTime() + 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  if (occurredOn > latest) error(400, 'The date cannot be in the future.');
+  // Nothing happens to an application before it is sent. One day of slack
+  // for the same reason as above.
+  const submitted = dateValue(application.submittedAt);
+  const earliest = submitted
+    ? new Date(submitted.getTime() - 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10)
+    : '2000-01-01';
+  if (occurredOn < earliest) {
+    error(400, 'The date cannot be before the application was submitted.');
+  }
+
+  const auditInput = {
+    action: 'record_outcome',
+    fromStatus: currentStatus,
+    toStatus: outcome.value,
+  };
+  await recordAgentAudit({
+    application,
+    input: auditInput,
+    output: { note, occurredOn },
+    runType: 'application_outcome',
+    status: 'succeeded',
+    user: options.user,
+  });
+
+  if (
+    !(await commitApplicationIfCurrent(application, { status: outcome.value }))
+  ) {
+    const message =
+      'Application changed before its outcome could be recorded. Reload and review the current application.';
+    await recordAgentAudit({
+      application,
+      error: message,
+      input: auditInput,
+      output: { outcome: 'blocked' },
+      runType: 'application_outcome_blocked',
+      status: 'failed',
+      user: options.user,
+    });
+    error(409, message);
+  }
+
+  await syncApplicationWorkflowTasks(application, subject);
+  return jsonRecord(application);
 }
 
 export async function recordAgentAudit(options: {

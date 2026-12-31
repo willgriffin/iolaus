@@ -1,5 +1,8 @@
 import { redirect } from '@sveltejs/kit';
-import { archiveApplicationAction } from '$lib/server/admin-resource-route';
+import {
+  archiveApplicationAction,
+  recordApplicationOutcomeAction,
+} from '$lib/server/admin-resource-route';
 import { generateApplicationPackage } from '$lib/server/application-package';
 import {
   addApplicationMaterialComments,
@@ -85,6 +88,9 @@ export const actions: Actions = {
       subjectFromLocals(locals),
     );
     return { status: 'reusable_answer_revoked', revokedForReuse: revoked };
+  },
+  recordOutcome: async ({ locals, params, request }) => {
+    return await recordApplicationOutcomeAction(params.id, request, locals);
   },
   recordSubmission: async ({ locals, params, request }) => {
     return await recordApplicationSubmissionFromReview(

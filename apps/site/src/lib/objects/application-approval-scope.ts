@@ -1,4 +1,8 @@
-import { normalizeApplicationStatus } from './lifecycle.js';
+import {
+  applicationOutcomeOptions,
+  applicationOutcomeStatuses,
+  normalizeApplicationStatus,
+} from './lifecycle.js';
 
 export const finalSubmissionApprovalKind = 'final_submission';
 export const finalApplicationApprovalKeys = [
@@ -134,6 +138,38 @@ export function applicationSubmissionRequiresDedicatedAction(options: {
     nextStatus !== currentStatus &&
     materialLockedApplicationStatuses.has(nextStatus)
   );
+}
+
+/**
+ * What to tell a caller whose generic write was refused by
+ * `applicationSubmissionRequiresDedicatedAction`: which dedicated action does
+ * what they asked for.
+ */
+export function applicationDedicatedActionMessage(options: {
+  currentRecord?: Record<string, unknown> | null;
+  payload: Record<string, unknown>;
+}): string {
+  const touchesProvenance = [...submissionProvenanceKeys].some((key) =>
+    hasOwnPayloadKey(options.payload, key),
+  );
+  const nextStatus = hasOwnPayloadKey(options.payload, 'status')
+    ? normalizeApplicationStatus(options.payload.status)
+    : '';
+  if (
+    !touchesProvenance &&
+    (applicationOutcomeStatuses as readonly string[]).includes(nextStatus)
+  ) {
+    // The page offers the control only where the lifecycle allows the move.
+    return applicationOutcomeOptions(options.currentRecord?.status).some(
+      (option) => option.value === nextStatus,
+    )
+      ? 'What happened after submission (interviewing, offer, rejected or withdrawn) is recorded with "Record outcome" on the application page.'
+      : `An application can be recorded as ${nextStatus} only after it has been submitted, with "Record outcome" on its page, and only where its current status allows it.`;
+  }
+  if (!touchesProvenance && nextStatus === 'archived') {
+    return 'Applications are archived with the Archive action on the application page.';
+  }
+  return 'Application submission must be recorded from the application review page.';
 }
 
 function validDate(value: unknown): boolean {

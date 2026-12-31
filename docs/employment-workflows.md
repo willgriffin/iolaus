@@ -38,6 +38,15 @@ The app enforces this in application status transitions and task copy:
   for the posting, that one opens instead. The typed title, employer and pay
   are kept in the application's private notes. Final approval still gates
   every move into `submitted` from another status.
+- What happens after an application is sent is recorded with "Record outcome"
+  on its page: interviewing, offer, rejected or withdrawn, and only the next
+  statuses the lifecycle allows from the current one. It changes only the
+  status; submission and approval fields and materials stay as they are. An
+  audit record is written first, with an optional note and day, and the task
+  sync then closes the follow-up work the new status no longer needs.
+  Rejected and withdrawn end the application and need a confirmation. The
+  general edit form, the REST update and the update tool refuse these moves.
+  The submission record stays on the page in every later status.
 - Submission blocker tasks route CAPTCHA, 2FA, credential, missing answer, and
   judgment-call blockers back to Will.
 

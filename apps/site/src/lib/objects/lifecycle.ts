@@ -225,6 +225,63 @@ export function applicationStatusRequiresApproval(value: unknown): boolean {
   );
 }
 
+/**
+ * What can happen to an application after it is sent. Recording one is a
+ * dedicated action on the application page: these statuses lock the
+ * application's materials, so the generic edit paths refuse to set them.
+ */
+export const applicationOutcomeStatuses = [
+  'interviewing',
+  'offer',
+  'rejected',
+  'withdrawn',
+] as const;
+
+export type ApplicationOutcomeStatus =
+  (typeof applicationOutcomeStatuses)[number];
+
+/** Outcomes that end the application; the page asks for a confirmation. */
+export const closingApplicationOutcomeStatuses: readonly string[] = [
+  'rejected',
+  'withdrawn',
+];
+
+/** Statuses of an application that has been sent and is still in play. */
+const outcomeRecordableStatuses: readonly string[] = [
+  'submitted',
+  'interviewing',
+  'offer',
+];
+
+export interface ApplicationOutcomeOption {
+  /** Whether this outcome ends the application. */
+  closes: boolean;
+  label: string;
+  value: ApplicationOutcomeStatus;
+}
+
+/**
+ * The outcomes that can be recorded from a status: the next statuses the
+ * lifecycle allows, for an application that has been sent. The page and the
+ * server both use this, so the page offers only what the server accepts.
+ */
+export function applicationOutcomeOptions(
+  currentStatus: unknown,
+): ApplicationOutcomeOption[] {
+  const current = toApplicationStatus(currentStatus);
+  if (!current || !outcomeRecordableStatuses.includes(current)) return [];
+  return applicationOutcomeStatuses
+    .filter((status) => applicationStatusTransitions[current].includes(status))
+    .map((status) => ({
+      closes: closingApplicationOutcomeStatuses.includes(status),
+      label:
+        applicationStatusDefinitions.find(
+          (definition) => definition.value === status,
+        )?.label ?? status,
+      value: status,
+    }));
+}
+
 export function canTransitionApplicationStatus(
   currentStatus: unknown,
   nextStatus: unknown,
