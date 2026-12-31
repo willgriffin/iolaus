@@ -3743,7 +3743,8 @@ export async function recordApplicationOutcome(options: {
     );
   }
 
-  const note = stringValue(options.note);
+  // A browser sends a line break as two characters and counts it as one.
+  const note = stringValue(options.note).replace(/\r\n?/g, '\n');
   if (note.length > MAX_OUTCOME_NOTE_LENGTH) {
     error(400, `Keep the note under ${MAX_OUTCOME_NOTE_LENGTH} characters.`);
   }
@@ -3757,6 +3758,17 @@ export async function recordApplicationOutcome(options: {
     .toISOString()
     .slice(0, 10);
   if (occurredOn > latest) error(400, 'The date cannot be in the future.');
+  // Nothing happens to an application before it is sent. One day of slack
+  // for the same reason as above.
+  const submitted = dateValue(application.submittedAt);
+  const earliest = submitted
+    ? new Date(submitted.getTime() - 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10)
+    : '2000-01-01';
+  if (occurredOn < earliest) {
+    error(400, 'The date cannot be before the application was submitted.');
+  }
 
   const auditInput = {
     action: 'record_outcome',

@@ -119,6 +119,9 @@ test('an application already sent elsewhere is saved as submitted, once', async 
   ).toHaveCount(0);
   // Only what the lifecycle allows next is offered.
   await expect(outcome.getByRole('radio')).toHaveCount(3);
+  // The form is fresh for the next outcome, with a date in it again.
+  await expect(outcome.getByLabel('Date')).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(outcome.getByLabel('Note (optional)')).toHaveValue('');
   await expect(
     outcome.getByRole('radio', { name: 'Interviewing' }),
   ).toHaveCount(0);
@@ -147,8 +150,12 @@ test('an application already sent elsewhere is saved as submitted, once', async 
         document.documentElement.clientWidth,
     ),
   ).toBe(true);
-  // Not recorded without the confirmation.
+  // The form does not go without the confirmation (the server refuses it
+  // too; that is covered by the action's own spec).
   await outcome.getByRole('button', { name: 'Record as rejected' }).click();
+  expect(
+    await confirm.evaluate((box: HTMLInputElement) => box.validity.valid),
+  ).toBe(false);
   await expect(status).toHaveText('interviewing');
   await confirm.check();
   await outcome.getByRole('button', { name: 'Record as rejected' }).click();

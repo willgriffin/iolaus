@@ -121,6 +121,23 @@ describe('refusal of a generic write that needs a dedicated action', () => {
     );
   });
 
+  it('does not name a control the page would not show for that status', () => {
+    for (const [current, status] of [
+      ['approved', 'rejected'],
+      ['draft', 'withdrawn'],
+      ['offer', 'interviewing'],
+      [undefined, 'interviewing'],
+    ] as const) {
+      const message = applicationDedicatedActionMessage({
+        currentRecord: current ? { status: current } : null,
+        payload: { status },
+      });
+      expect(message, `${current} to ${status}`).toContain(
+        'only after it has been submitted',
+      );
+    }
+  });
+
   it('points archiving at the Archive action', () => {
     expect(
       applicationDedicatedActionMessage({

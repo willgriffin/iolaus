@@ -205,9 +205,18 @@ function localToday(): string {
   const pad = (part: number) => String(part).padStart(2, '0');
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
-const recordingOutcome: SubmitFunction = () => {
+let outcomePending = $state(false);
+const recordingOutcome: SubmitFunction = ({ cancel }) => {
+  // One request at a time: a second would lose to the first and report a
+  // conflict over a change that was recorded.
+  if (outcomePending) {
+    cancel();
+    return;
+  }
+  outcomePending = true;
   outcomeRefused = '';
   return async ({ result, update }) => {
+    outcomePending = false;
     if (result.type === 'error') {
       // Keep the form and what was typed instead of an error page.
       const status = result.status ?? 500;
@@ -218,7 +227,9 @@ const recordingOutcome: SubmitFunction = () => {
       return;
     }
     chosenOutcome = '';
-    await update();
+    // The form is rebuilt for the new status below, with today's date
+    // again; a plain reset would leave the date empty.
+    await update({ reset: false });
   };
 };
 const finalApproverId = $derived(
@@ -801,6 +812,7 @@ $effect(() => {
 
   {#if outcomeOptions.length > 0}
     <section class="submission-row" aria-label="Outcome">
+      {#key applicationStatus}
       <form
         use:enhance={recordingOutcome}
         method="POST"
@@ -854,7 +866,7 @@ $effect(() => {
         {#if outcomeRefused}
           <p class="outcome-refused" role="alert">{outcomeRefused}</p>
         {/if}
-        <button class="primary-button" type="submit">
+        <button class="primary-button" type="submit" disabled={outcomePending}>
           <span>
             {chosenOutcomeOption
               ? `Record as ${chosenOutcomeOption.label.toLowerCase()}`
@@ -862,6 +874,7 @@ $effect(() => {
           </span>
         </button>
       </form>
+      {/key}
     </section>
   {/if}
 

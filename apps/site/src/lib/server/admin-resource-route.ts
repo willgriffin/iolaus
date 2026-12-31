@@ -58,6 +58,7 @@ import {
   archiveApplicationForCleanup,
   ensureCompanyResearch,
   processRecommendationTask,
+  recordApplicationOutcome,
   recordSentApplication,
   syncRecommendedOpportunityDecisionTasks,
 } from './application-workflow';
@@ -1798,6 +1799,51 @@ export async function archiveApplicationAction(
           result.canceled === 0
             ? 'Application archived. No active tasks required cancellation.'
             : `Application archived and ${result.canceled} active task${result.canceled === 1 ? '' : 's'} canceled.`,
+      };
+    },
+  );
+}
+
+const recordApplicationOutcomeOperations = [
+  workspaceWorkflowOperation('application.review'),
+  workspaceWorkflowOperation('task.sync'),
+  workspaceWorkflowOperation('audit.record'),
+] satisfies AdminOperation[];
+
+/**
+ * Record what happened after an application was sent (#461), as the
+ * signed-in owner: the workflow rights are asserted inside the principal run
+ * before anything is read or written.
+ */
+export async function recordApplicationOutcomeAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'recordApplicationOutcome',
+    recordApplicationOutcomeOperations,
+    async (user) => {
+      const application = await recordApplicationOutcome({
+        applicationId: id,
+        confirmed: form.get('confirmOutcome') === 'on',
+        note: stringValue(form.get('outcomeNote')),
+        occurredOn: stringValue(form.get('outcomeDate')),
+        outcome: stringValue(form.get('outcome')),
+        subject,
+        user,
+      });
+      return {
+        outcome: String(application.status ?? ''),
+        status: 'outcome_recorded',
       };
     },
   );

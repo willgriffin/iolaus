@@ -19,7 +19,6 @@ import { commitApplicationIfCurrent } from './application-concurrency.js';
 import { applicationResumePdfFile } from './application-resume-file.js';
 import {
   recordAgentAudit,
-  recordApplicationOutcome,
   recordApplicationSubmission,
   recordApplicationSubmissionBlocker,
   syncApplicationWorkflowTasks,
@@ -1494,26 +1493,6 @@ export async function recordApplicationSubmissionFromReview(
     user: { id: verifiedSubject.userId },
   });
   return { status: 'submission_recorded' };
-}
-
-export async function recordApplicationOutcomeFromReview(
-  applicationId: string,
-  request: Request,
-  subject: WorkspaceSubject,
-) {
-  const verifiedSubject = requireWorkspaceSubject(subject);
-  await requirePrivateApplication(applicationId, verifiedSubject);
-  const form = await request.formData();
-  const application = await recordApplicationOutcome({
-    applicationId,
-    confirmed: form.get('confirmOutcome') === 'on',
-    note: stringValue(form.get('outcomeNote')),
-    occurredOn: stringValue(form.get('outcomeDate')),
-    outcome: stringValue(form.get('outcome')),
-    subject: verifiedSubject,
-    user: { id: verifiedSubject.userId },
-  });
-  return { outcome: String(application.status), status: 'outcome_recorded' };
 }
 
 export async function recordApplicationSubmissionBlockerFromReview(

@@ -1,4 +1,5 @@
 import {
+  applicationOutcomeOptions,
   applicationOutcomeStatuses,
   normalizeApplicationStatus,
 } from './lifecycle.js';
@@ -158,7 +159,12 @@ export function applicationDedicatedActionMessage(options: {
     !touchesProvenance &&
     (applicationOutcomeStatuses as readonly string[]).includes(nextStatus)
   ) {
-    return 'What happened after submission (interviewing, offer, rejected or withdrawn) is recorded with "Record outcome" on the application page.';
+    // The page offers the control only where the lifecycle allows the move.
+    return applicationOutcomeOptions(options.currentRecord?.status).some(
+      (option) => option.value === nextStatus,
+    )
+      ? 'What happened after submission (interviewing, offer, rejected or withdrawn) is recorded with "Record outcome" on the application page.'
+      : `An application can be recorded as ${nextStatus} only after it has been submitted, with "Record outcome" on its page, and only where its current status allows it.`;
   }
   if (!touchesProvenance && nextStatus === 'archived') {
     return 'Applications are archived with the Archive action on the application page.';

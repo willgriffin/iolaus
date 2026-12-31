@@ -4183,6 +4183,19 @@ describe('recordApplicationOutcome', () => {
     expect(mocks.databaseUpdate).not.toHaveBeenCalled();
   });
 
+  it('counts a line break in the note as one character, as the form does', async () => {
+    seed();
+    const line = 'x'.repeat(249);
+    await call({ note: `${line}\r\n${line}`, occurredOn: '2026-06-10' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
+  it('accepts the day the application was sent', async () => {
+    seed();
+    await call({ occurredOn: '2026-06-02' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
   it('follows the lifecycle from interviewing and offer', async () => {
     seed('interviewing');
     await call({ outcome: 'offer' });
@@ -4196,6 +4209,8 @@ describe('recordApplicationOutcome', () => {
     [{ occurredOn: '10/06/2026' }],
     [{ occurredOn: '2026-02-31' }],
     [{ occurredOn: '2999-01-01' }],
+    // Before the application was sent.
+    [{ occurredOn: '2026-05-20' }],
     [{ note: 'x'.repeat(501) }],
   ])('refuses %j before anything is written', async (options) => {
     seed();
@@ -4209,10 +4224,12 @@ describe('recordApplicationOutcome', () => {
     mocks.databaseUpdate.mockResolvedValueOnce({ affected: 0 });
     await expect(call({})).rejects.toMatchObject({ status: 409 });
     expect(application()).toMatchObject({ status: 'submitted' });
-    expect(audits().at(-1)).toMatchObject({
-      runType: 'application_outcome_blocked',
-      status: 'failed',
-    });
+    // The attempt was audited before the write, as for a submission; the
+    // row after it says the write did not happen.
+    expect(audits().map((audit) => [audit.runType, audit.status])).toEqual([
+      ['application_outcome', 'succeeded'],
+      ['application_outcome_blocked', 'failed'],
+    ]);
     expect(tasks().filter((task) => task.status === 'open')).toHaveLength(2);
   });
 
