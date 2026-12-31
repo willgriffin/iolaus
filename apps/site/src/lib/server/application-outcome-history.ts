@@ -96,8 +96,10 @@ export function recordedApplicationOutcomes(
     attempts.push({ at, audit, input });
   }
 
-  // Archiving is not an outcome, so an archived application is anchored on
-  // its latest attempt instead of its status.
+  // Archiving is not an outcome and does not keep the status before it, so
+  // an archived application is anchored on its latest attempt. Known limit:
+  // a last attempt whose write failed without a refusal cannot be told apart
+  // there.
   const status = text(currentStatus);
   let expected =
     status === 'archived' ? text(attempts.at(-1)?.input.toStatus) : status;
