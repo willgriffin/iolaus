@@ -15,6 +15,12 @@ function renderApplicationReview(
     answersLocked?: boolean;
     finalApprovalMaterialsCurrent?: boolean;
     liveSubmissionAvailable?: boolean;
+    outcomes?: {
+      label: string;
+      note: string;
+      occurredOn: string;
+      status: string;
+    }[];
     questions?: Record<string, unknown>[];
     user?: { id: string } | null;
   } = {},
@@ -22,6 +28,7 @@ function renderApplicationReview(
   return render(ApplicationReviewPage, {
     props: {
       data: {
+        ...(options.outcomes ? { outcomes: options.outcomes } : {}),
         application: {
           applyMethod: 'company_site',
           id: 'demo-application',
@@ -352,6 +359,47 @@ describe('an application after it has been sent (#461)', () => {
     const record = body.slice(body.indexOf('aria-label="Submission record"'));
     expect(body).toContain('aria-label="Submission record"');
     expect(record).toContain('company_site');
+  });
+
+  it('lists recorded outcomes with their day and note (#465)', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { status: 'rejected', submittedAt },
+      outcomes: [
+        {
+          label: 'Rejected',
+          note: '',
+          occurredOn: '2026-11-20',
+          status: 'rejected',
+        },
+        {
+          label: 'Interviewing',
+          note: 'Fictional first call.\nSecond line.',
+          occurredOn: '2026-11-09',
+          status: 'interviewing',
+        },
+      ],
+    });
+    const history = body.slice(body.indexOf('aria-label="Recorded outcomes"'));
+    expect(body).toContain('aria-label="Recorded outcomes"');
+    // Newest first, as loaded; the day is the calendar day that was entered.
+    expect(history.indexOf('Rejected')).toBeLessThan(
+      history.indexOf('Interviewing'),
+    );
+    expect(history).toContain('datetime="2026-11-20"');
+    expect(history).toContain('Nov 20, 2026');
+    expect(history).toContain('Nov 9, 2026');
+    expect(history).toContain('Fictional first call.');
+    expect(history.match(/class="outcome-note/g)).toHaveLength(1);
+  });
+
+  it('shows no outcome list when nothing was recorded', () => {
+    for (const outcomes of [undefined, []]) {
+      const { body } = renderApplicationReview(false, {
+        application: { status: 'submitted', submittedAt },
+        outcomes,
+      });
+      expect(body).not.toContain('aria-label="Recorded outcomes"');
+    }
   });
 
   it('shows no submission record when none was recorded', () => {

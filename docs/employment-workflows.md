@@ -46,7 +46,10 @@ The app enforces this in application status transitions and task copy:
   sync then closes the follow-up work the new status no longer needs.
   Rejected and withdrawn end the application and need a confirmation. The
   general edit form, the REST update and the update tool refuse these moves.
-  The submission record stays on the page in every later status.
+  The submission record stays on the page in every later status. The page
+  lists the outcomes recorded so far, newest first, with the day and note
+  given, read from the audit records; it shows only outcomes that lead to
+  the application's current status.
 - Submission blocker tasks route CAPTCHA, 2FA, credential, missing answer, and
   judgment-call blockers back to Will.
 

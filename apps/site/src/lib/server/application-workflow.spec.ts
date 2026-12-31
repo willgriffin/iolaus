@@ -4282,6 +4282,11 @@ describe('recordApplicationOutcome', () => {
       ['application_outcome', 'succeeded'],
       ['application_outcome_blocked', 'failed'],
     ]);
+    // The refusal names the attempt it belongs to.
+    expect(String(audits()[0]?.id ?? '')).not.toBe('');
+    expect(JSON.parse(String(audits()[1]?.inputJson))).toMatchObject({
+      attemptAuditId: audits()[0]?.id,
+    });
     expect(tasks().filter((task) => task.status === 'open')).toHaveLength(2);
   });
 

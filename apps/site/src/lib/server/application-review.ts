@@ -16,6 +16,7 @@ import {
   submittedByRoleDefinitions,
 } from '$lib/objects/workflow';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
+import { loadRecordedApplicationOutcomes } from './application-outcome-history';
 import { applicationResumePdfFile } from './application-resume-file.js';
 import {
   recordAgentAudit,
@@ -1009,6 +1010,11 @@ export async function loadApplicationReviewPageData(
     ),
     comments: commentRecords,
     company: company ? jsonRecord(company) : null,
+    // What was recorded after the application was sent, newest first (#465).
+    outcomes: await loadRecordedApplicationOutcomes(
+      jsonRecord(reviewState.application),
+      verifiedSubject,
+    ),
     materials: materials.map((material) => ({
       ...material,
       reviewStatus: commentRecords.some(

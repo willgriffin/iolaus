@@ -119,6 +119,13 @@ test('an application already sent elsewhere is saved as submitted, once', async 
   ).toHaveCount(0);
   // Only what the lifecycle allows next is offered.
   await expect(outcome.getByRole('radio')).toHaveCount(3);
+  // What was recorded is shown back, with its note (#465).
+  const history = page.getByRole('region', { name: 'Recorded outcomes' });
+  await expect(history.getByRole('listitem')).toHaveCount(1);
+  await expect(history.getByRole('listitem')).toContainText('Interviewing');
+  await expect(history.getByRole('listitem')).toContainText(
+    'Fictional first call.',
+  );
   // The form is fresh for the next outcome, with a date in it again.
   await expect(outcome.getByLabel('Date')).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
   await expect(outcome.getByLabel('Note (optional)')).toHaveValue('');
