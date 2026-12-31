@@ -3940,6 +3940,27 @@ describe('recordSentApplication', () => {
     expect(existing.save).not.toHaveBeenCalled();
     expect(mocks.collections.get('Decision')?.records).toEqual([]);
     expect(mocks.collections.get('AgentRun')?.records).toEqual([]);
+    // A draft the owner already had gets no tasks from this action.
+    expect(mocks.collections.get('Task')?.records).toHaveLength(1);
+  });
+
+  it('creates the after-submission tasks on a retry when the first attempt lost them', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    tasks.splice(
+      0,
+      tasks.length,
+      ...tasks.filter((task) => task.applicationId !== first.applicationId),
+    );
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks
+        .filter((task) => task.applicationId === first.applicationId)
+        .map((task) => task.taskType)
+        .sort(),
+    ).toEqual(['check_status', 'follow_up']);
   });
 
   it('records a second request for the same posting only once', async () => {

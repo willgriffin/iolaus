@@ -2243,8 +2243,37 @@ export function sentApplicationFormValues(
     salary: text('salary', 200),
     sentOn: text('sentOn', 10),
     title: text('title', 300),
-    url: text('url', 2048),
+    // One over the limit, so an over-long link is refused, not cut short.
+    url: text('url', 2049),
   };
+}
+
+const TRACKING_PARAMETERS = new Set([
+  'fbclid',
+  'gclid',
+  'gh_src',
+  'lever-source',
+  'mc_cid',
+  'mc_eid',
+  'msclkid',
+  'refid',
+  'src',
+  'trackingid',
+  'trk',
+]);
+
+/**
+ * The same posting is often pasted with a different click identifier each
+ * time. Dropping the common ones keeps a second paste on the first record.
+ */
+function withoutTrackingParameters(value: string): string {
+  const url = new URL(value);
+  for (const key of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMETERS.has(key.toLowerCase())) {
+      url.searchParams.delete(key);
+    }
+  }
+  return url.toString();
 }
 
 /**
@@ -2283,7 +2312,7 @@ export async function recordSentApplicationAction(
 
   let url = '';
   try {
-    url = detectUrlIntake(values.url).url;
+    url = withoutTrackingParameters(detectUrlIntake(values.url).url);
   } catch (cause) {
     return invalid(
       cause instanceof Error ? cause.message : 'Enter a valid HTTPS URL.',

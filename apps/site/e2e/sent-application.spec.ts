@@ -75,9 +75,12 @@ test('an application already sent elsewhere is saved as submitted, once', async 
 
   // Sending the same posting again opens the first application.
   await page.goto('/admin/applications/sent');
-  await page.getByLabel('Link to the job posting').fill(url);
+  await page.getByLabel('Link to the job posting').fill(`${url}?gclid=abc`);
   await page.getByLabel('Job title').fill(`${title} again`);
   await page.getByLabel('Employer').fill('Fictional Widgets Ltd');
   await page.getByRole('button', { name: 'Save as submitted' }).click();
-  await expect(page).toHaveURL(applicationUrl);
+  await expect(page).toHaveURL(
+    new RegExp(`${new URL(applicationUrl).pathname}\\?already=1$`),
+  );
+  await expect(page.getByText(/nothing new\s+was saved/)).toBeVisible();
 });

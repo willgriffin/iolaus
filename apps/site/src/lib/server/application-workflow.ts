@@ -3881,7 +3881,10 @@ export async function recordSentApplication(
       }),
   );
 
-  if (!result.existing) {
+  // Runs after the commit and creates only what is missing, so a request
+  // repeated after this step failed repairs it. An application in any other
+  // status is left exactly as it is.
+  if (normalizeApplicationStatus(result.application.status) === 'submitted') {
     await syncSubmittedOpportunityStatus(result.application);
     await syncApplicationWorkflowTasks(result.application, subject);
   }

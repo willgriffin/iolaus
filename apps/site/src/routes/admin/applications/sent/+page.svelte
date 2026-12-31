@@ -46,12 +46,18 @@ const submit: SubmitFunction = () => {
   return async ({ result }) => {
     saving = false;
     if (result.type === 'success') {
-      const applicationId = String(
-        (result.data as { applicationId?: unknown } | undefined)
-          ?.applicationId ?? '',
-      );
+      const data = result.data as
+        | { applicationId?: unknown; existing?: unknown }
+        | undefined;
+      const applicationId = String(data?.applicationId ?? '');
       if (applicationId) {
-        await goto(`/admin/applications/${encodeURIComponent(applicationId)}`);
+        // An application the owner already had is opened as it is, and says
+        // that nothing new was saved.
+        await goto(
+          `/admin/applications/${encodeURIComponent(applicationId)}${
+            data?.existing ? '?already=1' : ''
+          }`,
+        );
         return;
       }
     }

@@ -1137,7 +1137,7 @@ describe('admin-resource-route', () => {
       salary: '10 to 20',
       sentOn: '2026-06-02',
       title: 'Synthetic role',
-      url: 'https://careers.example.com/jobs/1?utm_source=feed#apply',
+      url: 'https://careers.example.com/jobs/1?utm_source=feed&trackingId=abc&gclid=1#apply',
     };
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 
@@ -1206,6 +1206,10 @@ describe('admin-resource-route', () => {
       [{ ...valid, url: 'http://careers.example.com/jobs/1' }, 'url'],
       [{ ...valid, url: 'https://localhost/jobs/1' }, 'url'],
       [{ ...valid, url: 'https://careers.example.com/?token=abc' }, 'url'],
+      [
+        { ...valid, url: `https://careers.example.com/${'a'.repeat(2048)}` },
+        'url',
+      ],
       [{ ...valid, title: ' ' }, 'title'],
       [{ ...valid, employer: '' }, 'employer'],
       [{ ...valid, sentOn: '02/06/2026' }, 'sentOn'],
