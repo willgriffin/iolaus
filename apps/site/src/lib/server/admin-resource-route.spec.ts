@@ -50,7 +50,10 @@ const mocks = vi.hoisted(() => {
     requireAdminResource: vi.fn(),
     acceptOpportunityForApplication: vi.fn(),
     ensureOpportunityForSentApplication: vi.fn(),
+    getPrivateRecord: vi.fn(),
     recordApplicationOutcome: vi.fn(),
+    recordApplicationSubmission: vi.fn(),
+    recordApplicationSubmissionBlocker: vi.fn(),
     recordSentApplication: vi.fn(),
     bulkUpdateOpportunityReviews: vi.fn(),
     ensureCompanyResearch: vi.fn(),
@@ -128,6 +131,7 @@ vi.mock('./opportunity-intelligence-job', () => ({
 }));
 
 vi.mock('./private-workspace', () => ({
+  getPrivateRecord: mocks.getPrivateRecord,
   listPrivateRecords: mocks.listPrivateRecords,
 }));
 
@@ -170,6 +174,8 @@ vi.mock('./opportunity-video-requirements-projection', () => ({
 vi.mock('./application-workflow', () => ({
   acceptOpportunityForApplication: mocks.acceptOpportunityForApplication,
   recordApplicationOutcome: mocks.recordApplicationOutcome,
+  recordApplicationSubmission: mocks.recordApplicationSubmission,
+  recordApplicationSubmissionBlocker: mocks.recordApplicationSubmissionBlocker,
   recordSentApplication: mocks.recordSentApplication,
   ensureCompanyResearch: mocks.ensureCompanyResearch,
   processRecommendationTask: mocks.processRecommendationTask,
@@ -1193,6 +1199,115 @@ describe('admin-resource-route', () => {
     });
     expect(auditEntries(info)).toContainEqual(
       expect.objectContaining({ action: 'admin.recordSentApplication' }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it.each([
+    {
+      action: 'recordApplicationSubmissionAction',
+      audit: 'admin.recordApplicationSubmission',
+      expected: {
+        applicationId: 'app-9',
+        evidenceUrl: 'https://careers.example.com/confirmation/1',
+        notes: 'A note.',
+        submissionMethod: 'manual',
+        subject: workspaceSubject,
+        submittedByRole: 'owner',
+        taskId: 'task-1',
+        user: { id: 'user-1' },
+      },
+      fields: {
+        submissionEvidenceUrl: 'https://careers.example.com/confirmation/1',
+        submissionMethod: 'manual',
+        submissionNotes: 'A note.',
+        submittedByRole: 'owner',
+        taskId: 'task-1',
+      },
+      result: { status: 'submission_recorded' },
+      service: 'recordApplicationSubmission',
+    },
+    {
+      action: 'reportApplicationSubmissionBlockerAction',
+      audit: 'admin.reportApplicationSubmissionBlocker',
+      expected: {
+        applicationId: 'app-9',
+        blockerOwnerRole: 'owner',
+        blockerReason: 'A reason.',
+        blockerType: 'other',
+        notes: 'A note.',
+        subject: workspaceSubject,
+        taskId: 'task-1',
+        user: { id: 'user-1' },
+      },
+      fields: {
+        blockerNotes: 'A note.',
+        blockerOwnerRole: 'owner',
+        blockerReason: 'A reason.',
+        blockerType: 'other',
+        taskId: 'task-1',
+      },
+      result: { status: 'submission_blocked' },
+      service: 'recordApplicationSubmissionBlocker',
+    },
+  ] as const)("$action runs only with the workflow rights, for the owner's own application", async ({
+    action,
+    audit,
+    expected,
+    fields,
+    result,
+    service,
+  }) => {
+    const serviceMock = mocks[service];
+    const form = Object.fromEntries(Object.entries(fields)) as Record<
+      string,
+      string
+    >;
+    serviceMock.mockReset();
+    mocks.getPrivateRecord.mockReset();
+    mocks.getPrivateRecord.mockResolvedValue({ id: 'app-9' });
+    const route = await import('./admin-resource-route');
+    const run = route[action];
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+    ]) {
+      await expect(
+        run(
+          'app-9',
+          postForm('/admin/applications/app-9', form),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({
+        body: { message: 'Forbidden' },
+        status: 403,
+      });
+    }
+    expect(mocks.getPrivateRecord).not.toHaveBeenCalled();
+    expect(serviceMock).not.toHaveBeenCalled();
+
+    // Another owner's application is not found, and nothing is recorded.
+    mocks.getPrivateRecord.mockResolvedValueOnce(null);
+    await expect(
+      run('app-9', postForm('/admin/applications/app-9', form), ownerLocals()),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(serviceMock).not.toHaveBeenCalled();
+
+    await expect(
+      run('app-9', postForm('/admin/applications/app-9', form), ownerLocals()),
+    ).resolves.toEqual(result);
+    expect(mocks.getPrivateRecord).toHaveBeenLastCalledWith(
+      'Application',
+      'app-9',
+      workspaceSubject,
+    );
+    expect(serviceMock).toHaveBeenCalledWith(expected);
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: audit }),
     );
     info.mockRestore();
   }, 30_000);
