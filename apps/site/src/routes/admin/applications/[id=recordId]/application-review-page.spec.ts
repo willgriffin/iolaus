@@ -239,7 +239,6 @@ describe('decision panel', () => {
     expect(body).toContain('Fictional second line.');
     expect(record).toContain('Sent outside the app and recorded afterwards.');
     expect(body).not.toContain('Request tweaks');
-    expect(body).not.toContain('Mark material reviewed');
     expect(body).not.toContain('Approve application');
   });
 
@@ -257,7 +256,6 @@ describe('decision panel', () => {
         application: { status },
       });
       expect(body, status).not.toContain('Request tweaks');
-      expect(body, status).not.toContain('Mark material reviewed');
     }
   });
 

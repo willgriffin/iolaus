@@ -122,3 +122,78 @@ it('shows the recorded approval and submission controls after an enhanced approv
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ['awaiting_user', true],
+  ['submitted', false],
+  ['interviewing', false],
+])('on a material tab at %s, offers review and tweak actions: %s', async (status, offered) => {
+  const target = document.createElement('div');
+  document.body.append(target);
+  const data: PageData = {
+    application: { id: 'application-1', status },
+    answersEditor: {
+      ats: '',
+      hasSchema: false,
+      questions: [],
+      reusableAnswerCount: 0,
+    },
+    liveSubmissionAvailable: false,
+    comments: [],
+    company: { name: 'Fictional Co' },
+    finalApprovalMaterialsCurrent: false,
+    materials: [
+      {
+        body: 'Fictional resume body.',
+        href: '',
+        label: 'Resume',
+        materialRecordId: 'asset-1',
+        materialRecordType: 'ResumeAsset',
+        materialType: 'resume',
+        materialVersion: '1',
+        path: '',
+        pdfHref: '',
+        pdfPath: '',
+        reviewStatus: 'not_reviewed',
+        title: 'Fictional resume',
+      },
+    ],
+    opportunity: { title: 'Fictional Role' },
+    preflight: { requiresOverride: false },
+    submissionOptions: { methods: [], roles: [] },
+    submissionTaskId: '',
+    user: { id: 'user-1' },
+  };
+  // happy-dom returns the raw method attribute. Browsers normalize it.
+  const formMethod = vi
+    .spyOn(HTMLFormElement.prototype, 'method', 'get')
+    .mockImplementation(function (this: HTMLFormElement) {
+      return (this.getAttribute('method') ?? 'get').toLowerCase();
+    });
+  let component: ReturnType<typeof mount> | undefined;
+  try {
+    component = mount(ApplicationReviewPage, { props: { data }, target });
+    flushSync();
+    const tab = [
+      ...target.querySelectorAll<HTMLButtonElement>('.material-tabs button'),
+    ].find((button) => button.textContent?.trim() === 'Resume');
+    assert(tab);
+    tab.click();
+    flushSync();
+
+    const has = (formaction: string) =>
+      target.querySelector(`[formaction="${formaction}"]`) !== null;
+    expect(has('?/reviewMaterial')).toBe(offered);
+    expect(has('?/requestTweaks')).toBe(offered);
+    // Comments can be saved in every status, with the material named.
+    expect(has('?/addComments')).toBe(true);
+    expect(
+      target.querySelector<HTMLInputElement>('input[name="materialType"]')
+        ?.value,
+    ).toBe('resume');
+  } finally {
+    if (component) await unmount(component);
+    target.remove();
+    formMethod.mockRestore();
+  }
+});
