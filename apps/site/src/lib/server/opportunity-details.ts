@@ -1627,25 +1627,22 @@ function extractJsonLdCompensation(
     .join('\n');
 
   // The record holds a yearly range or an hourly one and nothing else. An
-  // amount per project, day, week or month, or with no unit, is neither:
-  // it stays in the notes and the bounds are explicitly empty (#434).
-  const none = {
-    hourlyMax: null,
-    hourlyMin: null,
-    salaryMax: null,
-    salaryMin: null,
-  };
+  // amount per project, day, week or month, or with no unit, is neither: it
+  // stays in the notes and the yearly bounds are explicitly empty (#434).
+  // Each branch names only its own bounds, so a bound the posting does not
+  // speak to is left as the record has it.
   if (unitText.includes('hour')) {
-    return { ...none, compNotes, currency, hourlyMax: max, hourlyMin: min };
+    return { compNotes, currency, hourlyMax: max, hourlyMin: min };
   }
   if (/year|annual|annum/.test(unitText)) {
-    return { ...none, compNotes, currency, salaryMax: max, salaryMin: min };
+    return { compNotes, currency, salaryMax: max, salaryMin: min };
   }
   return {
-    ...none,
     compNotes,
     currency,
     earlierPay: { compNotes, salaryMax: max, salaryMin: min },
+    salaryMax: null,
+    salaryMin: null,
   };
 }
 
@@ -1990,8 +1987,7 @@ async function resolveFreelancerJob(
       salaryMax: budgetMax,
       salaryMin: budgetMin,
     },
-    hourlyMax: hourly ? budgetMax : null,
-    hourlyMin: hourly ? budgetMin : null,
+    ...(hourly ? { hourlyMax: budgetMax, hourlyMin: budgetMin } : {}),
     salaryMax: null,
     salaryMin: null,
     status: 'resolved',

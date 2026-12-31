@@ -1388,10 +1388,8 @@ Benefits
       provider: 'generic',
       requiredSkills: 'TypeScript, Vector Databases, RAG',
       // A per-project amount is not a yearly salary or an hourly rate: it
-      // stays in the notes and the bounds are explicitly empty (#434).
+      // stays in the notes and the yearly bounds are explicitly empty (#434).
       compNotes: 'Compensation: 500 - 1000 USD / project',
-      hourlyMax: null,
-      hourlyMin: null,
       salaryMax: null,
       salaryMin: null,
       status: 'resolved',
@@ -1547,8 +1545,6 @@ Benefits
       provider: 'freelancer',
       requiredSkills: 'Machine Learning (ML), Android, SQLite',
       // A project budget is a price for the job, not a pay period (#434).
-      hourlyMax: null,
-      hourlyMin: null,
       salaryMax: null,
       salaryMin: null,
       status: 'resolved',

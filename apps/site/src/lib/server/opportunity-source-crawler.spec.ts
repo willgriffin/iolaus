@@ -2572,8 +2572,6 @@ describe('opportunity source crawler discovery', () => {
       // A fixed-price budget is kept in the notes, never as yearly pay
       // (#434).
       compNotes: 'Budget: 3000 - 7500 USD\nProject type: fixed',
-      hourlyMax: null,
-      hourlyMin: null,
       salaryMax: null,
       salaryMin: null,
       status: 'resolved',
@@ -4419,6 +4417,27 @@ describe('opportunity source crawler discovery', () => {
         salaryMin: null,
         sourceContentVersion: 4,
       });
+    });
+
+    it('leaves alone a bound the posting does not speak to', async () => {
+      const [candidate] = await discoverFreelancerCandidates(
+        source,
+        projectsResponse([project]),
+      );
+      const detail = candidate?.resolvedDetail;
+      if (!candidate || detail?.status !== 'resolved') {
+        throw new Error('Expected a resolved Freelancer candidate.');
+      }
+      expect(detail).not.toHaveProperty('hourlyMin');
+      expect(detail).not.toHaveProperty('hourlyMax');
+
+      // A record that already carries an hourly rate from elsewhere keeps it.
+      expect(
+        sourceContentForCandidate(candidate, detail, {
+          hourlyMax: 90,
+          hourlyMin: 60,
+        }),
+      ).toMatchObject({ hourlyMax: 90, hourlyMin: 60 });
     });
 
     it('stores a new posting with no yearly bounds', async () => {
