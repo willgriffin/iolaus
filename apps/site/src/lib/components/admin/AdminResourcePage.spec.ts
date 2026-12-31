@@ -246,3 +246,73 @@ describe('AdminResourcePage task loading', () => {
     expect(body).not.toContain('Add a job source');
   });
 });
+
+describe('AdminResourcePage task list scope and labels', () => {
+  function renderTasks(statusFilter: string, records: unknown[]) {
+    const resource = getAdminResource('tasks');
+    if (!resource) throw new Error('Expected Tasks resource');
+    return render(AdminResourcePage, {
+      props: {
+        data: {
+          activeTaskOwnerFilter: 'all',
+          activeTaskStatusFilter: statusFilter,
+          activeReviewFilter: 'all',
+          candidateSkills: [],
+          comboOptions: {},
+          opportunityFilterOptions: EMPTY_OPPORTUNITY_FILTER_OPTIONS,
+          pagination: createAdminListPagination(records.length, 1, 100),
+          records,
+          referenceOptions: {},
+          resource,
+        },
+        form: null,
+      },
+      context: new Map([
+        [ADMIN_DOCK_CONTEXT, { setResourceContext: () => undefined }],
+      ]),
+    }).body;
+  }
+  const tasks = [
+    {
+      displayTitle: 'Check application status: Fictional Role · Fictional Co',
+      id: 'task-1',
+      kanbanColumn: 'submitted',
+      status: 'open',
+      title: 'Check application status: application-1',
+    },
+    {
+      id: 'task-2',
+      kanbanColumn: 'submitted',
+      status: 'done',
+      title: 'Fictional finished task',
+    },
+    {
+      created_at: '2026-11-02T15:12:00.000Z',
+      id: 'task-3',
+      kanbanColumn: 'inbox',
+      status: 'open',
+      title: '',
+    },
+  ];
+
+  it('lists open work only by default and offers the finished tasks', () => {
+    const body = renderTasks('active', tasks);
+    expect(body).toContain('Open work only.');
+    expect(body).toContain('href="/admin/tasks?status=all"');
+    expect(body).toContain('Show done');
+    expect(body).not.toContain('Fictional finished task');
+    // The job is named; the stored id is not shown.
+    expect(body).toContain('Fictional Role · Fictional Co');
+    expect(body).not.toContain('application-1');
+    // A task stored without a title gets a label from what it does hold.
+    expect(body).toContain('Untitled task added 2026-11-02');
+  });
+
+  it('lists finished tasks under "all" and offers the way back', () => {
+    const body = renderTasks('all', tasks);
+    expect(body).toContain('All tasks, including done.');
+    expect(body).toContain('href="/admin/tasks"');
+    expect(body).toContain('Show open work only');
+    expect(body).toContain('Fictional finished task');
+  });
+});

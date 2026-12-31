@@ -24,6 +24,27 @@ export const taskStatuses = taskStatusDefinitions.map(
 
 export const activeTaskStatuses = ['open', 'in_progress', 'blocked'] as const;
 
+/**
+ * The Tasks list's status filter value for open work: every active status.
+ * It is the filter in force when none is chosen, so finished tasks are not
+ * mixed in with open ones; "all" lists everything.
+ */
+export const openWorkTaskStatusFilter = 'active';
+
+/** Whether a task with this status is listed under a status filter value. */
+export function taskStatusMatchesFilter(
+  status: unknown,
+  filter: string | null | undefined,
+): boolean {
+  const chosen = (filter ?? '').trim() || openWorkTaskStatusFilter;
+  if (chosen === 'all') return true;
+  const value = String(status ?? '') || 'open';
+  if (chosen === openWorkTaskStatusFilter) {
+    return (activeTaskStatuses as readonly string[]).includes(value);
+  }
+  return value === chosen;
+}
+
 export const taskKanbanColumnDefinitions = [
   { label: 'Inbox', value: 'inbox' },
   { label: 'Recommended', value: 'recommended' },

@@ -20,6 +20,7 @@ import {
   listOpportunityPageIds,
 } from './admin-opportunity-query';
 import { listPrivateRecords } from './private-workspace';
+import { presentTaskTitles } from './task-presentation';
 import {
   type CandidateWorkspaceSubject,
   requireCandidateWorkspaceSubject,
@@ -120,9 +121,6 @@ async function loadOverviewTasks(subject: CandidateWorkspaceSubject) {
           })
         : Promise.resolve([]),
     ]);
-  const applicationById = new Map(
-    applications.map((application) => [application.id, application]),
-  );
   const validTargets = new Set([
     ...applications.map((application) => `Application:${application.id}`),
     ...sources
@@ -139,46 +137,10 @@ async function loadOverviewTasks(subject: CandidateWorkspaceSubject) {
     if (target && validTargets.has(`${target.recordClass}:${target.recordId}`))
       task.href = target.href;
   }
-  if (applicationIds.length) {
-    const opportunityIds = [
-      ...new Set(
-        applications.flatMap((application) =>
-          typeof application.opportunityId === 'string' &&
-          application.opportunityId
-            ? [application.opportunityId]
-            : [],
-        ),
-      ),
-    ];
-    const postings = opportunityIds.length
-      ? await listAdminRecords(resource, {
-          where: { 'id in': opportunityIds },
-          limit: opportunityIds.length,
-          select: ['id', 'title', 'companyId'],
-        })
-      : [];
-    const postingById = new Map(
-      postings.map((posting) => [posting.id, posting]),
-    );
-    const names = await companyNames(postings);
-    for (const task of overviewTasks) {
-      const record = displayedTasks.find(
-        (candidate) => candidate.id === task.id,
-      );
-      const application = applicationById.get(record?.applicationId);
-      const posting = postingById.get(application?.opportunityId as string);
-      if (
-        posting &&
-        typeof posting.title === 'string' &&
-        posting.title.trim() &&
-        typeof record?.applicationId === 'string' &&
-        task.title.endsWith(record.applicationId)
-      ) {
-        const name = names.get(String(posting.companyId));
-        const context = `${posting.title}${name ? ` · ${name}` : ''}`;
-        task.title = `${task.title.slice(0, -record.applicationId.length)}${context}`;
-      }
-    }
+  const titles = await presentTaskTitles(displayedTasks, subject);
+  for (const task of overviewTasks) {
+    const title = titles.get(task.id);
+    if (title) task.title = title;
   }
   return overviewTasks;
 }

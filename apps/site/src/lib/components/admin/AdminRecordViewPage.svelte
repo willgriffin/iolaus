@@ -18,6 +18,7 @@ import {
 import { adminBackLink } from '$lib/admin/navigation';
 import { notifyOpportunityListChanged } from '$lib/admin/opportunity-list-refresh';
 import { displayFieldLabel, type ResourceField } from '$lib/admin/resources';
+import { taskLabel } from '$lib/admin/task-label';
 import { taskWorkTargetForRecord } from '$lib/admin/task-work-target';
 import AdminBackLink from '$lib/components/admin/AdminBackLink.svelte';
 import OpportunityQuestionScreening from '$lib/components/admin/OpportunityQuestionScreening.svelte';
@@ -255,7 +256,19 @@ const detailFields = $derived(
 );
 
 function titleValue(): string {
-  for (const key of ['title', 'name', 'label', 'profileKey', 'status']) {
+  // `displayTitle` is a task title with its application's job named; a task
+  // stored without a title gets a label from the fields it does have.
+  if (data.resource.slug === 'tasks' && data.record) {
+    return taskLabel(data.record);
+  }
+  for (const key of [
+    'displayTitle',
+    'title',
+    'name',
+    'label',
+    'profileKey',
+    'status',
+  ]) {
     const value = data.record?.[key];
     if (typeof value === 'string' && value.trim()) return value.trim();
   }

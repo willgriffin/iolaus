@@ -14,6 +14,10 @@ import type { AdminResource } from '$lib/admin/resources';
 import experienceData from '$lib/data/experience.json';
 import skillsData from '$lib/data/skills.json';
 import { applicationStatuses } from '$lib/objects/lifecycle';
+import {
+  activeTaskStatuses,
+  openWorkTaskStatusFilter,
+} from '$lib/objects/workflow';
 import { getOpportunityEligibility } from '$lib/opportunity-eligibility';
 import {
   EMPTY_OPPORTUNITY_FILTER_OPTIONS,
@@ -106,6 +110,7 @@ import {
   enqueueSourceCrawl,
   isSourceCrawlEnqueueError,
 } from './source-schedules';
+import { withTaskTitles } from './task-presentation.js';
 import { postingPreflightOperations } from './workflow-operations';
 import {
   requireCandidateWorkspaceSubject,
@@ -933,7 +938,9 @@ function taskWhereForFilters(
   if (normalizedOwner && normalizedOwner !== 'all') {
     where.assigneeRole = normalizedOwner;
   }
-  if (normalizedStatus && normalizedStatus !== 'all') {
+  if (normalizedStatus === openWorkTaskStatusFilter) {
+    where['status in'] = [...activeTaskStatuses];
+  } else if (normalizedStatus && normalizedStatus !== 'all') {
     where.status = normalizedStatus;
   }
 
@@ -1249,7 +1256,9 @@ export async function loadAdminResourcePageData(
       : 'all';
   const taskStatusFilter =
     resource.slug === 'tasks'
-      ? (url.searchParams.get('status') ?? 'all')
+      ? // With no choice made the Tasks page lists open work only; done and
+        // cancelled tasks are one filter choice away (#457).
+        url.searchParams.get('status')?.trim() || openWorkTaskStatusFilter
       : 'all';
   if (resource.slug === 'opportunities') {
     const opportunityFilters = filterStateFromSearchParams(url.searchParams);
@@ -1396,7 +1405,10 @@ export async function loadAdminResourcePageData(
       ? await attachApplicationContext(rawRecords)
       : resource.slug === 'experience'
         ? await attachExperienceContext(rawRecords)
-        : rawRecords;
+        : resource.slug === 'tasks'
+          ? // Name the job behind each application task (#457).
+            await withTaskTitles(rawRecords, workspaceSubject)
+          : rawRecords;
 
   return {
     activeReviewFilter: reviewFilter,
@@ -1471,7 +1483,9 @@ export async function loadAdminRecordPageData(
       ? await attachOpportunityContext([record], {
           workspaceSubject: options.workspaceSubject,
         })
-      : [record];
+      : resource.slug === 'tasks'
+        ? await withTaskTitles([record], options.workspaceSubject)
+        : [record];
 
   let company: AdminRecord | null = null;
   let opportunityRelations: OpportunityRelationEditorData[] = [];

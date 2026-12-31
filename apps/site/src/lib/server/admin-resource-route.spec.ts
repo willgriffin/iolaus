@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { questionScreeningFixture } from '../question-screening-projection.test-support.js';
 
+const taskPresentationMock = vi.hoisted(() => ({
+  withTaskTitles: vi.fn(async (records: unknown[]) => records),
+}));
+vi.mock('./task-presentation.js', () => taskPresentationMock);
+
 const mocks = vi.hoisted(() => {
   const collections = new Map<
     string,
@@ -2469,6 +2474,77 @@ describe('admin-resource-route', () => {
         },
       },
     );
+  });
+
+  it('lists open work by default, with counts from the same filter, and names the job', async () => {
+    const subject = {
+      profileId: 'profile-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+    const stored = [{ id: 'task-1', status: 'open', title: 'Stored title' }];
+    mocks.countAdminResourceRecords.mockResolvedValue(1);
+    mocks.listAdminRecords.mockResolvedValue(stored);
+    mocks.listComboOptions.mockResolvedValue({});
+    mocks.requireAdminResource.mockReturnValue({
+      className: 'Task',
+      description: '',
+      fields: [],
+      icon: 'check-square',
+      label: 'Tasks',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'Task',
+      slug: 'tasks',
+      tableColumns: ['title'],
+    });
+    taskPresentationMock.withTaskTitles.mockClear();
+    taskPresentationMock.withTaskTitles.mockResolvedValueOnce([
+      { ...stored[0], displayTitle: 'Named title' },
+    ]);
+    const { loadAdminResourcePageData } = await import(
+      './admin-resource-route'
+    );
+    const whereOf = (mock: { mock: { calls: unknown[][] } }) =>
+      (mock.mock.calls.at(-1)?.[1] as { where?: unknown })?.where;
+    const openWork = { 'status in': ['open', 'in_progress', 'blocked'] };
+
+    // No status chosen: open work only.
+    const byDefault = await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks'),
+      subject,
+    );
+    expect(byDefault.activeTaskStatusFilter).toBe('active');
+    expect(whereOf(mocks.listAdminRecords)).toEqual(openWork);
+    expect(whereOf(mocks.countAdminResourceRecords)).toEqual(openWork);
+    expect(byDefault.records).toEqual([
+      { ...stored[0], displayTitle: 'Named title' },
+    ]);
+    expect(taskPresentationMock.withTaskTitles).toHaveBeenLastCalledWith(
+      stored,
+      subject,
+    );
+
+    // "All" lists finished tasks too.
+    const all = await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks?status=all'),
+      subject,
+    );
+    expect(all.activeTaskStatusFilter).toBe('all');
+    expect(whereOf(mocks.listAdminRecords)).toBeUndefined();
+    expect(whereOf(mocks.countAdminResourceRecords)).toBeUndefined();
+
+    // One status.
+    await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks?status=done'),
+      subject,
+    );
+    expect(whereOf(mocks.listAdminRecords)).toEqual({ status: 'done' });
+    expect(whereOf(mocks.countAdminResourceRecords)).toEqual({
+      status: 'done',
+    });
   });
 
   it('loads latest evaluation scores in one batch for deliberate review history', async () => {
