@@ -248,7 +248,10 @@ describe('AdminResourcePage task loading', () => {
 });
 
 describe('AdminResourcePage task list scope and labels', () => {
-  function renderTasks(statusFilter: string, records: unknown[]) {
+  function renderTasks(
+    statusFilter: string,
+    records: Array<Record<string, unknown> & { id: string }>,
+  ) {
     const resource = getAdminResource('tasks');
     if (!resource) throw new Error('Expected Tasks resource');
     return render(AdminResourcePage, {
