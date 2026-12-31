@@ -2,6 +2,8 @@ import { redirect } from '@sveltejs/kit';
 import {
   archiveApplicationAction,
   recordApplicationOutcomeAction,
+  recordApplicationSubmissionAction,
+  reportApplicationSubmissionBlockerAction,
 } from '$lib/server/admin-resource-route';
 import { generateApplicationPackage } from '$lib/server/application-package';
 import {
@@ -9,8 +11,6 @@ import {
   approveApplicationForSubmission,
   loadApplicationReviewPageData,
   markApplicationMaterialReviewed,
-  recordApplicationSubmissionBlockerFromReview,
-  recordApplicationSubmissionFromReview,
   requestApplicationMaterialTweaks,
 } from '$lib/server/application-review';
 import {
@@ -93,17 +93,13 @@ export const actions: Actions = {
     return await recordApplicationOutcomeAction(params.id, request, locals);
   },
   recordSubmission: async ({ locals, params, request }) => {
-    return await recordApplicationSubmissionFromReview(
-      params.id,
-      request,
-      subjectFromLocals(locals),
-    );
+    return await recordApplicationSubmissionAction(params.id, request, locals);
   },
   reportBlocker: async ({ locals, params, request }) => {
-    return await recordApplicationSubmissionBlockerFromReview(
+    return await reportApplicationSubmissionBlockerAction(
       params.id,
       request,
-      subjectFromLocals(locals),
+      locals,
     );
   },
   requestTweaks: async ({ locals, params, request }) => {

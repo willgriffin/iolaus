@@ -59,6 +59,8 @@ import {
   ensureCompanyResearch,
   processRecommendationTask,
   recordApplicationOutcome,
+  recordApplicationSubmission,
+  recordApplicationSubmissionBlocker,
   recordSentApplication,
   syncRecommendedOpportunityDecisionTasks,
 } from './application-workflow';
@@ -1804,6 +1806,7 @@ export async function archiveApplicationAction(
   );
 }
 
+// What recording an outcome, a submission or a submission blocker needs.
 const recordApplicationOutcomeOperations = [
   workspaceWorkflowOperation('application.review'),
   workspaceWorkflowOperation('task.sync'),
@@ -1845,6 +1848,79 @@ export async function recordApplicationOutcomeAction(
         outcome: String(application.status ?? ''),
         status: 'outcome_recorded',
       };
+    },
+  );
+}
+
+/**
+ * Record a completed submission from the review page, as the signed-in
+ * owner, with the same rights check as the page's other workflow actions.
+ */
+export async function recordApplicationSubmissionAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'recordApplicationSubmission',
+    recordApplicationOutcomeOperations,
+    async () => {
+      const application = await getPrivateRecord('Application', id, subject);
+      if (!application) error(404, 'Application not found');
+      await recordApplicationSubmission({
+        applicationId: id,
+        evidenceUrl: stringValue(form.get('submissionEvidenceUrl')),
+        notes: stringValue(form.get('submissionNotes')),
+        submissionMethod: stringValue(form.get('submissionMethod')),
+        subject,
+        submittedByRole: stringValue(form.get('submittedByRole')),
+        taskId: stringValue(form.get('taskId')),
+        user: { id: subject.userId },
+      });
+      return { status: 'submission_recorded' };
+    },
+  );
+}
+
+/** Report what blocks a submission, with the same rights check. */
+export async function reportApplicationSubmissionBlockerAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'reportApplicationSubmissionBlocker',
+    recordApplicationOutcomeOperations,
+    async () => {
+      const application = await getPrivateRecord('Application', id, subject);
+      if (!application) error(404, 'Application not found');
+      await recordApplicationSubmissionBlocker({
+        applicationId: id,
+        blockerOwnerRole: stringValue(form.get('blockerOwnerRole')),
+        blockerReason: stringValue(form.get('blockerReason')),
+        blockerType: stringValue(form.get('blockerType')),
+        notes: stringValue(form.get('blockerNotes')),
+        subject,
+        taskId: stringValue(form.get('taskId')),
+        user: { id: subject.userId },
+      });
+      return { status: 'submission_blocked' };
     },
   );
 }

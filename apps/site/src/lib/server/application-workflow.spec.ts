@@ -4183,6 +4183,57 @@ describe('recordApplicationOutcome', () => {
     expect(mocks.databaseUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'rejected',
+    'withdrawn',
+  ])('leaves no account task open when recorded as %s (#463)', async (outcome) => {
+    seed('submitted', { accountStatus: 'needs_login' });
+    mocks.collections.get('Task')?.records.push(
+      record({
+        ...applicationOwnership,
+        applicationId: 'app-1',
+        externalTaskId: 'application-account:app-1:needs_login',
+        id: 'task-account',
+        kanbanColumn: 'needs_account_credentials',
+        status: 'open',
+        taskType: 'account_setup',
+      }),
+    );
+
+    await call({ confirmed: true, occurredOn: '2026-06-10', outcome });
+
+    const accountTasks = tasks().filter(
+      (task) => task.taskType === 'account_setup',
+    );
+    // Canceled, not done, and no replacement was created.
+    expect(accountTasks).toHaveLength(1);
+    expect(accountTasks[0]).toMatchObject({
+      kanbanColumn: 'rejected_archived',
+      status: 'canceled',
+    });
+  });
+
+  it('creates no account task for an application that is already closed (#463)', async () => {
+    seed('rejected', { accountStatus: 'needs_2fa' });
+    mocks.collections.get('Task')?.records.splice(0);
+
+    await syncApplicationWorkflowTasks(application() ?? {}, subject);
+
+    expect(tasks()).toEqual([]);
+  });
+
+  it('keeps the account task while the application is still open', async () => {
+    seed('submitted', { accountStatus: 'needs_login' });
+
+    await call({ occurredOn: '2026-06-10' });
+
+    expect(
+      tasks().filter(
+        (task) => task.taskType === 'account_setup' && task.status === 'open',
+      ),
+    ).toHaveLength(1);
+  });
+
   it('counts a line break in the note as one character, as the form does', async () => {
     seed();
     // 500 characters as the form counts them, 501 as the browser sends them.

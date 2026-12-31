@@ -2557,6 +2557,7 @@ async function closeStalePrivateApplicationAccountTasks(
   applicationId: string,
   nextStatus: string,
   subject: WorkspaceSubject,
+  applicationClosed = false,
 ): Promise<number> {
   const prefix = `application-account:${applicationId}:`;
   const records = (await listPrivateRecords(
@@ -2570,7 +2571,9 @@ async function closeStalePrivateApplicationAccountTasks(
     { db: decisionDatabase() },
   )) as MutableRecord[];
   const currentExternalTaskIds = new Set<string>();
-  if (shouldCreateAccountTask(nextStatus)) {
+  if (applicationClosed) {
+    // Nothing is current for a closed application.
+  } else if (shouldCreateAccountTask(nextStatus)) {
     currentExternalTaskIds.add(`${prefix}${nextStatus}`);
   } else if (nextStatus === 'unknown') {
     currentExternalTaskIds.add(
@@ -2591,10 +2594,15 @@ async function closeStalePrivateApplicationAccountTasks(
     ) {
       continue;
     }
-    await markTaskDone(task, now, {
-      kanbanColumn:
-        stringValue(task.kanbanColumn) || 'needs_account_credentials',
-    });
+    const kanbanColumn =
+      stringValue(task.kanbanColumn) || 'needs_account_credentials';
+    // The work was not done; it stopped being needed. It goes where the
+    // application's other canceled tasks go.
+    if (applicationClosed) {
+      await markTaskCanceled(task, now, { kanbanColumn: 'rejected_archived' });
+    } else {
+      await markTaskDone(task, now, { kanbanColumn });
+    }
     closed += 1;
   }
   return closed;
@@ -2614,12 +2622,18 @@ async function syncApplicationAccountTask(
     return { closed: 0, created: 0, existing: 0 };
   }
 
+  // A rejected, withdrawn or archived application needs no account work
+  // (#463): its open account tasks are canceled and none is created.
+  const applicationClosed = terminalApplicationStatuses.has(
+    stringValue(application.status),
+  );
   const closed = await closeStalePrivateApplicationAccountTasks(
     applicationId,
     status,
     verifiedSubject,
+    applicationClosed,
   );
-  if (!shouldCreateAccountTask(status)) {
+  if (applicationClosed || !shouldCreateAccountTask(status)) {
     return { closed, created: 0, existing: 0 };
   }
 
