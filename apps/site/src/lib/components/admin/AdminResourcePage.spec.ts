@@ -277,6 +277,7 @@ describe('AdminResourcePage task list scope and labels', () => {
   }
   const tasks = [
     {
+      applicationId: 'application-1',
       displayTitle: 'Check application status: Fictional Role · Fictional Co',
       id: 'task-1',
       kanbanColumn: 'submitted',
@@ -304,9 +305,11 @@ describe('AdminResourcePage task list scope and labels', () => {
     expect(body).toContain('href="/admin/tasks?status=all"');
     expect(body).toContain('Show done');
     expect(body).not.toContain('Fictional finished task');
-    // The job is named; the stored id is not shown.
+    // The job is named, the stored title with its id is not shown, and the
+    // card links to the application.
     expect(body).toContain('Fictional Role · Fictional Co');
-    expect(body).not.toContain('application-1');
+    expect(body).not.toContain('Check application status: application-1');
+    expect(body).toContain('href="/admin/applications/application-1"');
     // A task stored without a title gets a label from what it does hold.
     expect(body).toContain('Untitled task added 2026-11-02');
   });
