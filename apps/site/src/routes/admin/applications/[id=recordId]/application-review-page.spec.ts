@@ -476,7 +476,11 @@ describe('an application after it has been sent (#461)', () => {
     expect(body).toContain('Withdrawn by you');
     const ended = renderApplicationReview(false, {
       application: { status: 'withdrawn', submittedAt },
+      outcomes: [
+        { label: 'Withdrawn', note: '', occurredOn: '', status: 'withdrawn' },
+      ],
     });
+    expect(ended.body).toContain('What happened next');
     expect(ended.body).not.toContain('Withdrawn by you');
   });
 
