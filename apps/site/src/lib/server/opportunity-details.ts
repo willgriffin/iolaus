@@ -1612,10 +1612,22 @@ function extractJsonLdCompensation(
     .filter(Boolean)
     .join('\n');
 
+  // The record holds a yearly range or an hourly one and nothing else. An
+  // amount per project, day, week or month, or with no unit, is neither:
+  // it stays in the notes and the bounds are explicitly empty (#434).
+  const none = {
+    hourlyMax: null,
+    hourlyMin: null,
+    salaryMax: null,
+    salaryMin: null,
+  };
   if (unitText.includes('hour')) {
-    return { compNotes, currency, hourlyMax: max, hourlyMin: min };
+    return { ...none, compNotes, currency, hourlyMax: max, hourlyMin: min };
   }
-  return { compNotes, currency, salaryMax: max, salaryMin: min };
+  if (/year|annual|annum/.test(unitText)) {
+    return { ...none, compNotes, currency, salaryMax: max, salaryMin: min };
+  }
+  return { ...none, compNotes, currency };
 }
 
 function extractAppleHydrationData(
@@ -1921,12 +1933,21 @@ async function resolveFreelancerJob(
   const budgetMin = numberValue(document.budget?.min);
   const budgetMax = numberValue(document.budget?.max);
   const currency = stringValue(document.currencyDetails?.code);
+  const budgetText = [budgetMin, budgetMax]
+    .filter((value) => value !== null)
+    .join(' - ');
   const compNotes = [
-    stringValue(document.formattedBudget),
+    stringValue(document.formattedBudget) ||
+      (budgetText
+        ? `Budget: ${budgetText}${currency ? ` ${currency}` : ''}`
+        : ''),
     document.type ? `Project type: ${document.type}` : '',
   ]
     .filter(Boolean)
     .join('\n');
+  // A project budget is a price for the job, not a yearly salary: only an
+  // hourly project fills pay bounds (#434).
+  const hourly = stringValue(document.type).toLowerCase() === 'hourly';
 
   return {
     canonicalUrl: freelancerCanonicalUrl(url, document),
@@ -1940,8 +1961,10 @@ async function resolveFreelancerJob(
     provider: 'freelancer',
     qualifications: qualificationsFromDescription(descriptionRaw),
     requiredSkills: skills,
-    salaryMax: budgetMax,
-    salaryMin: budgetMin,
+    hourlyMax: hourly ? budgetMax : null,
+    hourlyMin: hourly ? budgetMin : null,
+    salaryMax: null,
+    salaryMin: null,
     status: 'resolved',
     title,
     workMode: 'remote',

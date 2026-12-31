@@ -2568,8 +2568,13 @@ describe('opportunity source crawler discovery', () => {
       descriptionRaw: expect.stringContaining('Kubernetes automation platform'),
       provider: 'freelancer',
       requiredSkills: 'Kubernetes, Python, Artificial Intelligence',
-      salaryMax: 7500,
-      salaryMin: 3000,
+      // A fixed-price budget is kept in the notes, never as yearly pay
+      // (#434).
+      compNotes: 'Budget: 3000 - 7500 USD\nProject type: fixed',
+      hourlyMax: null,
+      hourlyMin: null,
+      salaryMax: null,
+      salaryMin: null,
       status: 'resolved',
     });
   });

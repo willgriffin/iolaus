@@ -56,6 +56,30 @@ describe('opportunity posting preparation', () => {
     expect(prepared.fingerprint).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it('records a pay range only when its period is stated or it is plainly yearly', () => {
+    const fields = (text: string) =>
+      prepareOpportunityPosting({
+        descriptionRaw: `Compensation\n${text}`,
+        postingUrl: 'https://example.com/jobs/fictional',
+        sourceContentFingerprint: 'content-sha',
+        sourceContentVersion: 1,
+        title: 'Fictional role',
+      })
+        .facts.filter((fact) => /^(salary|hourly)/.test(fact.field))
+        .map((fact) => [fact.field, fact.value]);
+
+    // A small range with no period could be hourly or a project price.
+    expect(fields('Budget $300 - $500')).toEqual([]);
+    expect(fields('$50 - $70 per hour')).toEqual([
+      ['hourlyMin', 50],
+      ['hourlyMax', 70],
+    ]);
+    expect(fields('$120k - $150k')).toEqual([
+      ['salaryMin', 120000],
+      ['salaryMax', 150000],
+    ]);
+  });
+
   it('recognizes malformed headings and extracts obvious facts without a model', () => {
     const prepared = prepareOpportunityPosting({
       descriptionRaw: malformedHeadingPosting,

@@ -3732,22 +3732,38 @@ function freelancerResolvedDetail(
     .map((job) => stringValue(job.name))
     .filter(Boolean)
     .join(', ');
-  const compNotes = project.type ? `Project type: ${project.type}` : '';
+  const budgetMin = numberValue(project.budget?.minimum);
+  const budgetMax = numberValue(project.budget?.maximum);
+  const currency = stringValue(project.currency?.code);
+  const budgetText = [budgetMin, budgetMax]
+    .filter((value) => value !== null)
+    .join(' - ');
+  const compNotes = [
+    budgetText ? `Budget: ${budgetText}${currency ? ` ${currency}` : ''}` : '',
+    project.type ? `Project type: ${project.type}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // A project budget is a price for the job, not a yearly salary: only an
+  // hourly project fills pay bounds (#434).
+  const hourly = stringValue(project.type).toLowerCase() === 'hourly';
   return {
     canonicalUrl: freelancerProjectUrl(project),
     compNotes,
-    currency: stringValue(project.currency?.code),
+    currency,
     descriptionRaw,
     employmentType: 'contract',
     externalId: stringValue(project.id),
+    hourlyMax: hourly ? budgetMax : null,
+    hourlyMin: hourly ? budgetMin : null,
     locationNotes: 'Remote',
     message: 'Loaded Freelancer project details from the public API.',
     postedAt: freelancerDateFromEpochSeconds(project.submitdate),
     provider: 'freelancer',
     qualifications: qualificationsFromDescription(descriptionRaw),
     requiredSkills: skills,
-    salaryMax: numberValue(project.budget?.maximum),
-    salaryMin: numberValue(project.budget?.minimum),
+    salaryMax: null,
+    salaryMin: null,
     status: 'resolved',
     title: displayTitle(project.title),
     workMode: 'remote',

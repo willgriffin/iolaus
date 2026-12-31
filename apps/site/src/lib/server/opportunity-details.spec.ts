@@ -1387,8 +1387,13 @@ Benefits
       externalId: '2118920',
       provider: 'generic',
       requiredSkills: 'TypeScript, Vector Databases, RAG',
-      salaryMax: 1000,
-      salaryMin: 500,
+      // A per-project amount is not a yearly salary or an hourly rate: it
+      // stays in the notes and the bounds are explicitly empty (#434).
+      compNotes: 'Compensation: 500 - 1000 USD / project',
+      hourlyMax: null,
+      hourlyMin: null,
+      salaryMax: null,
+      salaryMin: null,
       status: 'resolved',
       title: 'Senior AI Engineer Needed',
     });
@@ -1541,8 +1546,11 @@ Benefits
       externalId: '40545720',
       provider: 'freelancer',
       requiredSkills: 'Machine Learning (ML), Android, SQLite',
-      salaryMax: 12500,
-      salaryMin: 1500,
+      // A project budget is a price for the job, not a pay period (#434).
+      hourlyMax: null,
+      hourlyMin: null,
+      salaryMax: null,
+      salaryMin: null,
       status: 'resolved',
       title: 'Native AI Customer Support App',
       workMode: 'remote',
