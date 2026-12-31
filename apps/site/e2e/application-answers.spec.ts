@@ -266,7 +266,8 @@ test('saving one answer keeps the other fields filled after in-app navigation', 
   // stayed in the browser. A click before the router has started does a full
   // load; try again until the router handles it.
   await expect(async () => {
-    await page.goto('/admin/applications');
+    // Idle network: the router has loaded, so the click stays in the app.
+    await page.goto('/admin/applications', { waitUntil: 'networkidle' });
     await page.evaluate((href) => {
       (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
         true;
