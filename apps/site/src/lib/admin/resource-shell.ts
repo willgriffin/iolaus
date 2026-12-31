@@ -5,6 +5,7 @@ import {
   getAdminResource,
   type ReferenceOptionsByField,
 } from '$lib/admin/resources';
+import { openWorkTaskStatusFilter } from '$lib/objects/workflow';
 import {
   EMPTY_OPPORTUNITY_FILTER_OPTIONS,
   type OpportunityFilterOptions,
@@ -120,7 +121,8 @@ export function buildAdminResourceShell(
       : 'all';
   const taskStatusFilter =
     resource.slug === 'tasks'
-      ? (url.searchParams.get('status') ?? 'all')
+      ? // The same default as the server: open work only (#457).
+        url.searchParams.get('status')?.trim() || openWorkTaskStatusFilter
       : 'all';
   const pageSize =
     resource.slug === 'opportunities'

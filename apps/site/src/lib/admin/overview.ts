@@ -8,6 +8,7 @@ import {
   assessmentMatchReadinessLabel,
   getOpportunityAssessmentProjection,
 } from '$lib/opportunity-assessment-projection';
+import { taskLabel } from './task-label';
 
 export type OverviewTask = {
   id: string;
@@ -86,7 +87,7 @@ export function prioritizeOverviewTasks(
     .slice(0, 8)
     .map((record) => ({
       id: text(record, 'id'),
-      title: text(record, 'title') || 'Untitled task',
+      title: taskLabel(record),
       assignee:
         taskAssigneeRoleDefinitions.find(
           (role) => role.value === record.assigneeRole,

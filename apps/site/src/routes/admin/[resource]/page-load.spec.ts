@@ -40,6 +40,14 @@ describe('admin list route load', () => {
     });
   });
 
+  it('starts the task list on open work when no status is chosen', async () => {
+    const data = await load(event('tasks', 'http://localhost/admin/tasks'));
+    expect(data).toMatchObject({
+      activeTaskStatusFilter: 'active',
+      loading: true,
+    });
+  });
+
   it('uses the opportunity defaults for the opportunity list', async () => {
     const data = await load(
       event('opportunities', 'http://localhost/admin/opportunities'),

@@ -49,12 +49,15 @@ import type {
   ResourceField,
 } from '$lib/admin/resources';
 import { displayFieldLabel } from '$lib/admin/resources';
+import { taskLabel } from '$lib/admin/task-label';
 import AdminBackLink from '$lib/components/admin/AdminBackLink.svelte';
 import {
+  openWorkTaskStatusFilter,
   taskAssigneeRoleDefinitions,
   taskKanbanColumnDefinitions,
   taskKanbanLaneDefinitions,
   taskStatusDefinitions,
+  taskStatusMatchesFilter,
   workflowLabel,
 } from '$lib/objects/workflow';
 import {
@@ -167,7 +170,7 @@ let taskSearchQuery = $state(
 );
 let taskFilterDialog = $state<HTMLDialogElement>();
 let draftTaskOwner = $state('all');
-let draftTaskStatus = $state('all');
+let draftTaskStatus = $state<string>(openWorkTaskStatusFilter);
 let draftTaskSearch = $state('');
 let sourceFilterDialog = $state<HTMLDialogElement>();
 let draftSourceState = $state<SourceStateFilter>('all');
@@ -184,7 +187,7 @@ $effect(() => {
 });
 function openTaskFilters() {
   draftTaskOwner = data.activeTaskOwnerFilter ?? 'all';
-  draftTaskStatus = data.activeTaskStatusFilter ?? 'all';
+  draftTaskStatus = data.activeTaskStatusFilter ?? openWorkTaskStatusFilter;
   draftTaskSearch = taskSearchQuery;
   taskFilterDialog?.showModal();
 }
@@ -288,6 +291,13 @@ const rowOpensView = $derived(
   isOpportunityResource || (data.resource.rowAction ?? 'edit') === 'edit',
 );
 const rowIsInteractive = $derived(rowOpensPanel || rowOpensView);
+const taskStatusScope = $derived(
+  (data.activeTaskStatusFilter ?? '').trim() || openWorkTaskStatusFilter,
+);
+const taskStatusScopeLabel = $derived(
+  taskStatusDefinitions.find((status) => status.value === taskStatusScope)
+    ?.label ?? taskStatusScope,
+);
 const isTaskKanbanView = $derived(isTaskResource && taskViewMode === 'kanban');
 const knownTaskKanbanColumns: ReadonlySet<string> = new Set(
   taskKanbanColumnDefinitions.map((column) => column.value),
@@ -353,6 +363,7 @@ const visibleTaskListRecords = $derived.by(() => {
 
   return filteredTaskRecords.filter((record: AdminRecord) =>
     [
+      'displayTitle',
       'title',
       'description',
       'taskType',
@@ -649,8 +660,10 @@ function taskMatchesActiveFilters(record: AdminRecord): boolean {
   const status = data.activeTaskStatusFilter;
   const ownerMatches =
     !owner || owner === 'all' || valueFor(record, 'assigneeRole') === owner;
-  const statusMatches =
-    !status || status === 'all' || valueFor(record, 'status') === status;
+  const statusMatches = taskStatusMatchesFilter(
+    valueFor(record, 'status'),
+    status,
+  );
   return ownerMatches && statusMatches;
 }
 
@@ -1133,10 +1146,12 @@ function taskFilterHref(next: {
   search?: string;
 }): string {
   const owner = next.owner ?? data.activeTaskOwnerFilter ?? 'all';
-  const status = next.status ?? data.activeTaskStatusFilter ?? 'all';
+  const status =
+    next.status ?? data.activeTaskStatusFilter ?? openWorkTaskStatusFilter;
   const params = new URLSearchParams();
   if (owner !== 'all') params.set('owner', owner);
-  if (status !== 'all') params.set('status', status);
+  // Open work is the view with no status in the address.
+  if (status !== openWorkTaskStatusFilter) params.set('status', status);
   const search = next.search ?? taskSearchQuery;
   if (search.trim()) params.set('task_search', search.trim());
   const query = params.toString();
@@ -1223,6 +1238,11 @@ function taskSubjectHref(
   return adminRecordHref(resourceSlug, recordId);
 }
 
+/** The task's title with its application's job named, when the server resolved it. */
+function taskTitle(record: AdminRecord): string {
+  return taskLabel(record);
+}
+
 function taskSubjectReferenceLabel(field: string, id: string): string | null {
   return (
     data.referenceOptions[field]?.find(
@@ -1273,7 +1293,7 @@ function taskMeta(record: AdminRecord): string {
   <div class="task-header-controls">
     <a class="task-header-action" href="/admin/tasks/new" aria-label="New Task" title="New Task"><Plus size={22} aria-hidden="true"/></a>
     <form use:enhance method="POST" action="?/syncRecommendationTasks"><button class="task-header-action" type="submit" aria-label="Sync recommendations" title="Sync recommendations"><RefreshCw size={21} aria-hidden="true"/></button></form>
-  <button class="task-header-action" type="button" aria-label="Filters" title="Filters" aria-haspopup="dialog" onclick={openTaskFilters}><SlidersHorizontal size={21} aria-hidden="true"/></button>
+  <button class="task-header-action" type="button" class:active={taskStatusScope !== openWorkTaskStatusFilter || (data.activeTaskOwnerFilter ?? 'all') !== 'all'} aria-label="Filters" title="Filters" aria-haspopup="dialog" onclick={openTaskFilters}><SlidersHorizontal size={21} aria-hidden="true"/></button>
   <div class="task-header-views" role="group" aria-label="Task view">
     <button type="button" aria-label="Board view" title="Board view" aria-pressed={taskViewMode === 'kanban'} onclick={() => setTaskViewMode('kanban')}><Columns3 size={20} aria-hidden="true"/></button>
     <button type="button" aria-label="List view" title="List view" aria-pressed={taskViewMode === 'list'} onclick={() => setTaskViewMode('list')}><List size={20} aria-hidden="true"/></button>
@@ -1310,8 +1330,8 @@ function taskMeta(record: AdminRecord): string {
   <form onsubmit={applyTaskFilters}>
     <label>Search tasks<input type="search" bind:value={draftTaskSearch} placeholder="Search this page of tasks"/></label>
     <label>Assignee<select bind:value={draftTaskOwner}>{#each [{label:'All',value:'all'}, ...taskAssigneeRoleDefinitions] as owner}<option value={owner.value}>{owner.label}</option>{/each}</select></label>
-    <label>Status<select bind:value={draftTaskStatus}>{#each [{label:'All',value:'all'}, ...taskStatusDefinitions] as status}<option value={status.value}>{status.label}</option>{/each}</select></label>
-    <footer><button type="button" onclick={() => { draftTaskOwner = 'all'; draftTaskStatus = 'all'; draftTaskSearch = ''; }}>Clear all filters</button><button class="apply-task-filters" type="submit">Apply filters</button></footer>
+    <label>Status<select bind:value={draftTaskStatus}>{#each [{label:'Open work',value:openWorkTaskStatusFilter}, {label:'All, including done',value:'all'}, ...taskStatusDefinitions] as status}<option value={status.value}>{status.label}</option>{/each}</select></label>
+    <footer><button type="button" onclick={() => { draftTaskOwner = 'all'; draftTaskStatus = openWorkTaskStatusFilter; draftTaskSearch = ''; }}>Clear all filters</button><button class="apply-task-filters" type="submit">Apply filters</button></footer>
   </form>
 </dialog>
 {/if}
@@ -1539,6 +1559,18 @@ function taskMeta(record: AdminRecord): string {
     {@render resourceHeaderControls()}
   {/if}
 
+  {#if isTaskResource}
+    <!-- Which tasks are listed, and one plain way to the rest (#457). -->
+    <p class="task-scope">
+      {#if taskStatusScope === openWorkTaskStatusFilter}
+        <span>Open work only.</span>
+        <a href={taskFilterHref({ status: 'all' })}>Show done</a>
+      {:else}
+        <span>{taskStatusScope === 'all' ? 'All tasks, including done.' : `Only ${taskStatusScopeLabel.toLowerCase()} tasks.`}</span>
+        <a href={taskFilterHref({ status: openWorkTaskStatusFilter })}>Show open work only</a>
+      {/if}
+    </p>
+  {/if}
   {#if isTaskResource && (taskViewMode === 'kanban' || data.error)}
     <section class="task-workspace" aria-label="Application workflow task board">
       {#if data.error}
@@ -1602,7 +1634,7 @@ function taskMeta(record: AdminRecord): string {
                       data-task-status={valueFor(task, 'status') || 'open'}
                     >
                       <button type="button" onclick={() => openPrimaryTool(task)}>
-                        <strong>{valueFor(task, 'title') || 'Untitled task'}</strong>
+                        <strong>{taskTitle(task)}</strong>
                         {#if taskMeta(task)}
                           <span>{taskMeta(task)}</span>
                         {/if}
@@ -1713,10 +1745,10 @@ function taskMeta(record: AdminRecord): string {
           {@const stage = taskStage(task)}
           {@const StageIcon = stage.icon}
           <article class="task-list-card" class:selected={task.id === selectedRecordId}>
-            <button class="task-list-open" type="button" onclick={() => openPrimaryTool(task)} aria-label={`Open ${valueFor(task, 'title') || 'task'}`}>
+            <button class="task-list-open" type="button" onclick={() => openPrimaryTool(task)} aria-label={`Open ${taskTitle(task) || 'task'}`}>
               <span class="task-list-content">
                 <span class="task-list-stage"><StageIcon size={15} class={`stage-icon stage-${stage.tone}`} aria-hidden="true" />{taskKanbanColumnLabel(task)}</span>
-                <strong>{valueFor(task, 'title') || 'Untitled task'}</strong>
+                <strong>{taskTitle(task)}</strong>
                 {#if taskMeta(task)}<span class="task-list-meta">{taskMeta(task)}</span>{/if}
                 <span class="task-list-meta">{workflowLabel(valueFor(task, 'assigneeRole') || 'unassigned')} · {workflowLabel(valueFor(task, 'status') || 'open')}</span>
                 {#if valueFor(task, 'dueAt')}<span class="task-list-meta">Due {displayValue(task, 'dueAt')}</span>{/if}
@@ -1726,12 +1758,12 @@ function taskMeta(record: AdminRecord): string {
             </button>
             <div class="task-list-actions">
               {#each taskSubjectLinks(task) as link (link.href)}<a href={link.href} title={link.title} aria-label={link.title}>{#if link.icon === 'opportunity'}<BriefcaseBusiness size={18} aria-hidden="true" />{:else if link.icon === 'application'}<FileText size={18} aria-hidden="true" />{:else}{link.label}{/if}</a>{/each}
-              <a href={recordHref(task)} aria-label={`View ${valueFor(task, 'title') || 'task'}`} title="View task"><Eye size={18} aria-hidden="true" /></a>
-              <a href={editHref(task)} aria-label={`Edit ${valueFor(task, 'title') || 'task'}`} title="Edit task"><Pencil size={18} aria-hidden="true" /></a>
+              <a href={recordHref(task)} aria-label={`View ${taskTitle(task) || 'task'}`} title="View task"><Eye size={18} aria-hidden="true" /></a>
+              <a href={editHref(task)} aria-label={`Edit ${taskTitle(task) || 'task'}`} title="Edit task"><Pencil size={18} aria-hidden="true" /></a>
             </div>
           </article>
         {:else}
-          {#if !data.error}<p class="task-list-message" role="status">{data.loading ? 'Loading tasks…' : taskSearchQuery.trim() ? 'No tasks match these filters.' : 'No tasks yet.'}</p>{/if}
+          {#if !data.error}<p class="task-list-message" role="status">{data.loading ? 'Loading tasks…' : taskSearchQuery.trim() ? 'No tasks match these filters.' : taskStatusScope === openWorkTaskStatusFilter ? 'No open tasks.' : taskStatusScope === 'all' ? 'No tasks yet.' : 'No tasks match these filters.'}</p>{/if}
         {/each}
       </div>
     {:else}
@@ -1927,6 +1959,15 @@ function taskMeta(record: AdminRecord): string {
 
   .task-page {
     gap: 14px;
+  }
+
+  .task-scope {
+    color: var(--smrt-color-on-surface-variant);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: 13px;
+    gap: 8px;
+    margin: 0;
   }
 
   .opportunity-page {
