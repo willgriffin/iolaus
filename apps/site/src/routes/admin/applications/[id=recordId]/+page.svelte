@@ -79,6 +79,18 @@ function value(record: RecordLike | null | undefined, key: string): string {
   return JSON.stringify(raw);
 }
 
+/** A stored `YYYY-MM-DD` day, shown as that calendar day in any time zone. */
+function dayLabel(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat('en', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+    year: 'numeric',
+  }).format(date);
+}
+
 function dateValue(record: RecordLike, key: string): string {
   const text = value(record, key);
   if (!text) return '';
@@ -195,6 +207,16 @@ const wasSubmitted = $derived(Boolean(value(data.application, 'submittedAt')));
 // What can be recorded next for an application that has been sent: the same
 // list the server checks.
 const outcomeOptions = $derived(applicationOutcomeOptions(applicationStatus));
+// Outcomes already recorded, newest first, with the day and note each was
+// given.
+const recordedOutcomes = $derived(
+  (data.outcomes ?? []) as {
+    label: string;
+    note: string;
+    occurredOn: string;
+    status: string;
+  }[],
+);
 let chosenOutcome = $state('');
 let outcomeRefused = $state('');
 const chosenOutcomeOption = $derived(
@@ -916,6 +938,27 @@ $effect(() => {
           </div>
         {/if}
       </dl>
+    </section>
+  {/if}
+
+  {#if recordedOutcomes.length > 0}
+    <section class="submission-summary" aria-label="Recorded outcomes">
+      <h2><span>What happened next</span></h2>
+      <ol class="outcome-history">
+        {#each recordedOutcomes as outcome}
+          <li>
+            <p>
+              <strong>{outcome.label}</strong>
+              {#if outcome.occurredOn}
+                <time datetime={outcome.occurredOn}>{dayLabel(outcome.occurredOn)}</time>
+              {/if}
+            </p>
+            {#if outcome.note}
+              <p class="outcome-note">{outcome.note}</p>
+            {/if}
+          </li>
+        {/each}
+      </ol>
     </section>
   {/if}
   </aside>
@@ -1696,6 +1739,28 @@ $effect(() => {
 
   .review-facts dd.own-notes {
     overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
+  .outcome-history {
+    display: grid;
+    gap: 0.6rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .outcome-history p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .outcome-history time {
+    color: var(--smrt-color-on-surface-variant);
+    margin-left: 0.4rem;
+  }
+
+  .outcome-history .outcome-note {
     white-space: pre-line;
   }
 
