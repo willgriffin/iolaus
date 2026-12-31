@@ -29,6 +29,10 @@ import {
   IOLAUS_APPLICATION_ID,
   resolveIolausLocalRuntimePaths,
 } from './runtime-paths.js';
+import {
+  type RuntimeReadinessReport,
+  reportRuntimeReadiness,
+} from './runtime-readiness';
 
 const sourceRoot = getIolausSourceRoot();
 const loadedConfig = await loadConfig({
@@ -156,26 +160,6 @@ let deployedRuntimePromise:
   | ReturnType<typeof initializeDeployedApplicationRuntime>
   | undefined;
 
-async function withinReadinessBudget<T>(
-  work: Promise<T>,
-  timeoutMs: number,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('runtime_readiness_timed_out')),
-          timeoutMs,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 /** Fail-closed startup gate for every deployed web process. */
 export async function ensureApplicationRuntimeReady(): Promise<void> {
   const releaseProtocol = releaseDeploymentProtocolEnabled();
@@ -289,21 +273,23 @@ export async function ensureApplicationRuntimeReady(): Promise<void> {
 export async function checkApplicationRuntimeReadiness(
   timeoutMs = 5_000,
 ): Promise<boolean> {
-  try {
-    await withinReadinessBudget(ensureApplicationRuntimeReady(), timeoutMs);
-    if (applicationRuntime.profile === 'local') return true;
-    const runtime = deployedRuntimePromise
-      ? await deployedRuntimePromise
-      : undefined;
-    if (!runtime) return false;
-    const readiness = await withinReadinessBudget(
-      runtime.readiness(),
-      timeoutMs,
-    );
-    return readiness.status === 'ready';
-  } catch {
-    return false;
-  }
+  return (await inspectApplicationRuntimeReadiness(timeoutMs)).ready;
+}
+
+/**
+ * The readiness check with each step timed, so a failed check can say which
+ * step was slow. Same steps, limits and answer as the boolean check.
+ */
+export async function inspectApplicationRuntimeReadiness(
+  timeoutMs = 5_000,
+): Promise<RuntimeReadinessReport> {
+  return await reportRuntimeReadiness({
+    local: applicationRuntime.profile === 'local',
+    runtime: async () =>
+      deployedRuntimePromise ? await deployedRuntimePromise : undefined,
+    start: ensureApplicationRuntimeReady,
+    timeoutMs,
+  });
 }
 
 /** Local onboarding runtime. Deployed authentication belongs to its provider. */
