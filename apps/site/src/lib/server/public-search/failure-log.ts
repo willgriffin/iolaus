@@ -104,6 +104,44 @@ export function logPublicCatalogFailure(
   }
 }
 
+const LIMIT = /^[a-z_]{1,40}$/;
+
+/**
+ * Logs that the public catalog refused a request with 429, and which limit
+ * refused it. One line per surface and limit per minute; repeats in between
+ * are counted, not printed. The line holds no address, query or user detail.
+ */
+export function logPublicCatalogRefusal(
+  where: 'api' | 'page',
+  error: unknown,
+  now: number = Date.now(),
+  log: (line: string) => void = console.warn,
+): void {
+  try {
+    const named = (error as { limit?: unknown } | null)?.limit;
+    const limit =
+      typeof named === 'string' && LIMIT.test(named) ? named : 'unknown';
+    const signature = `refused|${where}|${limit}`;
+    const previous = lastLogged.get(signature);
+    if (previous && now - previous.at < WINDOW_MS) {
+      previous.suppressed += 1;
+      return;
+    }
+    if (!previous && lastLogged.size >= MAX_SIGNATURES) lastLogged.clear();
+    lastLogged.set(signature, { at: now, suppressed: 0 });
+    log(
+      JSON.stringify({
+        event: 'public_catalog.refused',
+        where,
+        limit,
+        repeatsSinceLastLine: previous?.suppressed ?? 0,
+      }),
+    );
+  } catch {
+    // Logging must never change the answer.
+  }
+}
+
 /** Test seam: forget what was logged. */
 export function resetPublicCatalogFailureLog(): void {
   lastLogged.clear();

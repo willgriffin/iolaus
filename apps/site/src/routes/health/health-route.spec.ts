@@ -8,7 +8,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/server/application-runtime', () => ({
-  checkApplicationRuntimeReadiness: mocks.checkApplicationRuntimeReadiness,
+  // The route reads the timed report; these cases only vary whether it passed.
+  inspectApplicationRuntimeReadiness: async () => {
+    const ready = await mocks.checkApplicationRuntimeReadiness();
+    return {
+      notReady: [],
+      probeMs: ready ? 2 : 5_000,
+      ready,
+      reason: ready ? 'ready' : 'probe_timed_out',
+      startMs: 1,
+    };
+  },
 }));
 
 vi.mock('$lib/server/resume-prime', () => ({
@@ -70,9 +80,38 @@ describe('health route', () => {
 
     expect(response.status).toBe(503);
     expect(mocks.startPublishedResumePrime).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toMatchObject({
+    // The answer is unchanged: no step, timing or reason reaches the body.
+    await expect(response.json()).resolves.toEqual({
       ok: false,
+      resume: 'ready',
       runtime: 'unavailable',
+      service: expect.any(String),
+    });
+  });
+
+  it('logs why it was not ready, naming the slow step, and stays quiet when ready', async () => {
+    const { resetHealthLog } = await import('$lib/server/health-log');
+    resetHealthLog();
+    const warned: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((line) => {
+      warned.push(String(line));
+    });
+    mocks.isPublishedResumePrimeSettled.mockReturnValue(true);
+
+    await health();
+    expect(warned).toEqual([]);
+
+    mocks.checkApplicationRuntimeReadiness.mockResolvedValue(false);
+    await health();
+    await health();
+    warn.mockRestore();
+
+    expect(warned).toHaveLength(1);
+    expect(JSON.parse(warned[0])).toMatchObject({
+      event: 'health.not_ready',
+      probeMs: 5_000,
+      reason: 'probe_timed_out',
+      startMs: 1,
     });
   });
 

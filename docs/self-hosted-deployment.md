@@ -457,12 +457,42 @@ codes they carry. `messageCodes` holds up to four codes that a message names as
 from a message is logged, because driver messages can carry hosts, user names
 and connection strings. The same cause is printed at
 most once a minute; `repeatsSinceLastLine` counts the failures in between.
-Refused and rate-limited requests (`4xx`) are not logged.
+A page or JSON API request refused with `429` is logged as its own line, naming the surface and
+the limit that refused it (`shared_budget`, `request_guard` or
+`location_lookup`), at most once a minute per surface and limit:
+
+```json
+{"event":"public_catalog.refused","where":"page","limit":"shared_budget","repeatsSinceLastLine":0}
+```
+
+It holds no address, query or user detail. Other `4xx` answers are not logged.
+A signed-in visitor does not spend the shared anonymous budget when opening a
+catalog page. The JSON API, the sitemap and the MCP app always do, and so do
+"load more" and the filter counts on the search page, so those can still be
+refused for a signed-in visitor.
 
 If the catalog's read connection verifies the database certificate against a
 pinned CA file, that file has to be replaced when the database's CA rotates,
 and the web process restarted so new connections load it. An expired or
 replaced CA shows up here as a certificate code.
+
+## Health check failures
+
+`/health` answers `503` when the runtime readiness check does not pass within
+its limit or the resume cache prime has not settled. The reason is written as
+one JSON line, at most once a minute per reason:
+
+```json
+{"event":"health.not_ready","reason":"probe_timed_out","totalMs":5003,"startMs":3,"probeMs":5000,"notReady":[],"repeatsSinceLastLine":0}
+```
+
+`reason` is `start_timed_out` or `start_failed` (making sure the runtime has
+started), `not_started`, `probe_timed_out` or `probe_failed` (probing the
+dependencies), `not_ready` (the probe answered, with the components that are
+not ready in `notReady`), or `prime_not_settled`. `startMs` and `probeMs` are
+how long each step took; `probeMs` is `null` when the probe was not reached.
+The line holds no host, connection string or error text. The response and the
+limits are unchanged.
 
 ## Opportunity page timing
 

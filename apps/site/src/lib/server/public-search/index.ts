@@ -62,10 +62,17 @@ const listColumns = [
   'compensation_json',
   'countries_json',
 ].join(',');
+/** Which limit refused a request; named in the refusal log line only. */
+export type PublicCatalogLimit =
+  | 'location_lookup'
+  | 'request_guard'
+  | 'shared_budget';
+
 export class PublicSearchError extends Error {
   constructor(
     public status: number,
     message: string,
+    public limit?: PublicCatalogLimit,
   ) {
     super(message);
   }
@@ -830,6 +837,7 @@ export async function consumePublicSearchBudget(cost = 1) {
     throw new PublicSearchError(
       429,
       'Public query budget exceeded. Retry in one minute.',
+      'shared_budget',
     );
   return remaining - 1;
 }

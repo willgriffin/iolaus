@@ -10,6 +10,7 @@ vi.mock('./index.js', () => ({
     constructor(
       public status: number,
       message: string,
+      public limit?: string,
     ) {
       super(message);
     }
@@ -19,6 +20,7 @@ vi.mock('./index.js', () => ({
 import {
   describePublicCatalogFailure,
   logPublicCatalogFailure,
+  logPublicCatalogRefusal,
   resetPublicCatalogFailureLog,
 } from './failure-log.js';
 import { publicResponse } from './http.js';
@@ -40,7 +42,9 @@ function driverFailure() {
 }
 
 let logged: string[];
+let warned: string[];
 let consoleError: ReturnType<typeof vi.spyOn>;
+let consoleWarn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   process.env.IOLAUS_PUBLIC_SEARCH_ENABLED = 'true';
@@ -54,8 +58,17 @@ beforeEach(() => {
       logged.push(String(line));
     });
 });
+beforeEach(() => {
+  warned = [];
+  consoleWarn = vi
+    .spyOn(console, 'warn')
+    .mockImplementation((line: unknown) => {
+      warned.push(String(line));
+    });
+});
 afterEach(() => {
   consoleError.mockRestore();
+  consoleWarn.mockRestore();
 });
 
 describe('describePublicCatalogFailure', () => {
@@ -209,13 +222,129 @@ describe('public catalog error paths', () => {
     });
   });
 
-  it('stays quiet when the budget is simply spent', async () => {
-    mocks.budget.mockRejectedValue(new PublicSearchError(429, 'Retry later.'));
+  it('names the limit when the budget is simply spent, as a refusal and not a failure', async () => {
+    mocks.budget.mockRejectedValue(
+      new PublicSearchError(429, 'Retry later.', 'shared_budget'),
+    );
 
-    await expect(preparePublicPage(vi.fn())).rejects.toMatchObject({
-      status: 429,
-    });
+    for (let attempt = 0; attempt < 3; attempt += 1)
+      await expect(preparePublicPage(vi.fn())).rejects.toMatchObject({
+        status: 429,
+      });
 
     expect(logged).toEqual([]);
+    // One line for the minute, whatever the number of refusals.
+    expect(warned.map((line) => JSON.parse(line))).toEqual([
+      {
+        event: 'public_catalog.refused',
+        limit: 'shared_budget',
+        repeatsSinceLastLine: 0,
+        where: 'page',
+      },
+    ]);
+  });
+
+  it('names the request guard when the API refuses on its own count', async () => {
+    // The guard counts by the minute: hold the clock inside one.
+    vi.useFakeTimers({ now: Date.now() + 3_600_000, toFake: ['Date'] });
+    let last = new Response();
+    try {
+      for (let request = 0; request < 62; request += 1)
+        last = await publicResponse(
+          new Request('https://example.test/?q=private+words'),
+          1,
+          () => ({}),
+        );
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(last.status).toBe(429);
+    expect(warned).toHaveLength(1);
+    expect(JSON.parse(warned[0])).toMatchObject({
+      limit: 'request_guard',
+      where: 'api',
+    });
+    // No address, query or user detail.
+    expect(warned[0]).not.toMatch(/example\.test|private/);
+  });
+});
+
+describe('logPublicCatalogRefusal', () => {
+  it('prints one line per surface and limit per minute and counts the repeats', () => {
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const spent = new PublicSearchError(429, 'x', 'shared_budget');
+
+    logPublicCatalogRefusal('page', spent, 1_000, log);
+    logPublicCatalogRefusal('page', spent, 2_000, log);
+    logPublicCatalogRefusal('api', spent, 3_000, log);
+    logPublicCatalogRefusal('page', spent, 62_000, log);
+
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ repeatsSinceLastLine: 0, where: 'page' }),
+      expect.objectContaining({ repeatsSinceLastLine: 0, where: 'api' }),
+      expect.objectContaining({ repeatsSinceLastLine: 1, where: 'page' }),
+    ]);
+  });
+
+  it('writes only a plain limit name, never text from the error', () => {
+    const lines: string[] = [];
+    for (const limit of [undefined, 'has spaces and detail', 42])
+      logPublicCatalogRefusal(
+        'api',
+        Object.assign(new Error('secret detail'), { limit }),
+        1_000,
+        (line) => lines.push(line),
+      );
+
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0])).toMatchObject({ limit: 'unknown' });
+    expect(lines[0]).not.toMatch(/secret|detail/);
+  });
+});
+
+describe('a signed-in visitor on a public page (#467)', () => {
+  const signedIn = {
+    user: { id: 'user-1' },
+    workspaceSubject: { userId: 'user-1' },
+  };
+
+  it('does not spend the anonymous budget, so an empty budget does not refuse them', async () => {
+    mocks.budget.mockRejectedValue(
+      new PublicSearchError(429, 'Retry later.', 'shared_budget'),
+    );
+    const setHeaders = vi.fn();
+
+    await expect(
+      preparePublicPage(setHeaders, 3, signedIn),
+    ).resolves.toBeUndefined();
+
+    expect(mocks.budget).not.toHaveBeenCalled();
+    expect(setHeaders).toHaveBeenCalledWith({
+      'cache-control': 'private, no-store',
+    });
+    expect(warned).toEqual([]);
+  });
+
+  it.each([
+    ['no session', undefined],
+    ['an empty session', {}],
+    // An expired or invalid cookie leaves no verified user or workspace.
+    ['a user without a workspace', { user: { id: 'user-1' } }],
+    ['a workspace without a user', { workspaceSubject: { userId: 'user-1' } }],
+    ['cleared values', { user: null, workspaceSubject: null }],
+  ])('counts %s as anonymous', async (_name, locals) => {
+    await preparePublicPage(vi.fn(), 3, locals);
+
+    expect(mocks.budget).toHaveBeenCalledWith(3);
+  });
+
+  it('still answers not found for a signed-in visitor when the catalog is off', async () => {
+    process.env.IOLAUS_PUBLIC_SEARCH_ENABLED = 'false';
+
+    await expect(preparePublicPage(vi.fn(), 3, signedIn)).rejects.toMatchObject(
+      { status: 404 },
+    );
   });
 });
