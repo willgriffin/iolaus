@@ -266,19 +266,10 @@ export async function ensureApplicationRuntimeReady(): Promise<void> {
 }
 
 /**
- * Bounded deployed dependency probe for the readiness endpoint. Liveness must
+ * Bounded deployed dependency probe for the readiness endpoint, with each
+ * step timed so a failed check can say which step was slow. Liveness must
  * not call this: a temporary provider outage should drain a replica, not kill
  * it and amplify the failure with a restart loop.
- */
-export async function checkApplicationRuntimeReadiness(
-  timeoutMs = 5_000,
-): Promise<boolean> {
-  return (await inspectApplicationRuntimeReadiness(timeoutMs)).ready;
-}
-
-/**
- * The readiness check with each step timed, so a failed check can say which
- * step was slow. Same steps, limits and answer as the boolean check.
  */
 export async function inspectApplicationRuntimeReadiness(
   timeoutMs = 5_000,

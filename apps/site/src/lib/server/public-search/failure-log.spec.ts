@@ -245,13 +245,19 @@ describe('public catalog error paths', () => {
   });
 
   it('names the request guard when the API refuses on its own count', async () => {
+    // The guard counts by the minute: hold the clock inside one.
+    vi.useFakeTimers({ now: Date.now() + 3_600_000, toFake: ['Date'] });
     let last = new Response();
-    for (let request = 0; request < 62; request += 1)
-      last = await publicResponse(
-        new Request('https://example.test/?q=private+words'),
-        1,
-        () => ({}),
-      );
+    try {
+      for (let request = 0; request < 62; request += 1)
+        last = await publicResponse(
+          new Request('https://example.test/?q=private+words'),
+          1,
+          () => ({}),
+        );
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(last.status).toBe(429);
     expect(warned).toHaveLength(1);

@@ -457,7 +457,7 @@ codes they carry. `messageCodes` holds up to four codes that a message names as
 from a message is logged, because driver messages can carry hosts, user names
 and connection strings. The same cause is printed at
 most once a minute; `repeatsSinceLastLine` counts the failures in between.
-A request refused with `429` is logged as its own line, naming the surface and
+A page or JSON API request refused with `429` is logged as its own line, naming the surface and
 the limit that refused it (`shared_budget`, `request_guard` or
 `location_lookup`), at most once a minute per surface and limit:
 
@@ -466,8 +466,15 @@ the limit that refused it (`shared_budget`, `request_guard` or
 ```
 
 It holds no address, query or user detail. Other `4xx` answers are not logged.
-A signed-in visitor does not spend the shared anonymous budget on the catalog
-pages; the JSON API, the sitemap and the MCP app always do.
+A signed-in visitor does not spend the shared anonymous budget when opening a
+catalog page. The JSON API, the sitemap and the MCP app always do, and so do
+"load more" and the filter counts on the search page, so those can still be
+refused for a signed-in visitor.
+
+If the catalog's read connection verifies the database certificate against a
+pinned CA file, that file has to be replaced when the database's CA rotates,
+and the web process restarted so new connections load it. An expired or
+replaced CA shows up here as a certificate code.
 
 ## Health check failures
 
@@ -486,11 +493,6 @@ not ready in `notReady`), or `prime_not_settled`. `startMs` and `probeMs` are
 how long each step took; `probeMs` is `null` when the probe was not reached.
 The line holds no host, connection string or error text. The response and the
 limits are unchanged.
-
-If the catalog's read connection verifies the database certificate against a
-pinned CA file, that file has to be replaced when the database's CA rotates,
-and the web process restarted so new connections load it. An expired or
-replaced CA shows up here as a certificate code.
 
 ## Opportunity page timing
 
