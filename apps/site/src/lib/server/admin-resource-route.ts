@@ -1,5 +1,5 @@
 import type { User } from '@happyvertical/smrt-users';
-import { error } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import type { AdminListPagination } from '$lib/admin/pagination';
 import {
   createAdminListPagination,
@@ -23,6 +23,7 @@ import {
 } from '$lib/opportunity-filters';
 import { opportunityPostingSupport } from '$lib/opportunity-posting-support';
 import { candidateSkillTermsFromData } from '$lib/skill-matching';
+import { detectUrlIntake } from '$lib/url-intake';
 import type { AdminRecord } from './admin-data';
 import {
   countAdminResourceRecords,
@@ -53,6 +54,7 @@ import {
   archiveApplicationForCleanup,
   ensureCompanyResearch,
   processRecommendationTask,
+  recordSentApplication,
   syncRecommendedOpportunityDecisionTasks,
 } from './application-workflow';
 import { runBoundedReads } from './bounded-reads.js';
@@ -2205,6 +2207,124 @@ export async function acceptOpportunityAction(
       return applicationId
         ? { ...result, applicationId, message: 'Application started.' }
         : result;
+    },
+  );
+}
+
+const recordSentApplicationOperations: AdminOperation[] = [
+  workspaceWorkflowOperation('application.review'),
+  workspaceWorkflowOperation('task.sync'),
+  workspaceWorkflowOperation('audit.record'),
+  // The same catalog rights the posting import asks for, plus the employer
+  // row a posting that cannot be read is given from what was typed.
+  { action: 'create', collection: 'opportunities' },
+  { action: 'update', collection: 'opportunities' },
+  { action: 'create', collection: 'companies' },
+];
+
+export interface SentApplicationFormValues {
+  employer: string;
+  notes: string;
+  salary: string;
+  sentOn: string;
+  title: string;
+  url: string;
+}
+
+/** The typed fields of the "already sent" form, trimmed and bounded. */
+export function sentApplicationFormValues(
+  form: FormData,
+): SentApplicationFormValues {
+  const text = (name: string, max: number) =>
+    stringValue(form.get(name)).trim().slice(0, max);
+  return {
+    employer: text('employer', 200),
+    notes: text('notes', 4000),
+    salary: text('salary', 200),
+    sentOn: text('sentOn', 10),
+    title: text('title', 300),
+    url: text('url', 2048),
+  };
+}
+
+/**
+ * Private notes for a sent application. The title and employer are kept as
+ * the owner typed them, because the opportunity row may be shared and keep
+ * its own. Pay is kept as typed text: no period is inferred.
+ */
+export function sentApplicationNotes(
+  values: SentApplicationFormValues,
+): string {
+  return [
+    [values.title, values.employer].filter(Boolean).join(' at ')
+      ? `Applied for: ${[values.title, values.employer].filter(Boolean).join(' at ')}`
+      : '',
+    values.salary ? `Pay as stated: ${values.salary}` : '',
+    values.notes,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * "Add one I already sent" (#454): records an application the owner sent on
+ * an employer's own site. No model call, no packet and nothing queued.
+ */
+export async function recordSentApplicationAction(
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const values = sentApplicationFormValues(await request.formData());
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const invalid = (message: string, field: keyof SentApplicationFormValues) =>
+    fail(400, { field, message, values });
+
+  let url = '';
+  try {
+    url = detectUrlIntake(values.url).url;
+  } catch (cause) {
+    return invalid(
+      cause instanceof Error ? cause.message : 'Enter a valid HTTPS URL.',
+      'url',
+    );
+  }
+  if (!values.title) return invalid('Enter the job title.', 'title');
+  if (!values.employer) return invalid('Enter the employer.', 'employer');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(values.sentOn)) {
+    return invalid('Enter the date you sent it.', 'sentOn');
+  }
+  // Noon UTC keeps the typed calendar day in every time zone.
+  const sentAt = new Date(`${values.sentOn}T12:00:00.000Z`);
+  if (Number.isNaN(sentAt.getTime())) {
+    return invalid('Enter the date you sent it.', 'sentOn');
+  }
+  if (sentAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+    return invalid('The date sent cannot be in the future.', 'sentOn');
+  }
+
+  return await runOwnerMutation(
+    locals,
+    'recordSentApplication',
+    recordSentApplicationOperations,
+    async (user) => {
+      if (!user) error(401, 'Sign in to record an application.');
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp.js'
+      );
+      const { opportunityId } = await ensureOpportunityForSentApplication(
+        { employer: values.employer, title: values.title, url },
+        user,
+      );
+      return await recordSentApplication({
+        applicationUrl: url,
+        notes: sentApplicationNotes(values),
+        opportunityId,
+        sentAt,
+        subject,
+        user,
+      });
     },
   );
 }

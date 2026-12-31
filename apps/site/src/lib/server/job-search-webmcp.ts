@@ -1020,6 +1020,127 @@ export async function importJobOpportunity(
   };
 }
 
+/**
+ * The opportunity for a posting the owner already applied to (#454).
+ *
+ * The normal import is tried first: it finds an existing row by URL or
+ * creates one and reads the posting. It runs no model and queues nothing.
+ * A posting that can no longer be read (closed, blocked, unreachable) makes
+ * the import fail and roll back, so the row is then found or created from
+ * what the owner typed, without any fetch. The typed employer is written
+ * only to a row created here, and the typed title only where a row has
+ * none: an existing row is shared catalog data and keeps its values.
+ */
+export async function ensureOpportunityForSentApplication(
+  input: { employer: string; title: string; url: string },
+  user: Actor,
+): Promise<{ created: boolean; fetched: boolean; opportunityId: string }> {
+  let found: {
+    created: boolean;
+    fetched: boolean;
+    opportunityId: string;
+  } | null = null;
+  try {
+    const imported = await importJobOpportunity(
+      { title: input.title, url: input.url },
+      user,
+    );
+    const opportunityId = stringValue(imported.opportunity.id);
+    if (opportunityId) {
+      found = { created: imported.created, fetched: true, opportunityId };
+    }
+  } catch {
+    // Fall through: save from what was typed.
+  }
+
+  return await withOpportunityImportLock(input.url, async () => {
+    const opportunities = await collection('Opportunity');
+    let result = found;
+    if (!result) {
+      let [opportunity] = await opportunities.list({
+        limit: 1,
+        where: { postingUrl: input.url },
+      });
+      if (!opportunity) {
+        [opportunity] = await opportunities.list({
+          limit: 1,
+          where: { canonicalUrl: input.url },
+        });
+      }
+      if (opportunity) {
+        return {
+          created: false,
+          fetched: false,
+          opportunityId: stringValue(opportunity.id),
+        };
+      }
+      const now = new Date();
+      opportunity = await opportunities.create({
+        canonicalUrl: input.url,
+        firstSeenAt: now,
+        freshness: 'unknown',
+        humanReviewStatus: 'needs_input',
+        lastSeenAt: now,
+        postingUrl: input.url,
+        status: 'found',
+        title: input.title,
+      });
+      await opportunity.save();
+      const opportunityId = stringValue(opportunity.id);
+      await recordAgentAudit({
+        application: { opportunityId },
+        database: opportunityImportDatabaseProxy,
+        input: { url: input.url },
+        output: { created: true, detailStatus: 'not_fetched', opportunityId },
+        runType: 'webmcp_import_opportunity',
+        status: 'completed',
+        user,
+      });
+      result = { created: true, fetched: false, opportunityId };
+    }
+    if (!result.created) return result;
+
+    // A row created here takes what the posting did not supply from what
+    // the owner typed.
+    const opportunity = await opportunities.get(result.opportunityId);
+    if (!opportunity) return result;
+    let changed = false;
+    if (!stringValue(opportunity.title) && input.title) {
+      opportunity.title = input.title;
+      changed = true;
+    }
+    if (!stringValue(opportunity.companyId) && input.employer) {
+      const companyId = await companyIdForTypedEmployer(input.employer);
+      if (companyId) {
+        opportunity.companyId = companyId;
+        changed = true;
+      }
+    }
+    if (changed) await opportunity.save();
+    return result;
+  });
+}
+
+async function companyIdForTypedEmployer(name: string): Promise<string> {
+  const { companyKeyFromName } = await import(
+    './opportunity-source-crawler.js'
+  );
+  const companyKey = companyKeyFromName(name);
+  if (!companyKey) return '';
+  const companies = await collection('Company');
+  const [existing] = await companies.list({ limit: 1, where: { companyKey } });
+  if (existing) return stringValue(existing.id);
+  const [named] = await companies.list({ limit: 1, where: { name } });
+  if (named) return stringValue(named.id);
+  const company = await companies.create({
+    companyKey,
+    name,
+    researchStatus: 'partial',
+  });
+  await company.save();
+  return stringValue(company.id);
+}
+
 export async function recordJobOpportunityDecision(
   input: Record<string, unknown>,
   user: Actor,

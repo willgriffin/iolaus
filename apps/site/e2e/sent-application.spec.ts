@@ -1,0 +1,83 @@
+import { test as base, expect } from '@playwright/test';
+import { attachRuntimeFailure } from './evidence.js';
+
+const test = base.extend({
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright fixture dependencies are destructured.
+  baseURL: async ({}, use) => {
+    if (!process.env.IOLAUS_E2E_ORIGIN) throw new Error('E2E origin missing');
+    await use(process.env.IOLAUS_E2E_ORIGIN);
+  },
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright fixture dependencies are destructured.
+  storageState: async ({}, use) => {
+    if (!process.env.IOLAUS_E2E_AUTH)
+      throw new Error('E2E owner session missing');
+    await use(process.env.IOLAUS_E2E_AUTH);
+  },
+});
+
+// biome-ignore lint/correctness/noEmptyPattern: Playwright fixture dependencies are destructured.
+test.afterEach(async ({}, testInfo) => await attachRuntimeFailure(testInfo));
+
+// An application sent on an employer's own site is recorded in one step
+// (#454). The posting below cannot be fetched (the name never resolves), so
+// this also covers saving from what was typed.
+test('an application already sent elsewhere is saved as submitted, once', async ({
+  page,
+}, testInfo) => {
+  const key = `${testInfo.project.name}-${testInfo.repeatEachIndex}-${Date.now()}`;
+  const url = `https://fictional-careers.example.invalid/jobs/${key}`;
+  const title = `Fictional widget tester ${key}`;
+
+  await page.goto('/admin/applications');
+  await page.getByRole('link', { name: 'Add one I already sent' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Add an application you already sent' }),
+  ).toBeVisible();
+  // The form fits the viewport.
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+
+  // A missing field is named and focused; what was typed stays.
+  await page.getByLabel('Link to the job posting').fill(`${url}?utm_source=x`);
+  await page.getByLabel('Employer').fill('Fictional Widgets Ltd');
+  await page.getByRole('button', { name: 'Save as submitted' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Enter the job title.');
+  await expect(page.getByLabel('Job title')).toBeFocused();
+  await expect(page.getByLabel('Employer')).toHaveValue(
+    'Fictional Widgets Ltd',
+  );
+
+  // Keyboard only from here.
+  await page.keyboard.type(title);
+  await page.getByLabel('Pay, as the posting states it').fill('Fictional 10');
+  await page.getByLabel('Notes').fill('Fictional note about this one.');
+  await page.getByLabel('Notes').press('Tab');
+  await page.keyboard.press('Enter');
+
+  await expect(page).toHaveURL(/\/admin\/applications\/(?!sent)[^/]+\/?$/);
+  const applicationUrl = page.url();
+  // The review page opens with no packet, shows the record, and offers
+  // nothing to approve.
+  await expect(
+    page.getByRole('region', { name: 'Submission record' }),
+  ).toBeVisible();
+  await expect(page.getByText('Fictional Widgets Ltd').first()).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Approve application' }),
+  ).toHaveCount(0);
+
+  // It is in the list, as submitted.
+  await page.goto('/admin/applications');
+  await expect(page.getByText(title).first()).toBeVisible();
+
+  // Sending the same posting again opens the first application.
+  await page.goto('/admin/applications/sent');
+  await page.getByLabel('Link to the job posting').fill(url);
+  await page.getByLabel('Job title').fill(`${title} again`);
+  await page.getByLabel('Employer').fill('Fictional Widgets Ltd');
+  await page.getByRole('button', { name: 'Save as submitted' }).click();
+  await expect(page).toHaveURL(applicationUrl);
+});

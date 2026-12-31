@@ -26,6 +26,18 @@ The app enforces this in application status transitions and task copy:
 - `submitted` requires submission method, timestamp, actor, evidence, and final
   application approval. Recording a completed submission never creates approval;
   it must already have been recorded by the dedicated final-approval action.
+- An application the owner already sent on an employer's own site is the one
+  exception to the final-approval rule. "Add one I already sent" on the
+  Applications list (`/admin/applications/sent`) takes the posting link, job
+  title, employer and date sent, with optional pay and notes. It finds or
+  creates the opportunity and leaves one application in `submitted`, dated as
+  typed, with the owner as actor and the posting link as evidence. It records
+  no final approval, so it grants no authority to send anything. It makes no
+  model call, prepares no packet and queues nothing; a posting that cannot be
+  read is saved from what was typed. If the owner already has an application
+  for the posting, that one opens instead. The typed title, employer and pay
+  are kept in the application's private notes. Final approval still gates
+  every move into `submitted` from another status.
 - Submission blocker tasks route CAPTCHA, 2FA, credential, missing answer, and
   judgment-call blockers back to Will.
 

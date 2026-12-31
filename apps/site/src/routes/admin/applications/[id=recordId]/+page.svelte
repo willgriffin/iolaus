@@ -438,7 +438,12 @@ $effect(() => {
             </p>
           {/if}
         </div>
-        {#if !canRecordSubmission}
+        {#if applicationStatus === 'submitted'}
+          <!-- Already sent: there is nothing left to approve. -->
+          <p class="decision-explainer">
+            This application has been submitted. Its record is below.
+          </p>
+        {:else if !canRecordSubmission}
           {#if missingRequiredQuestions.length > 0}
             <div class="decision-missing" id="decision-missing-answers" role="group" aria-label="Required answers missing">
               <p>Answer these before approving:</p>
