@@ -151,7 +151,7 @@ test('an application already sent elsewhere is saved as submitted, once', async 
     ),
   ).toBe(true);
   // The form does not go without the confirmation (the server refuses it
-  // too; that is covered by the action's own spec).
+  // too; that is covered by the service spec).
   await outcome.getByRole('button', { name: 'Record as rejected' }).click();
   expect(
     await confirm.evaluate((box: HTMLInputElement) => box.validity.valid),

@@ -4185,8 +4185,9 @@ describe('recordApplicationOutcome', () => {
 
   it('counts a line break in the note as one character, as the form does', async () => {
     seed();
+    // 500 characters as the form counts them, 501 as the browser sends them.
     const line = 'x'.repeat(249);
-    await call({ note: `${line}\r\n${line}`, occurredOn: '2026-06-10' });
+    await call({ note: `x${line}\r\n${line}`, occurredOn: '2026-06-10' });
     expect(application()).toMatchObject({ status: 'interviewing' });
   });
 
