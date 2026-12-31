@@ -15,6 +15,7 @@ import {
   publicSearchPageSchema,
   publicSearchResultsSchema,
 } from '$lib/public-opportunity-contract.js';
+import { shownPayPeriod } from '../../pay-period.js';
 import {
   canonicalSkillSlug,
   SKILL_CANONICAL_ALIASES,
@@ -155,7 +156,12 @@ export function projectPublicOpportunity(row: Row, detail = false) {
             currency: text(salary.currency),
             min: typeof salary.min === 'number' ? salary.min : null,
             max: typeof salary.max === 'number' ? salary.max : null,
-            period: text(salary.period),
+            // Every public page and public tool result reads pay from here.
+            period: shownPayPeriod({
+              max: typeof salary.max === 'number' ? salary.max : null,
+              min: typeof salary.min === 'number' ? salary.min : null,
+              period: text(salary.period),
+            }),
             equity: typeof salary.equity === 'boolean' ? salary.equity : null,
             source: 'posted',
           }

@@ -1,3 +1,4 @@
+import { shownPayPeriod } from './pay-period.js';
 import type { PublicOpportunity } from './public-opportunity-contract.js';
 
 export function opportunityLabel(value: string): string {
@@ -25,8 +26,9 @@ export function postedCompensation(
   } else if (valid(value.min)) range = `From ${format(value.min)}`;
   else if (valid(value.max)) range = `Up to ${format(value.max)}`;
   if (!range) return '';
-  const period = ['hour', 'day', 'week', 'month', 'year'].includes(value.period)
-    ? ` / ${value.period}`
+  const shown = shownPayPeriod(value);
+  const period = ['hour', 'day', 'week', 'month', 'year'].includes(shown)
+    ? ` / ${shown}`
     : '';
   return `${value.currency} ${range}${period}`;
 }

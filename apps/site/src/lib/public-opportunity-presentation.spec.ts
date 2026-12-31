@@ -26,7 +26,26 @@ describe('public listing details', () => {
     expect(postedCompensation({ ...pay, max: null })).toBe(
       'USD From 174,200 / year',
     );
-    expect(postedCompensation({ ...pay, min: 0, max: 0 })).toBe('USD 0 / year');
+    expect(postedCompensation({ ...pay, min: 0, max: 0 })).toBe('USD 0');
+  });
+  it('shows an amount too low to be a yearly salary with no period', () => {
+    expect(postedCompensation({ ...pay, min: 250, max: 750 })).toBe(
+      'USD 250–750',
+    );
+    expect(postedCompensation({ ...pay, min: 10, max: null })).toBe(
+      'USD From 10',
+    );
+    // The upper bound decides, and a real salary keeps its label.
+    expect(postedCompensation({ ...pay, min: 3000, max: 7500 })).toBe(
+      'USD 3,000–7,500 / year',
+    );
+    expect(postedCompensation({ ...pay, min: 18000, max: 24000 })).toBe(
+      'USD 18,000–24,000 / year',
+    );
+    // An hourly amount is never touched.
+    expect(
+      postedCompensation({ ...pay, min: 20, max: 40, period: 'hour' }),
+    ).toBe('USD 20–40 / hour');
   });
   it('does not invent compensation or show malformed ranges', () => {
     expect(postedCompensation(null)).toBe('');

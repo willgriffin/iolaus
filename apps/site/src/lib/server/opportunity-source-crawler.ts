@@ -3732,22 +3732,43 @@ function freelancerResolvedDetail(
     .map((job) => stringValue(job.name))
     .filter(Boolean)
     .join(', ');
-  const compNotes = project.type ? `Project type: ${project.type}` : '';
+  const budgetMin = numberValue(project.budget?.minimum);
+  const budgetMax = numberValue(project.budget?.maximum);
+  const currency = stringValue(project.currency?.code);
+  const budgetText = [budgetMin, budgetMax]
+    .filter((value) => value !== null)
+    .join(' - ');
+  const compNotes = [
+    budgetText ? `Budget: ${budgetText}${currency ? ` ${currency}` : ''}` : '',
+    project.type ? `Project type: ${project.type}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // A project budget is a price for the job, not a yearly salary: only an
+  // hourly project fills pay bounds (#434).
+  const hourly = stringValue(project.type).toLowerCase() === 'hourly';
   return {
     canonicalUrl: freelancerProjectUrl(project),
     compNotes,
-    currency: stringValue(project.currency?.code),
+    currency,
     descriptionRaw,
     employmentType: 'contract',
+    earlierPay: {
+      compNotes: project.type ? `Project type: ${project.type}` : '',
+      salaryMax: budgetMax,
+      salaryMin: budgetMin,
+    },
     externalId: stringValue(project.id),
+    ...(hourly && budgetMax !== null ? { hourlyMax: budgetMax } : {}),
+    ...(hourly && budgetMin !== null ? { hourlyMin: budgetMin } : {}),
     locationNotes: 'Remote',
     message: 'Loaded Freelancer project details from the public API.',
     postedAt: freelancerDateFromEpochSeconds(project.submitdate),
     provider: 'freelancer',
     qualifications: qualificationsFromDescription(descriptionRaw),
     requiredSkills: skills,
-    salaryMax: numberValue(project.budget?.maximum),
-    salaryMin: numberValue(project.budget?.minimum),
+    salaryMax: null,
+    salaryMin: null,
     status: 'resolved',
     title: displayTitle(project.title),
     workMode: 'remote',
@@ -7080,6 +7101,36 @@ export function sourceContentForCandidate(
     const value = stringValue(selected.value);
     return value ? knownEnumValue(value) || 'unknown' : '';
   };
+  // A row stored before #434 keeps a budget or an unlabelled amount in its
+  // yearly bounds. When the posting itself has not changed, that row keeps
+  // exactly what it holds, so reading the same posting again is not a change
+  // of content. Only postings stored from now on follow the new rule; a row
+  // whose amount or notes did change is rewritten under it.
+  const earlier = detail.earlierPay;
+  const sameAmount = (a: unknown, b: unknown) =>
+    (numberValue(a) ?? null) === (numberValue(b) ?? null);
+  const keepsEarlierPay =
+    Boolean(earlier) &&
+    (numberValue(existing.salaryMin) !== null ||
+      numberValue(existing.salaryMax) !== null) &&
+    sameAmount(existing.salaryMin, earlier?.salaryMin) &&
+    sameAmount(existing.salaryMax, earlier?.salaryMax) &&
+    stringValue(existing.compNotes).trim() ===
+      stringValue(earlier?.compNotes).trim();
+  if (keepsEarlierPay) {
+    return {
+      ...sourceContentForCandidate(
+        candidate,
+        { ...detail, earlierPay: undefined },
+        existing,
+      ),
+      compNotes: existing.compNotes,
+      hourlyMax: existing.hourlyMax ?? null,
+      hourlyMin: existing.hourlyMin ?? null,
+      salaryMax: existing.salaryMax ?? null,
+      salaryMin: existing.salaryMin ?? null,
+    };
+  }
   return {
     canonicalUrl: detail.canonicalUrl,
     compNotes: text('compNotes'),
