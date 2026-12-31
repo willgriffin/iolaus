@@ -3160,7 +3160,19 @@ export function validateSubmittedApplicationPayload(options: {
       'finalApprovedByUserId',
     ),
   };
-  if (!hasFinalApplicationApproval(approvalRecord)) {
+  // Final approval gates the move into `submitted`. A record that is already
+  // there got there through a dedicated action: the review-page recorder,
+  // which checked the approval, or `recordSentApplication()`, for an
+  // application the owner sent themself and that never had one (#454). Its
+  // other fields, such as notes, stay editable. A change that touches the
+  // approval fields themselves is still checked, so an approval cannot be
+  // stripped from a submitted record.
+  const leavesApprovalAlone =
+    toApplicationStatus(current.status) === 'submitted' &&
+    !['finalApprovalAt', 'finalApprovalKind', 'finalApprovedByUserId'].some(
+      (key) => Object.hasOwn(options.payload, key),
+    );
+  if (!leavesApprovalAlone && !hasFinalApplicationApproval(approvalRecord)) {
     return 'Submitted applications require final application approval.';
   }
 
@@ -3719,4 +3731,181 @@ export async function recordAgentAudit(options: {
   });
   await run.save();
   return jsonRecord(run);
+}
+
+export interface RecordSentApplicationOptions {
+  /** Where the application was sent: the posting the owner typed. */
+  applicationUrl: string;
+  /** Private notes, kept on the application only. */
+  notes?: string;
+  opportunityId: string;
+  /** When the owner sent it. */
+  sentAt: Date;
+  subject: WorkspaceSubject;
+  submissionMethod?: string;
+  user: Pick<User, 'id'>;
+}
+
+/**
+ * Record an application the owner already sent outside the app (#454).
+ *
+ * This is not `recordApplicationSubmission()`: that one attests that an
+ * approved packet went out and stamps the current time, so it demands final
+ * approval and matching materials. Here there is no packet and never was.
+ * The application is created directly in `submitted` with the date the owner
+ * gives, and carries no final-approval marker, which stays the only thing
+ * that authorizes sending on the owner's behalf.
+ *
+ * Nothing is fetched, generated or queued. It reuses the lifecycle lock, the
+ * private decision (so the posting is not offered again), the audit record
+ * and the task sync every submitted application gets.
+ *
+ * An application the owner already has for the posting is returned as it
+ * is, in whatever status, and nothing is written.
+ */
+export async function recordSentApplication(
+  options: RecordSentApplicationOptions,
+): Promise<{ applicationId: string; existing: boolean }> {
+  const subject = decisionSubject(options);
+  const userId = stringValue(options.user?.id);
+  if (!userId) {
+    error(400, 'Recording a sent application requires an authenticated user.');
+  }
+  const opportunityId = stringValue(options.opportunityId);
+  if (!opportunityId) error(400, 'Opportunity id is required.');
+  const sentAt = options.sentAt;
+  if (!(sentAt instanceof Date) || Number.isNaN(sentAt.getTime())) {
+    error(400, 'Enter the date the application was sent.');
+  }
+  if (sentAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+    error(400, 'The date sent cannot be in the future.');
+  }
+  const method = requireKnownValue(
+    stringValue(options.submissionMethod) || 'company_site',
+    submissionMethods,
+    'Invalid submission method.',
+  );
+  const applicationUrl = stringValue(options.applicationUrl);
+  if (!applicationUrl) error(400, 'Posting URL is required.');
+
+  const result = await withOpportunityLifecycleLock(
+    opportunityId,
+    async () =>
+      await runOpportunityLifecycleTransaction(async () => {
+        const opportunities = (await getCollection('Opportunity', {
+          db: decisionDatabase(),
+        })) as unknown as Collection;
+        const opportunity = await opportunities.get(opportunityId);
+        if (!opportunity) error(404, 'Opportunity not found.');
+
+        const [existing] = (await listPrivateRecords(
+          'Application',
+          subject,
+          {
+            limit: 1,
+            orderBy: 'updated_at DESC',
+            where: { opportunityId },
+          },
+          { db: decisionDatabase() },
+        )) as MutableRecord[];
+        if (existing) {
+          return { application: existing, existing: true };
+        }
+
+        const now = new Date();
+        const decision = (await createPrivateDecision({
+          database: decisionDatabase(),
+          decision: 'accept_to_apply',
+          newStatus: 'applied',
+          opportunityId,
+          previousStatus: stringValue(opportunity.status),
+          reason: 'Recorded an application already sent outside the app.',
+          subject,
+        })) as MutableRecord;
+        await decision.save();
+
+        const application = (await createPrivateRecord(
+          'Application',
+          subject,
+          {
+            accountStatus: 'none_needed',
+            applicationUrl,
+            applyMethod: 'company_site',
+            // The owner sent it themself: that is their approval. No
+            // final-approval kind, date or fingerprint is set.
+            approvedAt: sentAt,
+            approvedByUserId: userId,
+            decisionId: stringValue(decision.id),
+            notes: stringValue(options.notes),
+            opportunityId,
+            status: 'submitted',
+            submissionEvidenceUrl: applicationUrl,
+            submissionMethod: method,
+            submissionNotes: 'Sent outside the app and recorded afterwards.',
+            submittedAt: sentAt,
+            submittedByProfileId: subject.profileId,
+            submittedByRole: 'owner',
+            submittedByUserId: userId,
+          },
+          { db: decisionDatabase() },
+        )) as MutableRecord;
+        await application.save();
+
+        // The posting is answered: close any open review of it.
+        for (const task of await privateRecommendationTasks(
+          opportunityId,
+          subject,
+        )) {
+          if (isActiveTaskStatus(task.status)) {
+            await markTaskDone(task, now, { kanbanColumn: 'submitted' });
+          }
+        }
+        // Audited in the same transaction: no record without its audit.
+        await recordAgentAudit({
+          application,
+          database: decisionDatabase(),
+          input: {
+            action: 'record_sent_elsewhere',
+            submissionMethod: method,
+            submittedByRole: 'owner',
+          },
+          output: {
+            evidenceUrl: applicationUrl,
+            submittedAt: sentAt.toISOString(),
+          },
+          runType: 'application_submission',
+          status: 'succeeded',
+          user: options.user,
+        });
+        return { application, existing: false };
+      }),
+  );
+
+  // Runs after the commit and creates only what is missing, so a request
+  // repeated after this step failed repairs it. An application in any other
+  // status is left exactly as it is.
+  // status is left exactly as it is, and so is one that already has an
+  // after-submission task in any state: the owner may have finished or
+  // cancelled it, and it must not come back.
+  let needsSync = !result.existing;
+  if (
+    result.existing &&
+    normalizeApplicationStatus(result.application.status) === 'submitted'
+  ) {
+    const tasks = (await listPrivateRecords('Task', subject, {
+      limit: 200,
+      where: { applicationId: stringValue(result.application.id) },
+    })) as MutableRecord[];
+    needsSync = !tasks.some((task) =>
+      ['follow_up', 'check_status'].includes(stringValue(task.taskType)),
+    );
+  }
+  if (needsSync) {
+    await syncSubmittedOpportunityStatus(result.application);
+    await syncApplicationWorkflowTasks(result.application, subject);
+  }
+  return {
+    applicationId: stringValue(result.application.id),
+    existing: result.existing,
+  };
 }

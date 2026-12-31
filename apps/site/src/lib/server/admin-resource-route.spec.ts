@@ -44,6 +44,8 @@ const mocks = vi.hoisted(() => {
     processRecommendationTask: vi.fn(),
     requireAdminResource: vi.fn(),
     acceptOpportunityForApplication: vi.fn(),
+    ensureOpportunityForSentApplication: vi.fn(),
+    recordSentApplication: vi.fn(),
     bulkUpdateOpportunityReviews: vi.fn(),
     ensureCompanyResearch: vi.fn(),
     updateOpportunityReview: vi.fn(),
@@ -161,10 +163,16 @@ vi.mock('./opportunity-video-requirements-projection', () => ({
 
 vi.mock('./application-workflow', () => ({
   acceptOpportunityForApplication: mocks.acceptOpportunityForApplication,
+  recordSentApplication: mocks.recordSentApplication,
   ensureCompanyResearch: mocks.ensureCompanyResearch,
   processRecommendationTask: mocks.processRecommendationTask,
   syncRecommendedOpportunityDecisionTasks:
     mocks.syncRecommendedOpportunityDecisionTasks,
+}));
+
+vi.mock('./job-search-webmcp.js', () => ({
+  ensureOpportunityForSentApplication:
+    mocks.ensureOpportunityForSentApplication,
 }));
 
 vi.mock('./fact-workflow', () => ({
@@ -275,9 +283,13 @@ const ownerPermissions = [
     (collection) =>
       ['create', 'delete', 'read'].map((action) => `${collection}.${action}`),
   ),
+  'companies.create',
+  'opportunities.create',
+  'opportunities.update',
   'workflow.application.prepare',
   'workflow.application.review',
   'workflow.assessment.execute',
+  'workflow.audit.record',
   'workflow.profile.manage',
   'workflow.task.sync',
 ];
@@ -1103,6 +1115,120 @@ describe('admin-resource-route', () => {
     // idle machine, but past the 5s default under a loaded CI pool. Give it
     // headroom rather than letting a slow runner read as a failure.
   }, 30_000);
+
+  it('records an application already sent, owner-scoped, from the typed fields', async () => {
+    mocks.ensureOpportunityForSentApplication.mockReset();
+    mocks.ensureOpportunityForSentApplication.mockResolvedValue({
+      created: true,
+      fetched: false,
+      opportunityId: 'opp-9',
+    });
+    mocks.recordSentApplication.mockReset();
+    mocks.recordSentApplication.mockResolvedValue({
+      applicationId: 'app-9',
+      existing: false,
+    });
+    const { recordSentApplicationAction } = await import(
+      './admin-resource-route'
+    );
+    const fields = {
+      employer: ' Example Co ',
+      notes: 'A note.',
+      salary: '10 to 20',
+      sentOn: '2026-06-02',
+      title: 'Synthetic role',
+      url: 'https://careers.example.com/jobs/1?utm_source=feed&trackingId=abc&gclid=1#apply',
+    };
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+      'opportunities.create',
+      'opportunities.update',
+      'companies.create',
+    ]) {
+      await expect(
+        recordSentApplicationAction(
+          postForm('/admin/applications/sent', fields),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({ body: { message: 'Forbidden' }, status: 403 });
+    }
+    expect(mocks.ensureOpportunityForSentApplication).not.toHaveBeenCalled();
+    expect(mocks.recordSentApplication).not.toHaveBeenCalled();
+
+    const result = await recordSentApplicationAction(
+      postForm('/admin/applications/sent', fields),
+      ownerLocals(),
+    );
+
+    expect(result).toEqual({ applicationId: 'app-9', existing: false });
+    expect(mocks.ensureOpportunityForSentApplication).toHaveBeenCalledWith(
+      {
+        employer: 'Example Co',
+        pastedUrl: 'https://careers.example.com/jobs/1?trackingId=abc&gclid=1',
+        title: 'Synthetic role',
+        url: 'https://careers.example.com/jobs/1',
+      },
+      { id: 'user-1' },
+    );
+    expect(mocks.recordSentApplication).toHaveBeenCalledWith({
+      applicationUrl: 'https://careers.example.com/jobs/1',
+      notes:
+        'Applied for: Synthetic role at Example Co\nPay as stated: 10 to 20\nA note.',
+      opportunityId: 'opp-9',
+      sentAt: new Date('2026-06-02T12:00:00.000Z'),
+      subject: workspaceSubject,
+      user: { id: 'user-1' },
+    });
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: 'admin.recordSentApplication' }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it('returns the typed values with the field to fix, and writes nothing', async () => {
+    mocks.ensureOpportunityForSentApplication.mockReset();
+    mocks.recordSentApplication.mockReset();
+    const { recordSentApplicationAction } = await import(
+      './admin-resource-route'
+    );
+    const valid = {
+      employer: 'Example Co',
+      sentOn: '2026-06-02',
+      title: 'Synthetic role',
+      url: 'https://careers.example.com/jobs/1',
+    };
+
+    for (const [fields, field] of [
+      [{ ...valid, url: 'http://careers.example.com/jobs/1' }, 'url'],
+      [{ ...valid, url: 'https://localhost/jobs/1' }, 'url'],
+      [{ ...valid, url: 'https://careers.example.com/?token=abc' }, 'url'],
+      [
+        { ...valid, url: `https://careers.example.com/${'a'.repeat(2048)}` },
+        'url',
+      ],
+      [{ ...valid, title: ' ' }, 'title'],
+      [{ ...valid, employer: '' }, 'employer'],
+      [{ ...valid, sentOn: '02/06/2026' }, 'sentOn'],
+      [{ ...valid, sentOn: '2026-13-40' }, 'sentOn'],
+      [{ ...valid, sentOn: '2999-01-01' }, 'sentOn'],
+    ] as const) {
+      const result = await recordSentApplicationAction(
+        postForm('/admin/applications/sent', fields),
+        ownerLocals(),
+      );
+      expect(result, JSON.stringify(fields)).toMatchObject({
+        data: { field, values: { employer: fields.employer.trim() } },
+        status: 400,
+      });
+    }
+    expect(mocks.ensureOpportunityForSentApplication).not.toHaveBeenCalled();
+    expect(mocks.recordSentApplication).not.toHaveBeenCalled();
+  });
 
   it('refuses relation deletion before any lookup when the caller lacks read or delete authority', async () => {
     mocks.requireAdminResource.mockReturnValue({

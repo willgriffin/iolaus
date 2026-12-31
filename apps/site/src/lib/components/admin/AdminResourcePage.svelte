@@ -1293,6 +1293,7 @@ function taskMeta(record: AdminRecord): string {
       <AdminBackLink href={resourceParent.href} label={`Back to ${resourceParent.label}`} />
     {/if}
     {#if isApplicationResource}
+      <a class="resource-header-link" href="/admin/applications/sent">Add one I already sent</a>
       <button class="resource-header-action" class:active={applicationStatus !== 'active'} type="button" aria-label="Filters" title="Filters" aria-haspopup="dialog" onclick={openApplicationFilters}><SlidersHorizontal size={21} aria-hidden="true" /></button>
     {/if}
     {#if data.resource.slug === 'preferences'}

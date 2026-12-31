@@ -230,6 +230,11 @@ vi.mock('./application-workflow.js', () => ({
   recordExplicitOpportunityDecision: mocks.decision,
 }));
 
+vi.mock('./opportunity-source-crawler.js', () => ({
+  companyKeyFromName: (name: string) =>
+    name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+}));
+
 vi.mock('./opportunity-details.js', () => ({
   loadOpportunityDetails: mocks.details,
 }));
@@ -1368,6 +1373,160 @@ describe('job-search WebMCP service', () => {
       reuseExistingApplication: true,
       subject,
       user: { id: 'user-1' },
+    });
+  });
+  describe('ensureOpportunityForSentApplication', () => {
+    const typed = {
+      employer: 'Example Co',
+      title: 'Synthetic role',
+      url: 'https://careers.example.com/jobs/1',
+    };
+
+    beforeEach(() => {
+      mocks.collections.set('Company', collection());
+    });
+
+    it('saves from what was typed when the posting cannot be read', async () => {
+      mocks.validateUrl.mockRejectedValue(new Error('Host did not resolve.'));
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(typed, {
+        id: 'user-1',
+      });
+
+      const opportunities = mocks.collections.get('Opportunity')?.records;
+      expect(opportunities).toHaveLength(1);
+      expect(result).toEqual({
+        created: true,
+        fetched: false,
+        opportunityId: opportunities?.[0]?.id,
+      });
+      const [company] = mocks.collections.get('Company')?.records ?? [];
+      expect(company).toMatchObject({ name: 'Example Co' });
+      expect(opportunities?.[0]).toMatchObject({
+        canonicalUrl: typed.url,
+        companyId: company.id,
+        postingUrl: typed.url,
+        status: 'found',
+        title: 'Synthetic role',
+      });
+      expect(mocks.details).not.toHaveBeenCalled();
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    });
+
+    it('reuses a row it cannot read again and leaves it as it is', async () => {
+      mocks.validateUrl.mockRejectedValue(new Error('Host did not resolve.'));
+      mocks.collections.set(
+        'Opportunity',
+        collection([
+          record({
+            id: 'opp-known',
+            postingUrl: typed.url,
+            status: 'archived',
+            title: 'Catalog title',
+          }),
+        ]),
+      );
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(typed, {
+        id: 'user-1',
+      });
+
+      expect(result).toEqual({
+        created: false,
+        fetched: false,
+        opportunityId: 'opp-known',
+      });
+      const [known] = mocks.collections.get('Opportunity')?.records ?? [];
+      expect(known).toMatchObject({
+        status: 'archived',
+        title: 'Catalog title',
+      });
+      expect(known.save).not.toHaveBeenCalled();
+      expect(mocks.collections.get('Company')?.records).toEqual([]);
+    });
+
+    it('never replaces the values of a row the import found', async () => {
+      mocks.collections.set(
+        'Opportunity',
+        collection([
+          record({
+            descriptionRaw: 'Catalog description.',
+            id: 'opp-known',
+            postingUrl: typed.url,
+            status: 'found',
+            title: 'Catalog title',
+          }),
+        ]),
+      );
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(typed, {
+        id: 'user-1',
+      });
+
+      expect(result).toEqual({
+        created: false,
+        fetched: true,
+        opportunityId: 'opp-known',
+      });
+      const [known] = mocks.collections.get('Opportunity')?.records ?? [];
+      expect(known.title).toBe('Catalog title');
+      expect(known.companyId ?? '').toBe('');
+      expect(known.save).not.toHaveBeenCalled();
+      expect(mocks.details).not.toHaveBeenCalled();
+      expect(mocks.collections.get('Company')?.records).toEqual([]);
+    });
+
+    it('reuses a row stored under the link exactly as it was pasted', async () => {
+      const pastedUrl = `${typed.url}?gclid=abc`;
+      mocks.collections.set(
+        'Opportunity',
+        collection([
+          record({ id: 'opp-pasted', postingUrl: pastedUrl, status: 'found' }),
+        ]),
+      );
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(
+        { ...typed, pastedUrl },
+        { id: 'user-1' },
+      );
+
+      expect(result).toEqual({
+        created: false,
+        fetched: false,
+        opportunityId: 'opp-pasted',
+      });
+      expect(mocks.collections.get('Opportunity')?.records).toHaveLength(1);
+      expect(mocks.details).not.toHaveBeenCalled();
+    });
+
+    it('fills in the employer on a row the import just created', async () => {
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(typed, {
+        id: 'user-1',
+      });
+
+      expect(result).toMatchObject({ created: true, fetched: true });
+      const [created] = mocks.collections.get('Opportunity')?.records ?? [];
+      const [company] = mocks.collections.get('Company')?.records ?? [];
+      expect(created).toMatchObject({
+        companyId: company.id,
+        title: 'Synthetic role',
+      });
     });
   });
 });

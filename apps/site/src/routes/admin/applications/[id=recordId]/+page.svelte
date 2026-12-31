@@ -208,6 +208,13 @@ let answersEditor = $state<ReturnType<typeof ApplicationAnswersEditor>>();
 // A decision is taken on what is stored. Send any answer still being edited
 // first, and stop if one could not be saved.
 let unsavedAnswerNotice = $state(false);
+// Set when "Add one I already sent" opened an application the owner already
+// had. Read in the browser only: the page also renders without a location.
+let alreadyHadNotice = $state(false);
+$effect(() => {
+  alreadyHadNotice =
+    new URLSearchParams(window.location.search).get('already') === '1';
+});
 const afterPendingAnswers: SubmitFunction = async ({ action, cancel }) => {
   unsavedAnswerNotice = false;
   // Every decision waits for answers still being saved. Only approval is
@@ -250,6 +257,12 @@ $effect(() => {
   <header class="review-header">
     <div>
       <h1>{applicationTitle}</h1>
+      {#if alreadyHadNotice}
+        <p class="decision-explainer" role="status">
+          You already have this application for that posting, so nothing new
+          was saved. Its status is {applicationStatus.replaceAll('_', ' ')}.
+        </p>
+      {/if}
     </div>
     <div class="header-actions">
       {#if canGeneratePacket && !data.preflight.requiresOverride}
@@ -438,7 +451,12 @@ $effect(() => {
             </p>
           {/if}
         </div>
-        {#if !canRecordSubmission}
+        {#if applicationStatus === 'submitted'}
+          <!-- Already sent: there is nothing left to approve. -->
+          <p class="decision-explainer">
+            This application has been submitted. Its record is below.
+          </p>
+        {:else if !canRecordSubmission}
           {#if missingRequiredQuestions.length > 0}
             <div class="decision-missing" id="decision-missing-answers" role="group" aria-label="Required answers missing">
               <p>Answer these before approving:</p>

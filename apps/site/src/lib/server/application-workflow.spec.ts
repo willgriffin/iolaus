@@ -16,6 +16,7 @@ import {
   recordApplicationSubmission,
   recordApplicationSubmissionBlocker,
   recordExplicitOpportunityDecision,
+  recordSentApplication,
   revokeReusableAnswerByLabelKey,
   routeApplicationToAnswerCollection,
   runWithFreshPostingPreflight,
@@ -3744,5 +3745,301 @@ describe('closeReviewTasksForArchivedOpportunities', () => {
     });
     expect(closed).toBe(0);
     expect(database.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('editing an application that is already submitted', () => {
+  const sentElsewhere = {
+    status: 'submitted',
+    submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+    submissionMethod: 'company_site',
+    submittedAt: new Date('2026-06-02T12:00:00.000Z'),
+    submittedByRole: 'owner',
+    submittedByUserId: 'user-1',
+  };
+
+  it('refuses to add or strip an approval on it', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: sentElsewhere,
+        payload: { finalApprovalKind: '' },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+  });
+
+  it('keeps its other fields editable without a final approval', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: sentElsewhere,
+        payload: { notes: 'Heard back.' },
+        user: { id: 'user-1' },
+      }),
+    ).toBeNull();
+  });
+
+  it('still requires final approval to move a record into submitted', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: { ...sentElsewhere, status: 'approved' },
+        payload: { status: 'submitted' },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+    expect(
+      validateSubmittedApplicationPayload({
+        payload: { ...sentElsewhere },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+  });
+});
+
+describe('recordSentApplication', () => {
+  const sentAt = new Date('2026-06-02T12:00:00.000Z');
+  const input = {
+    applicationUrl: 'https://careers.example.com/jobs/1',
+    notes: 'Applied for: Synthetic role at Example Co',
+    opportunityId: 'opp-1',
+    sentAt,
+    subject,
+    user: { id: 'user-1' },
+  };
+
+  beforeEach(() => {
+    mocks.collections.clear();
+    mocks.processOpportunityIntelligence.mockClear();
+    mocks.requireFreshPostingPreflight.mockClear();
+    mocks.collections.set('Application', collection());
+    mocks.collections.set('Decision', collection());
+    mocks.collections.set('AgentRun', collection());
+    mocks.collections.set(
+      'Task',
+      collection([
+        record({
+          id: 'review-1',
+          opportunityId: 'opp-1',
+          status: 'open',
+          taskType: 'review_recommendation',
+        }),
+      ]),
+    );
+    mocks.collections.set(
+      'Opportunity',
+      collection([record({ id: 'opp-1', status: 'found' })]),
+    );
+  });
+
+  it('leaves one submitted application dated when the owner sent it', async () => {
+    const result = await recordSentApplication(input);
+
+    const applications = mocks.collections.get('Application')?.records ?? [];
+    expect(applications).toHaveLength(1);
+    expect(result).toEqual({
+      applicationId: applications[0].id,
+      existing: false,
+    });
+    expect(applications[0]).toMatchObject({
+      ...applicationOwnership,
+      applicationUrl: input.applicationUrl,
+      approvedByUserId: 'user-1',
+      notes: input.notes,
+      opportunityId: 'opp-1',
+      status: 'submitted',
+      submissionEvidenceUrl: input.applicationUrl,
+      submissionMethod: 'company_site',
+      submittedAt: sentAt,
+      submittedByRole: 'owner',
+      submittedByUserId: 'user-1',
+    });
+    // Recording a past submission never grants authority to send anything.
+    expect(applications[0].finalApprovalKind ?? '').toBe('');
+    expect(applications[0].finalApprovalAt ?? null).toBeNull();
+
+    expect(mocks.collections.get('Decision')?.records).toEqual([
+      expect.objectContaining({
+        ...applicationOwnership,
+        decision: 'accept_to_apply',
+        opportunityId: 'opp-1',
+      }),
+    ]);
+    expect(mocks.collections.get('AgentRun')?.records).toEqual([
+      expect.objectContaining({
+        runType: 'application_submission',
+        status: 'succeeded',
+      }),
+    ]);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    expect(tasks.find((task) => task.id === 'review-1')).toMatchObject({
+      status: 'done',
+    });
+    // Nothing to prepare, review or send: only the after-submission tasks.
+    expect(
+      tasks.filter((task) => task.id !== 'review-1').map((t) => t.taskType),
+    ).toEqual(expect.arrayContaining(['follow_up', 'check_status']));
+    expect(
+      tasks.filter(
+        (task) =>
+          task.id !== 'review-1' &&
+          !['follow_up', 'check_status'].includes(String(task.taskType)),
+      ),
+    ).toEqual([]);
+    expect(
+      new Date(
+        String(tasks.find((task) => task.taskType === 'follow_up')?.dueAt),
+      ).toISOString(),
+    ).toBe('2026-06-09T12:00:00.000Z');
+  });
+
+  it('stays submitted when the posting is already closed or archived', async () => {
+    mocks.collections.set(
+      'Opportunity',
+      collection([
+        record({
+          archivedAt: new Date('2026-06-01T00:00:00.000Z'),
+          freshness: 'closed',
+          id: 'opp-1',
+          status: 'archived',
+        }),
+      ]),
+    );
+
+    await recordSentApplication(input);
+
+    const [application] = mocks.collections.get('Application')?.records ?? [];
+    expect(application).toMatchObject({ status: 'submitted' });
+    expect(application.archivedAt ?? null).toBeNull();
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    expect(
+      tasks
+        .filter((task) => task.applicationId === application.id)
+        .map((task) => task.status),
+    ).toEqual(['open', 'open']);
+  });
+
+  it('runs no posting check, analysis or planning', async () => {
+    await recordSentApplication(input);
+
+    expect(mocks.requireFreshPostingPreflight).not.toHaveBeenCalled();
+    expect(mocks.processOpportunityIntelligence).not.toHaveBeenCalled();
+  });
+
+  it('returns the application the owner already has, unchanged', async () => {
+    const existing = record({
+      id: 'app-existing',
+      opportunityId: 'opp-1',
+      status: 'draft',
+    });
+    mocks.collections.set('Application', collection([existing]));
+
+    const result = await recordSentApplication(input);
+
+    expect(result).toEqual({ applicationId: 'app-existing', existing: true });
+    expect(mocks.collections.get('Application')?.records).toHaveLength(1);
+    expect(existing).toMatchObject({ status: 'draft' });
+    expect(existing.save).not.toHaveBeenCalled();
+    expect(mocks.collections.get('Decision')?.records).toEqual([]);
+    expect(mocks.collections.get('AgentRun')?.records).toEqual([]);
+    // A draft the owner already had gets no tasks from this action.
+    expect(mocks.collections.get('Task')?.records).toHaveLength(1);
+  });
+
+  it('creates the after-submission tasks on a retry when the first attempt lost them', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    tasks.splice(
+      0,
+      tasks.length,
+      ...tasks.filter((task) => task.applicationId !== first.applicationId),
+    );
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks
+        .filter((task) => task.applicationId === first.applicationId)
+        .map((task) => task.taskType)
+        .sort(),
+    ).toEqual(['check_status', 'follow_up']);
+  });
+
+  it('does not bring back an after-submission task the owner finished', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    const own = tasks.filter(
+      (task) => task.applicationId === first.applicationId,
+    );
+    for (const task of own) task.status = 'done';
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks.filter((task) => task.applicationId === first.applicationId),
+    ).toHaveLength(own.length);
+  });
+
+  it('records a second request for the same posting only once', async () => {
+    const first = await recordSentApplication(input);
+    const second = await recordSentApplication(input);
+
+    expect(second).toEqual({
+      applicationId: first.applicationId,
+      existing: true,
+    });
+    expect(mocks.collections.get('Application')?.records).toHaveLength(1);
+  });
+
+  it("does not reuse another owner's application for the posting", async () => {
+    mocks.collections.set(
+      'Application',
+      collection([
+        record({
+          candidateProfileId: 'profile-2',
+          id: 'app-other',
+          opportunityId: 'opp-1',
+          ownerUserId: 'user-2',
+          status: 'submitted',
+        }),
+      ]),
+    );
+
+    const result = await recordSentApplication(input);
+
+    expect(result.existing).toBe(false);
+    expect(result.applicationId).not.toBe('app-other');
+  });
+
+  it('writes nothing when the audit record cannot be saved', async () => {
+    mocks.collections
+      .get('AgentRun')
+      ?.create.mockRejectedValueOnce(new Error('Audit storage unavailable.'));
+
+    await expect(recordSentApplication(input)).rejects.toThrow(
+      'Audit storage unavailable.',
+    );
+    expect(mocks.collections.get('Application')?.records).toEqual([]);
+    expect(mocks.collections.get('Decision')?.records).toEqual([]);
+  });
+
+  it('rejects a future date, a missing posting and a foreign actor', async () => {
+    await expectHttpError(
+      () =>
+        recordSentApplication({
+          ...input,
+          sentAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+        }),
+      'The date sent cannot be in the future.',
+    );
+    await expectHttpError(
+      () => recordSentApplication({ ...input, opportunityId: 'opp-missing' }),
+      'Opportunity not found.',
+      404,
+    );
+    await expectHttpError(
+      () => recordSentApplication({ ...input, user: { id: 'user-2' } }),
+      'Decision actor is outside the verified workspace.',
+      403,
+    );
+    expect(mocks.collections.get('Application')?.records).toEqual([]);
   });
 });
