@@ -1026,6 +1026,61 @@ describe('application review materials', () => {
     expect(applications.records[0]?.save).not.toHaveBeenCalled();
   });
 
+  it('refuses final approval while a required answer is missing', async () => {
+    const applications = collection([
+      record({
+        id: 'app-1',
+        opportunityId: '',
+        requiredAnswersJson: JSON.stringify({ q_one: 'Fictional answer' }),
+        requiredQuestionsJson: JSON.stringify({
+          ats: 'greenhouse',
+          boardToken: 'fictional',
+          fetchedAt: '2026-10-01T00:00:00.000Z',
+          jobId: '1',
+          questions: [
+            {
+              id: 'q_one',
+              label: 'Fictional first',
+              required: true,
+              type: 'input_text',
+            },
+            {
+              id: 'q_two',
+              label: 'Fictional second',
+              required: true,
+              type: 'input_text',
+            },
+            {
+              id: 'q_three',
+              label: 'Fictional optional',
+              required: false,
+              type: 'input_text',
+            },
+          ],
+        }),
+        status: 'awaiting_user',
+      }),
+    ]);
+    mocks.collections.set('Application', applications);
+    mocks.collections.set('ResumeAsset', collection());
+
+    const form = new FormData();
+    form.set('finalSubmissionIntent', 'final_submission');
+    await expectHttpError(
+      () =>
+        approveApplicationForSubmission(
+          'app-1',
+          new Request('http://localhost/admin/applications/app-1', {
+            body: form,
+            method: 'POST',
+          }),
+          { id: 'user-1' },
+        ),
+      'Final submission approval needs every required answer. Missing: Fictional second.',
+    );
+    expect(applications.records[0]).toMatchObject({ status: 'awaiting_user' });
+  });
+
   it('requires readable selected resume bytes before final approval', async () => {
     const applications = collection([
       record({

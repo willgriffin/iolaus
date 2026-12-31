@@ -103,16 +103,103 @@ describe('extractLeverQuestions', () => {
   it('reads one field per application-question block, incl. nested checkbox blocks', () => {
     expect(extractLeverQuestions(applyHtml())).toEqual([
       { id: 'resume', label: 'Resume/CV', required: true, type: 'resume' },
-      { id: 'name', label: 'Full name', required: true, type: 'text' },
-      { id: 'email', label: 'Email', required: true, type: 'text' },
+      {
+        control: 'text',
+        id: 'name',
+        label: 'Full name',
+        required: true,
+        type: 'text',
+      },
+      {
+        control: 'text',
+        id: 'email',
+        label: 'Email',
+        required: true,
+        type: 'text',
+      },
       // Nested <li class="column"> must not create extra questions.
       { id: 'pronouns', label: 'Pronouns', required: false, type: 'text' },
       {
+        control: 'text',
         id: 'surveysResponses[8dfb][responses][field0]',
         label: 'What is your age range?',
         required: true,
         type: 'text',
       },
+    ]);
+  });
+
+  it('reads a question’s control only from fields carrying its own name', () => {
+    const questions = extractLeverQuestions(
+      `<form><li class="application-question custom-question"><div class="application-label">Fictional last question</div><div class="application-field"><input type="text" name="cards[a][field0]" data-type="radio"></div></li></ul>
+        <input type="hidden" name="fictionalToken" value="x">
+        <label><input type="checkbox" name="consent[marketing]" value="1"></label>
+        <select name="fictionalRegion"><option value="a">Fictional a</option></select>
+      </form>`,
+    );
+    expect(questions).toEqual([
+      {
+        control: 'text',
+        id: 'cards[a][field0]',
+        label: 'Fictional last question',
+        required: false,
+        type: 'custom-question',
+      },
+    ]);
+  });
+
+  it('leaves a multiple select without a control', () => {
+    expect(
+      extractLeverQuestions(
+        '<form><li class="application-question"><div class="application-label">Fictional several</div><div class="application-field"><select name="q" multiple><option value="a">Fictional a</option></select></div></li></form>',
+      )?.[0],
+    ).toEqual({
+      id: 'q',
+      label: 'Fictional several',
+      required: false,
+      type: 'text',
+    });
+  });
+
+  it('records the input kind and the options of single-choice blocks', () => {
+    const block = (inner: string) =>
+      `<li class="application-question custom-question"><div class="application-label">Fictional question</div><div class="application-field">${inner}</div></li>`;
+    const questions = extractLeverQuestions(
+      `<form>${[
+        block(
+          '<ul><li><label><input type="radio" name="cards[a][field0]" value="Yes"><span>Yes</span></label></li><li><label><input type="radio" name="cards[a][field0]" value="No"><span>No</span></label></li></ul>',
+        ),
+        block(
+          '<select name="cards[a][field1]"><option value="">Select…</option><option value="Fictional one">Fictional one</option><option value="Fictional &amp; two">Fictional &amp; two</option></select>',
+        ),
+        block('<textarea name="cards[a][field2]"></textarea>'),
+        block('<input type="email" name="cards[a][field3]">'),
+        block(
+          '<ul><li><label><input type="checkbox" name="cards[a][field4]" value="One"></label></li></ul>',
+        ),
+      ].join('')}</form>`,
+    );
+    expect(
+      (questions ?? []).map(({ control, options }) => ({ control, options })),
+    ).toEqual([
+      {
+        control: 'choice',
+        options: [
+          { label: 'Yes', value: 'Yes' },
+          { label: 'No', value: 'No' },
+        ],
+      },
+      {
+        control: 'choice',
+        options: [
+          { label: 'Fictional one', value: 'Fictional one' },
+          { label: 'Fictional & two', value: 'Fictional & two' },
+        ],
+      },
+      { control: 'long_text', options: undefined },
+      { control: 'email', options: undefined },
+      // Several values can be ticked: left as it was, edited as text.
+      { control: undefined, options: undefined },
     ]);
   });
 

@@ -17,7 +17,15 @@
 import { createHash } from 'node:crypto';
 import { providerForLink } from '$lib/profile-link-catalog';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
-import type { AtsFormSchema } from './ats/types.js';
+import {
+  answerFitsControl,
+  atsQuestionEditing,
+  canonicalAnswerValue,
+  isShortAnswerControl,
+  matchingOption,
+  yesNoValue,
+} from './ats/question-control.js';
+import type { AtsFormSchema, AtsQuestionControl } from './ats/types.js';
 import { parseRequiredAnswers } from './auto-submit-eligibility.js';
 import type { CandidateOnboardingSubject } from './candidate-onboarding.js';
 import { getCollection } from './smrt.js';
@@ -531,6 +539,25 @@ export interface ApplicationAnswersEditorQuestion {
   libraryValue: string;
   /** True when that library copy matches the value shown for this question. */
   savedForReuse: boolean;
+  /**
+   * How the question is answered. Follows the stored schema, except that a
+   * stored answer the control could not show (prose on a yes/no question, a
+   * value outside a choice's options, several lines in a one-line field)
+   * keeps the question on multi-line text, so the answer stays visible.
+   */
+  control: AtsQuestionControl;
+  /** Option labels of a choice, in the form's order; empty otherwise. */
+  options: string[];
+  /** The value stored on this application, '' when none. */
+  storedValue: string;
+  /**
+   * True when the value shown is a profile or library suggestion that is not
+   * stored on this application yet. It does not count as an answer until
+   * the user saves it.
+   */
+  suggested: boolean;
+  /** True when a changed answer here is remembered without being asked. */
+  rememberedByDefault: boolean;
 }
 
 export interface ApplicationAnswersEditorState {
@@ -645,18 +672,31 @@ export async function loadApplicationAnswersEditorState(
       const questionLabelKey = normalizeAnswerLabel(question.label);
       const libraryValue = stringValue(reusableAnswers[questionLabelKey]);
       const inLibrary = Boolean(libraryValue);
+      const editing = atsQuestionEditing(schema.ats, question);
+      // The value as the control shows it. Stored JSON is never rewritten
+      // here: the canonical form is written when the user next saves.
+      const raw = storedValue || seededValue;
+      const shown = canonicalAnswerValue(schema.ats, question, raw);
+      const readable = answerFitsControl(schema.ats, question, shown);
+      const control = readable ? editing.control : 'long_text';
       return {
         answered: Boolean(storedValue),
+        control,
         id,
         inLibrary,
         label: stringValue(question.label),
         labelKey: questionLabelKey,
         libraryValue,
+        options: control === 'choice' ? editing.options : [],
+        rememberedByDefault:
+          isShortAnswerControl(control) && !profileFactForLabel(question.label),
         required: Boolean(question.required),
         savedForReuse:
           inLibrary && Boolean(storedValue) && libraryValue === storedValue,
         source,
-        value: storedValue || seededValue,
+        storedValue,
+        suggested: !storedValue && Boolean(seededValue),
+        value: readable ? shown : raw,
       };
     });
 
