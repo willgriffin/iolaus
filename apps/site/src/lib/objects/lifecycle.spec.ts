@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type ApplicationStatus,
   applicationStatusDefinitions,
   applicationStatuses,
   canTransitionApplicationStatus,
@@ -116,7 +117,8 @@ describe('outcomes that can be recorded after an application is sent', () => {
       'withdrawn',
     ]);
     expect(values('interviewing')).toEqual(['offer', 'rejected', 'withdrawn']);
-    expect(values('offer')).toEqual(['rejected']);
+    // Declining an offer is recorded as withdrawn.
+    expect(values('offer')).toEqual(['rejected', 'withdrawn']);
     // Not sent yet, or already ended: nothing to record.
     for (const status of applicationStatuses) {
       if (['submitted', 'interviewing', 'offer'].includes(status)) continue;
@@ -130,13 +132,28 @@ describe('outcomes that can be recorded after an application is sent', () => {
     expect(
       applicationOutcomeOptions('submitted').map((option) => [
         option.label,
+        option.choiceLabel,
         option.closes,
       ]),
     ).toEqual([
-      ['Interviewing', false],
-      ['Offer', false],
-      ['Rejected', true],
-      ['Withdrawn', true],
+      ['Interviewing', 'Interviewing', false],
+      ['Offer', 'Offer', false],
+      // The control says which side ended it; the status name is unchanged.
+      ['Rejected', 'Rejected by the employer', true],
+      ['Withdrawn', 'Withdrawn by you', true],
     ]);
+  });
+
+  it('never returns to an earlier status once an application is sent', async () => {
+    const { applicationStatusTransitions } = await import('./lifecycle');
+    // The recorded-outcomes list keys its rows by status and walks back from
+    // the current one. If this fails, the list needs a different key first.
+    const visit = (path: ApplicationStatus[]): void => {
+      for (const next of applicationStatusTransitions[path[path.length - 1]]) {
+        expect(path, [...path, next].join(' > ')).not.toContain(next);
+        visit([...path, next]);
+      }
+    };
+    visit(['submitted']);
   });
 });

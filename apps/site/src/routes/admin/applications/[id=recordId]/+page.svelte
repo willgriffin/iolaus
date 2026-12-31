@@ -859,7 +859,7 @@ $effect(() => {
                 bind:group={chosenOutcome}
                 required
               />
-              <span>{option.label}</span>
+              <span>{option.choiceLabel}</span>
             </label>
           {/each}
         </fieldset>

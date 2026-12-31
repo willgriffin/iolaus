@@ -4164,10 +4164,22 @@ describe('recordApplicationOutcome', () => {
     );
   });
 
+  it('records a declined offer as withdrawn (#469)', async () => {
+    seed('offer');
+    await expect(call({ outcome: 'withdrawn' })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(application()).toMatchObject({ status: 'offer' });
+
+    await call({ confirmed: true, outcome: 'withdrawn' });
+    expect(application()).toMatchObject({ status: 'withdrawn' });
+    expect(tasks().filter((task) => task.status === 'open')).toEqual([]);
+    expect(audits()).toHaveLength(1);
+  });
+
   it.each([
     ['draft', 'interviewing'],
     ['approved', 'rejected'],
-    ['offer', 'withdrawn'],
     ['offer', 'interviewing'],
     ['rejected', 'offer'],
     ['submitted', 'archived'],

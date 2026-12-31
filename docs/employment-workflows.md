@@ -44,6 +44,8 @@ The app enforces this in application status transitions and task copy:
   status; submission and approval fields and materials stay as they are. An
   audit record is written first, with an optional note and day, and the task
   sync then closes the follow-up work the new status no longer needs.
+  Declining an offer is recorded as withdrawn; rejected means the employer
+  ended it, and the control's labels say so.
   Rejected and withdrawn end the application and need a confirmation. The
   general edit form, the REST update and the update tool refuse these moves.
   The submission record stays on the page in every later status. The page
