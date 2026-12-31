@@ -3789,7 +3789,7 @@ export async function recordApplicationOutcome(options: {
     fromStatus: currentStatus,
     toStatus: outcome.value,
   };
-  await recordAgentAudit({
+  const attempt = await recordAgentAudit({
     application,
     input: auditInput,
     output: { note, occurredOn },
@@ -3806,7 +3806,9 @@ export async function recordApplicationOutcome(options: {
     await recordAgentAudit({
       application,
       error: message,
-      input: auditInput,
+      // Names the attempt that did not happen, so the page's outcome list
+      // can leave exactly that one out.
+      input: { ...auditInput, attemptAuditId: stringValue(attempt.id) },
       output: { outcome: 'blocked' },
       runType: 'application_outcome_blocked',
       status: 'failed',

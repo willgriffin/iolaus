@@ -15,7 +15,12 @@ function renderApplicationReview(
     answersLocked?: boolean;
     finalApprovalMaterialsCurrent?: boolean;
     liveSubmissionAvailable?: boolean;
-    outcomes?: Record<string, unknown>[];
+    outcomes?: {
+      label: string;
+      note: string;
+      occurredOn: string;
+      status: string;
+    }[];
     questions?: Record<string, unknown>[];
     user?: { id: string } | null;
   } = {},

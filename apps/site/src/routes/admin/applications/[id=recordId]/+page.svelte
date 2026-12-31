@@ -59,6 +59,12 @@ let { data } = $props<{
     answersLocked?: boolean;
     materials: ReviewMaterial[];
     opportunity: RecordLike | null;
+    outcomes?: {
+      label: string;
+      note: string;
+      occurredOn: string;
+      status: string;
+    }[];
     preflight: {
       requiresOverride: boolean;
     };
@@ -209,14 +215,7 @@ const wasSubmitted = $derived(Boolean(value(data.application, 'submittedAt')));
 const outcomeOptions = $derived(applicationOutcomeOptions(applicationStatus));
 // Outcomes already recorded, newest first, with the day and note each was
 // given.
-const recordedOutcomes = $derived(
-  (data.outcomes ?? []) as {
-    label: string;
-    note: string;
-    occurredOn: string;
-    status: string;
-  }[],
-);
+const recordedOutcomes = $derived(data.outcomes ?? []);
 let chosenOutcome = $state('');
 let outcomeRefused = $state('');
 const chosenOutcomeOption = $derived(
@@ -945,7 +944,7 @@ $effect(() => {
     <section class="submission-summary" aria-label="Recorded outcomes">
       <h2><span>What happened next</span></h2>
       <ol class="outcome-history">
-        {#each recordedOutcomes as outcome}
+        {#each recordedOutcomes as outcome (outcome.status)}
           <li>
             <p>
               <strong>{outcome.label}</strong>

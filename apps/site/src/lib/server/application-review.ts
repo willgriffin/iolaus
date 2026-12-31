@@ -1012,7 +1012,7 @@ export async function loadApplicationReviewPageData(
     company: company ? jsonRecord(company) : null,
     // What was recorded after the application was sent, newest first (#465).
     outcomes: await loadRecordedApplicationOutcomes(
-      applicationId,
+      jsonRecord(reviewState.application),
       verifiedSubject,
     ),
     materials: materials.map((material) => ({
