@@ -139,6 +139,12 @@ interface UnresolvedOpportunityDetail extends BaseOpportunityDetailResult {
   status: 'ambiguous' | 'not_found' | 'unsupported';
 }
 
+export interface EarlierPay {
+  compNotes: string;
+  salaryMax: number | null;
+  salaryMin: number | null;
+}
+
 interface ResolvedOpportunityDetail extends BaseOpportunityDetailResult {
   canonicalUrl: string;
   companyName?: string;
@@ -160,6 +166,13 @@ interface ResolvedOpportunityDetail extends BaseOpportunityDetailResult {
   responsibilities?: string;
   salaryMax?: number | null;
   salaryMin?: number | null;
+  /**
+   * What a row stored before #434 holds for this same posting: the amount in
+   * the yearly bounds although the source stated no yearly period. A row
+   * that still holds exactly this is left as it is at its next crawl; see
+   * `sourceContentForCandidate()`.
+   */
+  earlierPay?: EarlierPay;
   status: 'resolved';
   title?: string;
   workMode?: string;
@@ -1594,6 +1607,7 @@ function extractJsonLdCompensation(
   ResolvedOpportunityDetail,
   | 'compNotes'
   | 'currency'
+  | 'earlierPay'
   | 'hourlyMax'
   | 'hourlyMin'
   | 'salaryMax'
@@ -1627,7 +1641,12 @@ function extractJsonLdCompensation(
   if (/year|annual|annum/.test(unitText)) {
     return { ...none, compNotes, currency, salaryMax: max, salaryMin: min };
   }
-  return { ...none, compNotes, currency };
+  return {
+    ...none,
+    compNotes,
+    currency,
+    earlierPay: { compNotes, salaryMax: max, salaryMin: min },
+  };
 }
 
 function extractAppleHydrationData(
@@ -1961,6 +1980,16 @@ async function resolveFreelancerJob(
     provider: 'freelancer',
     qualifications: qualificationsFromDescription(descriptionRaw),
     requiredSkills: skills,
+    earlierPay: {
+      compNotes: [
+        stringValue(document.formattedBudget),
+        document.type ? `Project type: ${document.type}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      salaryMax: budgetMax,
+      salaryMin: budgetMin,
+    },
     hourlyMax: hourly ? budgetMax : null,
     hourlyMin: hourly ? budgetMin : null,
     salaryMax: null,

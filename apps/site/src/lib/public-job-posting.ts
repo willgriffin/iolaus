@@ -1,3 +1,4 @@
+import { shownPayPeriod } from './pay-period.js';
 import type { PublicOpportunityDetail } from './public-opportunity-contract.js';
 /** Structured metadata repeats posted facts only; no invented expiry or salary. */
 export function publicJobPosting(
@@ -58,7 +59,7 @@ export function publicJobPosting(
         : {}),
     ...(salary &&
     salary.currency &&
-    units[salary.period] &&
+    units[shownPayPeriod(salary)] &&
     (salary.min !== null || salary.max !== null)
       ? {
           baseSalary: {
@@ -66,7 +67,7 @@ export function publicJobPosting(
             currency: salary.currency,
             value: {
               '@type': 'QuantitativeValue',
-              unitText: units[salary.period],
+              unitText: units[shownPayPeriod(salary)],
               ...(salary.min !== null ? { minValue: salary.min } : {}),
               ...(salary.max !== null ? { maxValue: salary.max } : {}),
             },

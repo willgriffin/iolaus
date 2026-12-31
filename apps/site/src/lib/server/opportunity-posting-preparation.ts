@@ -300,9 +300,6 @@ function compensationFacts(
   const minimum = compensationNumber(range[3], Boolean(range[4]));
   const maximum = compensationNumber(range[6], Boolean(range[7]));
   const hourly = /hour|hr/i.test(range[8] ?? '');
-  // A small range with no stated period could be hourly, per project or
-  // anything else: it is not recorded as pay (#434).
-  if (!range[8] && maximum < 1_000) return;
   const currencySymbol = range[2] || range[5];
   const currency =
     stringValue(range[1]).toUpperCase() ||

@@ -54,6 +54,7 @@ import {
   discoverYcCandidates,
   keywordTokens,
   resolveRootPosting,
+  sourceContentForCandidate,
   sourceIsCrawlable,
 } from './opportunity-source-crawler';
 import { createPublicHttpsFetch } from './public-https';
@@ -4244,6 +4245,200 @@ describe('opportunity source crawler discovery', () => {
       expect.objectContaining({ contentVersion: 2 }),
       { reason: 'source-crawl' },
     );
+  });
+
+  describe('a gig stored before pay bounds required a stated period (#434)', () => {
+    const project = {
+      budget: { maximum: 7500, minimum: 3000 },
+      currency: { code: 'USD' },
+      description:
+        'Build a Kubernetes automation platform for AI deployment workflows.',
+      id: 40540001,
+      jobs: [{ name: 'Kubernetes' }, { name: 'Python' }],
+      seo_url: 'python/Build-Kubernetes-AI-automation-platform',
+      submitdate: 1782763756,
+      title: 'Build Kubernetes AI automation platform',
+      type: 'fixed',
+    };
+    const source = {
+      id: 'source-1',
+      name: 'Freelancer',
+      searchQuery: 'Kubernetes',
+      url: 'https://www.freelancer.com/jobs/',
+    };
+    const projectsResponse = (projects: unknown[]) =>
+      vi.fn(async () =>
+        jsonResponse({ status: 'success', result: { projects } }),
+      );
+
+    /** The row as the earlier rule stored it: the budget in the yearly bounds. */
+    async function storedGig() {
+      const [candidate] = await discoverFreelancerCandidates(
+        source,
+        projectsResponse([project]),
+      );
+      const detail = candidate?.resolvedDetail;
+      if (!candidate || detail?.status !== 'resolved') {
+        throw new Error('Expected a resolved Freelancer candidate.');
+      }
+      const content = sourceContentForCandidate(candidate, {
+        ...detail,
+        compNotes: 'Project type: fixed',
+        earlierPay: undefined,
+        hourlyMax: undefined,
+        hourlyMin: undefined,
+        salaryMax: 7500,
+        salaryMin: 3000,
+      });
+      const opportunity: Record<string, unknown> = {
+        ...content,
+        descriptionSummary: 'Summary written by an earlier analysis.',
+        id: 'stored-gig',
+        postingUrl: candidate.postingUrl,
+        requiredSkills: 'Kubernetes, Python',
+        save: vi.fn(async () => {}),
+        sourceContentFingerprint: fingerprintOpportunitySourceContent(content),
+        sourceContentJson: JSON.stringify(content),
+        sourceContentVersion: 3,
+        sourceId: 'source-1',
+        sourceIntelligenceStatus: 'completed',
+        status: 'recommended',
+      };
+      return { content, opportunity };
+    }
+
+    function collectionsFor(opportunity: Record<string, unknown>) {
+      getCollection.mockReset();
+      const opportunities = recordCollection([opportunity]);
+      const sourceCrawlItems = recordCollection();
+      getCollection.mockImplementation(async (name: string) => {
+        if (name === 'Opportunity') return opportunities;
+        if (name === 'SourceCrawl')
+          return recordCollection([{ id: 'crawl-1' }]);
+        if (name === 'SourceCrawlItem') return sourceCrawlItems;
+        throw new Error(`Unexpected collection ${name}`);
+      });
+      return { opportunities, sourceCrawlItems };
+    }
+
+    it('is left exactly as stored when the posting has not changed', async () => {
+      const { content, opportunity } = await storedGig();
+      const before = { ...opportunity };
+      const { opportunities, sourceCrawlItems } = collectionsFor(opportunity);
+      const enqueueOpportunityIntelligence = vi.fn();
+      const fencedOpportunitySourceUpdate = vi.fn(
+        async (
+          _opportunityId: string,
+          _expectedFingerprint: string,
+          _expectedVersion: number,
+          _updates: Record<string, unknown>,
+        ) => true,
+      );
+      const fencedOpportunityStatusUpdate = vi.fn(async () => true);
+
+      const summary = await crawlOpportunitySource(source, {
+        enqueueOpportunityIntelligence,
+        fencedOpportunitySourceUpdate,
+        fencedOpportunityStatusUpdate,
+        fetchImpl: projectsResponse([project]),
+        intelligenceEnqueueCap: 5,
+      });
+
+      expect(summary.errors).toEqual([]);
+      expect(enqueueOpportunityIntelligence).not.toHaveBeenCalled();
+      expect(fencedOpportunityStatusUpdate).not.toHaveBeenCalled();
+      for (const [, , , updates] of fencedOpportunitySourceUpdate.mock.calls) {
+        expect(updates).toMatchObject({
+          sourceContentFingerprint: before.sourceContentFingerprint,
+          sourceContentVersion: 3,
+        });
+        expect(JSON.parse(String(updates.sourceContentJson))).toEqual(
+          JSON.parse(JSON.stringify(content)),
+        );
+        for (const field of [
+          'compNotes',
+          'descriptionSummary',
+          'hourlyMax',
+          'hourlyMin',
+          'requiredSkills',
+          'salaryMax',
+          'salaryMin',
+          'sourceIntelligenceJobId',
+          'sourceIntelligenceStatus',
+          'status',
+        ]) {
+          expect(updates, field).not.toHaveProperty(field);
+        }
+      }
+      expect(opportunities.records[0]).toMatchObject({
+        compNotes: 'Project type: fixed',
+        descriptionSummary: 'Summary written by an earlier analysis.',
+        requiredSkills: 'Kubernetes, Python',
+        salaryMax: 7500,
+        salaryMin: 3000,
+        sourceContentFingerprint: before.sourceContentFingerprint,
+        sourceContentVersion: 3,
+        sourceIntelligenceStatus: 'completed',
+        status: 'recommended',
+      });
+      expect(opportunities.records[0].hourlyMin ?? null).toBeNull();
+      expect(sourceCrawlItems.records[0]).toMatchObject({
+        intelligenceEnqueueStatus: 'unchanged',
+        opportunityId: 'stored-gig',
+      });
+      expect(summary).toMatchObject({ created: 0, intelligenceEnqueued: 0 });
+    });
+
+    it('follows the new rule once the posting itself changes', async () => {
+      const { opportunity } = await storedGig();
+      collectionsFor(opportunity);
+      const fencedOpportunitySourceUpdate = vi.fn(
+        async (
+          _opportunityId: string,
+          _expectedFingerprint: string,
+          _expectedVersion: number,
+          _updates: Record<string, unknown>,
+        ) => true,
+      );
+
+      await crawlOpportunitySource(source, {
+        enqueueOpportunityIntelligence: vi.fn(async () => ({
+          enqueued: false,
+          reason: 'not-needed',
+        })) as never,
+        fencedOpportunitySourceUpdate,
+        fetchImpl: projectsResponse([
+          { ...project, budget: { maximum: 9000, minimum: 4000 } },
+        ]),
+        intelligenceEnqueueCap: 5,
+      });
+
+      expect(fencedOpportunitySourceUpdate.mock.calls[0]?.[3]).toMatchObject({
+        compNotes: 'Budget: 4000 - 9000 USD\nProject type: fixed',
+        salaryMax: null,
+        salaryMin: null,
+        sourceContentVersion: 4,
+      });
+    });
+
+    it('stores a new posting with no yearly bounds', async () => {
+      const [candidate] = await discoverFreelancerCandidates(
+        source,
+        projectsResponse([project]),
+      );
+      const detail = candidate?.resolvedDetail;
+      if (!candidate || detail?.status !== 'resolved') {
+        throw new Error('Expected a resolved Freelancer candidate.');
+      }
+
+      expect(sourceContentForCandidate(candidate, detail)).toMatchObject({
+        compNotes: 'Budget: 3000 - 7500 USD\nProject type: fixed',
+        hourlyMax: null,
+        hourlyMin: null,
+        salaryMax: null,
+        salaryMin: null,
+      });
+    });
   });
 
   it('does not enqueue intelligence for unchanged crawled opportunities', async () => {

@@ -3753,6 +3753,11 @@ function freelancerResolvedDetail(
     currency,
     descriptionRaw,
     employmentType: 'contract',
+    earlierPay: {
+      compNotes: project.type ? `Project type: ${project.type}` : '',
+      salaryMax: budgetMax,
+      salaryMin: budgetMin,
+    },
     externalId: stringValue(project.id),
     hourlyMax: hourly ? budgetMax : null,
     hourlyMin: hourly ? budgetMin : null,
@@ -7096,6 +7101,36 @@ export function sourceContentForCandidate(
     const value = stringValue(selected.value);
     return value ? knownEnumValue(value) || 'unknown' : '';
   };
+  // A row stored before #434 keeps a budget or an unlabelled amount in its
+  // yearly bounds. When the posting itself has not changed, that row keeps
+  // exactly what it holds, so reading the same posting again is not a change
+  // of content. Only postings stored from now on follow the new rule; a row
+  // whose amount or notes did change is rewritten under it.
+  const earlier = detail.earlierPay;
+  const sameAmount = (a: unknown, b: unknown) =>
+    (numberValue(a) ?? null) === (numberValue(b) ?? null);
+  const keepsEarlierPay =
+    Boolean(earlier) &&
+    (numberValue(existing.salaryMin) !== null ||
+      numberValue(existing.salaryMax) !== null) &&
+    sameAmount(existing.salaryMin, earlier?.salaryMin) &&
+    sameAmount(existing.salaryMax, earlier?.salaryMax) &&
+    stringValue(existing.compNotes).trim() ===
+      stringValue(earlier?.compNotes).trim();
+  if (keepsEarlierPay) {
+    return {
+      ...sourceContentForCandidate(
+        candidate,
+        { ...detail, earlierPay: undefined },
+        existing,
+      ),
+      compNotes: existing.compNotes,
+      hourlyMax: existing.hourlyMax ?? null,
+      hourlyMin: existing.hourlyMin ?? null,
+      salaryMax: existing.salaryMax ?? null,
+      salaryMin: existing.salaryMin ?? null,
+    };
+  }
   return {
     canonicalUrl: detail.canonicalUrl,
     compNotes: text('compNotes'),
