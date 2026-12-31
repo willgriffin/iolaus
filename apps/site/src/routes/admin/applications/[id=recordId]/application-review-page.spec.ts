@@ -244,7 +244,10 @@ describe('decision panel', () => {
 
   it('leaves the notes row out when the application has none', () => {
     const { body } = renderApplicationReview(false, {
-      application: { status: 'submitted' },
+      application: {
+        status: 'submitted',
+        submittedAt: '2026-11-02T15:12:00.000Z',
+      },
     });
     expect(body).toContain('aria-label="Submission record"');
     expect(body).not.toContain('own-notes');
@@ -325,5 +328,105 @@ describe('final submission approval feedback', () => {
       user: { id: 'user-2' },
     });
     expect(body).toContain('by user-1');
+  });
+});
+
+describe('an application after it has been sent (#461)', () => {
+  const submittedAt = '2026-11-02T15:12:00.000Z';
+  const outcomes = (body: string) =>
+    [...body.matchAll(/name="outcome"[^>]*value="([a-z_]+)"/g)].map(
+      (match) => match[1],
+    );
+
+  it.each([
+    'submitted',
+    'interviewing',
+    'offer',
+    'rejected',
+    'withdrawn',
+    'archived',
+  ])('keeps the submission record at %s', (status) => {
+    const { body } = renderApplicationReview(false, {
+      application: { status, submissionMethod: 'company_site', submittedAt },
+    });
+    const record = body.slice(body.indexOf('aria-label="Submission record"'));
+    expect(body).toContain('aria-label="Submission record"');
+    expect(record).toContain('company_site');
+  });
+
+  it('shows no submission record when none was recorded', () => {
+    for (const status of ['rejected', 'archived', 'awaiting_user']) {
+      const { body } = renderApplicationReview(false, {
+        application: { status },
+      });
+      expect(body, status).not.toContain('aria-label="Submission record"');
+    }
+  });
+
+  it.each([
+    'application_drafting',
+    'manual_submission',
+    'submitted',
+    'interviewing',
+    'offer',
+    'rejected',
+    'withdrawn',
+    'archived',
+  ])('does not offer an approval the server would refuse at %s', (status) => {
+    const { body } = renderApplicationReview(false, {
+      application: { status, submittedAt },
+    });
+    expect(body).not.toContain('Approve application');
+    expect(body).not.toContain('formaction="?/approveFinal"');
+    expect(body).not.toContain('Approval notes');
+  });
+
+  it.each([
+    'draft',
+    'awaiting_user',
+  ])('still offers approval at %s', (status) => {
+    const { body } = renderApplicationReview(false, {
+      application: { status },
+    });
+    expect(body).toContain('formaction="?/approveFinal"');
+  });
+
+  it('offers only the outcomes the lifecycle allows from each status', () => {
+    const at = (status: string) =>
+      outcomes(
+        renderApplicationReview(false, { application: { status, submittedAt } })
+          .body,
+      );
+    expect(at('submitted')).toEqual([
+      'interviewing',
+      'offer',
+      'rejected',
+      'withdrawn',
+    ]);
+    expect(at('interviewing')).toEqual(['offer', 'rejected', 'withdrawn']);
+    expect(at('offer')).toEqual(['rejected']);
+    for (const status of [
+      'draft',
+      'awaiting_user',
+      'approved',
+      'rejected',
+      'withdrawn',
+      'archived',
+    ]) {
+      const { body } = renderApplicationReview(false, {
+        application: { status },
+      });
+      expect(body, status).not.toContain('action="?/recordOutcome"');
+    }
+  });
+
+  it('asks for no confirmation until an ending outcome is chosen', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { status: 'submitted', submittedAt },
+    });
+    expect(body).toContain('action="?/recordOutcome"');
+    expect(body).toContain('name="outcomeDate"');
+    expect(body).toContain('name="outcomeNote"');
+    expect(body).not.toContain('name="confirmOutcome"');
   });
 });

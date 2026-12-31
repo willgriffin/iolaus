@@ -64,7 +64,12 @@ test('an application already sent elsewhere is saved as submitted, once', async 
   await expect(
     page.getByRole('region', { name: 'Submission record' }),
   ).toBeVisible();
-  await expect(page.getByText('Fictional Widgets Ltd').first()).toBeVisible();
+  // The employer is in the facts, not only inside the notes row.
+  await expect(
+    page.locator('.review-facts dd').getByText('Fictional Widgets Ltd', {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Approve application' }),
   ).toHaveCount(0);
@@ -91,4 +96,68 @@ test('an application already sent elsewhere is saved as submitted, once', async 
     new RegExp(`${new URL(applicationUrl).pathname}\\?already=1$`),
   );
   await expect(page.getByText(/nothing new\s+was saved/)).toBeVisible();
+
+  // What happened next is recorded from the application's page (#461).
+  await page.goto(applicationUrl);
+  const outcome = page.getByRole('region', { name: 'Outcome', exact: true });
+  const record = page.getByRole('region', { name: 'Submission record' });
+  const status = page
+    .locator('.review-facts div')
+    .filter({ has: page.locator('dt', { hasText: /^Status$/ }) })
+    .locator('dd');
+  await expect(status).toHaveText('submitted');
+  await expect(outcome.getByRole('radio')).toHaveCount(4);
+  await outcome.getByRole('radio', { name: 'Interviewing' }).check();
+  await expect(outcome.getByRole('checkbox')).toHaveCount(0);
+  await outcome.getByLabel('Note (optional)').fill('Fictional first call.');
+  await outcome.getByRole('button', { name: 'Record as interviewing' }).click();
+  await expect(status).toHaveText('interviewing');
+  // The submission record stays, and nothing offers an approval.
+  await expect(record).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Approve application' }),
+  ).toHaveCount(0);
+  // Only what the lifecycle allows next is offered.
+  await expect(outcome.getByRole('radio')).toHaveCount(3);
+  await expect(
+    outcome.getByRole('radio', { name: 'Interviewing' }),
+  ).toHaveCount(0);
+
+  // The follow-up work is closed and the interview task is open, named
+  // for the job.
+  await page.goto('/admin/tasks?task_search=' + encodeURIComponent(title));
+  await expect(
+    page.getByText(`Prepare interview: ${title}`).first(),
+  ).toBeAttached();
+  await expect(
+    page.getByText(/Follow up on submitted application/),
+  ).toHaveCount(0);
+
+  // A rejection ends the application, so it asks first. Checked at phone
+  // width: nothing spills sideways and the controls are usable.
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(applicationUrl);
+  await outcome.getByRole('radio', { name: 'Rejected' }).check();
+  const confirm = outcome.getByRole('checkbox');
+  await expect(confirm).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
+  // Not recorded without the confirmation.
+  await outcome.getByRole('button', { name: 'Record as rejected' }).click();
+  await expect(status).toHaveText('interviewing');
+  await confirm.check();
+  await outcome.getByRole('button', { name: 'Record as rejected' }).click();
+  await expect(status).toHaveText('rejected');
+  await expect(outcome).toHaveCount(0);
+  await expect(record).toBeVisible();
+
+  // No open work is left for it.
+  await page.goto('/admin/tasks?task_search=' + encodeURIComponent(title));
+  await expect(page.getByText('Open work only.')).toBeVisible();
+  await expect(page.getByText(new RegExp(title))).toHaveCount(0);
 });
