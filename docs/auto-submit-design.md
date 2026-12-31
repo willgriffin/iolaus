@@ -223,6 +223,30 @@ default (see "What is remembered" below).
   value seeds nothing. The library is scoped to the same profile whose facts
   seed applications (the `isDefault` profile, else profileKey `default`),
   so facts and reusable answers can never come from different profiles.
+- **Eligibility questions across wordings.** A saved answer to a standard
+  eligibility question is also offered to other known wordings of the same
+  question, from a fixed table in `candidate-answer-eligibility.ts`
+  (authorized to work in a named country, currently authorized, eligible to
+  work, sponsorship now, sponsorship now or
+  in the future, at least 18, over 18, country of residence, country of
+  citizenship, passport country). Matching is by whole label, with no keywords
+  and no model call. Opposite questions, other countries, other ages and
+  other time frames are separate entries, and a question that names no
+  country is not in the table. An answer saved under the question's own label
+  wins. When two saved wordings of one question disagree, other wordings get
+  nothing, and a saved answer to a yes/no question that does not read as a
+  plain yes or no counts as a disagreement. Sponsorship wordings with no time
+  frame are not in the table. Nothing is offered unless the stored schema
+  says what the question takes: a yes/no question takes only a yes or no, a
+  choice takes only a value that is one of its recorded options, a text
+  field takes the saved value (a yes/no answer as `Yes` or `No`), and a
+  question whose input kind is unknown (a Lever question with no recorded
+  control, a choice with no recorded options) takes nothing. The Q&A tab
+  names the saved question the value came from. A match from another wording
+  is only a suggestion: packet generation does not write it to
+  `requiredAnswersJson`, the question counts as missing until the user
+  accepts the value on that form ("Use this answer" or "Use them all"), and
+  accepting it unchanged creates no library row for the new wording.
 - **Database identity.** The library's natural key is `(profile_key,
   label_key)`, rather than the framework's generated slug. This preserves
   punctuation-distinct questions such as `C++` and `C#`, while allowing each

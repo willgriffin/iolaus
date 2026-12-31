@@ -14,6 +14,8 @@ export type AnswersEditorQuestion = {
   suggested: boolean;
   savedForReuse: boolean;
   rememberedByDefault: boolean;
+  /** Label of the saved question a cross-wording answer came from. */
+  libraryLabel?: string;
 };
 
 type FieldState = 'failed' | 'idle' | 'saved' | 'saving';
@@ -127,6 +129,8 @@ const pending = new Set<string>();
 // before the failure, so what is stored is unknown: the field is sent again,
 // whatever it shows, until a request for it succeeds.
 const unconfirmed = new Set<string>();
+// Suggestions the user accepted as they stood, by the value accepted.
+const acceptedSuggestion: Record<string, string> = {};
 // The answers in the request now on its way. Until it returns, these are
 // what the server is about to hold, so a later edit is compared with them
 // and not with the older confirmed value.
@@ -182,7 +186,19 @@ async function run(): Promise<void> {
     const body = new FormData();
     for (const id of ids) {
       const value = (values[id] ?? '').trim();
-      if (questionById.get(id)?.rememberedByDefault) {
+      // A suggestion accepted as it stood is already someone's saved
+      // answer or a profile fact: only an answer the user wrote is new.
+      // The acceptance is noted when first sent: a later retry of the same
+      // value is still an accepted suggestion, whatever the page data says
+      // by then.
+      if (value && !stored[id] && value === (suggestion[id] ?? '')) {
+        acceptedSuggestion[id] = value;
+      }
+      if (
+        questionById.get(id)?.rememberedByDefault &&
+        value !== (suggestion[id] ?? '') &&
+        value !== acceptedSuggestion[id]
+      ) {
         body.set(`rememberShort:${id}`, 'on');
       }
       // The answer is sent only when it differs from what is stored, so a
@@ -268,7 +284,11 @@ export function useSuggestions(): void {
 
 function sourceLabel(question: AnswersEditorQuestion): string {
   if (question.source === 'profile') return 'From your profile';
-  if (question.source === 'library') return 'From a saved answer';
+  if (question.source === 'library') {
+    return question.libraryLabel
+      ? `From your saved answer to “${question.libraryLabel}”, which asks the same thing`
+      : 'From a saved answer';
+  }
   return '';
 }
 

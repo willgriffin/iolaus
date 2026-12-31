@@ -64,6 +64,12 @@ export interface AtsQuestionEditing {
   control: AtsQuestionControl;
   /** Option labels of a choice, in the form's order; empty otherwise. */
   options: string[];
+  /**
+   * True when the schema says what the question takes. False when the
+   * control is only the fallback for a type that is not recognised, or for
+   * a choice whose options were not recorded.
+   */
+  known: boolean;
 }
 
 /**
@@ -78,15 +84,17 @@ export function atsQuestionEditing(
     CONTROL_BY_TYPE[typeof ats === 'string' ? ats.trim() : '']?.[
       typeof question.type === 'string' ? question.type.trim() : ''
     ];
-  const control = question.control ?? byType ?? 'long_text';
-  if (control !== 'choice') return { control, options: [] };
+  const control = question.control ?? byType;
+  if (!control) return { control: 'long_text', known: false, options: [] };
+  if (control !== 'choice') return { control, known: true, options: [] };
   // A choice between exactly yes and no is a yes/no question.
-  if (isYesNoChoice(question.options))
-    return { control: 'yes_no', options: [] };
+  if (isYesNoChoice(question.options)) {
+    return { control: 'yes_no', known: true, options: [] };
+  }
   const options = (question.options ?? []).map((option) => option.label);
   return options.length > 0
-    ? { control: 'choice', options }
-    : { control: 'long_text', options: [] };
+    ? { control: 'choice', known: true, options }
+    : { control: 'long_text', known: false, options: [] };
 }
 
 /**

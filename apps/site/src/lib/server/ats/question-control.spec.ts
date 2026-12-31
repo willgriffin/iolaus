@@ -55,11 +55,12 @@ describe('atsQuestionEditing', () => {
       }),
     ).toEqual({
       control: 'choice',
+      known: true,
       options: ['Fictional circle', 'Fictional square'],
     });
     expect(
       atsQuestionEditing('greenhouse', { type: 'multi_value_single_select' }),
-    ).toEqual({ control: 'long_text', options: [] });
+    ).toEqual({ control: 'long_text', known: false, options: [] });
     expect(atsQuestionEditing('ashby', { type: 'ValueSelect' }).control).toBe(
       'long_text',
     );
