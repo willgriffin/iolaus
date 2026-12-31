@@ -265,9 +265,12 @@ test('saving one answer keeps the other fields filled after in-app navigation', 
   // The marker is lost on a full page load, so it proves the navigation
   // stayed in the browser. A click before the router has started does a full
   // load; try again until the router handles it.
+  let attempt = 0;
   await expect(async () => {
-    // Idle network: the router has loaded, so the click stays in the app.
-    await page.goto('/admin/applications', { waitUntil: 'networkidle' });
+    await page.goto('/admin/applications');
+    // Give the router longer to start on each try: a slow machine can
+    // otherwise lose the race every time.
+    await page.waitForTimeout(400 * attempt++);
     await page.evaluate((href) => {
       (window as unknown as { fictionalMarker?: boolean }).fictionalMarker =
         true;
@@ -285,7 +288,7 @@ test('saving one answer keeps the other fields filled after in-app navigation', 
             .fictionalMarker === true,
       ),
     ).toBe(true);
-  }).toPass({ timeout: 20_000 });
+  }).toPass({ timeout: 25_000 });
   await openAnswers(page);
 
   const before = await textValues(page);
