@@ -1395,6 +1395,40 @@ Benefits
       status: 'resolved',
       title: 'Senior AI Engineer Needed',
     });
+
+    // A row stored before #434 holds this amount in its yearly bounds. Read
+    // again unchanged, it keeps exactly that content and the same hash.
+    if (result.status !== 'resolved') throw new Error('Expected a result.');
+    const { sourceContentForCandidate } = await import(
+      './opportunity-source-crawler.js'
+    );
+    const { fingerprintOpportunitySourceContent } = await import(
+      './opportunity-source-content.js'
+    );
+    const candidate = {
+      postingUrl: result.canonicalUrl,
+      title: 'Senior AI Engineer Needed',
+    };
+    const stored = {
+      ...sourceContentForCandidate(candidate, {
+        ...result,
+        earlierPay: undefined,
+      }),
+      compNotes: 'Compensation: 500 - 1000 USD / project',
+      hourlyMax: null,
+      hourlyMin: null,
+      salaryMax: 1000,
+      salaryMin: 500,
+    };
+    const again = sourceContentForCandidate(candidate, result, stored);
+    expect(again).toEqual(stored);
+    expect(fingerprintOpportunitySourceContent(again)).toBe(
+      fingerprintOpportunitySourceContent(stored),
+    );
+    expect(sourceContentForCandidate(candidate, result)).toMatchObject({
+      salaryMax: null,
+      salaryMin: null,
+    });
   });
 
   it('resolves a BambooHR posting from Open Graph metadata', async () => {
