@@ -170,7 +170,8 @@ export const applicationStatusTransitions: Record<
     'withdrawn',
     'archived',
   ],
-  offer: ['rejected', 'archived'],
+  // Declining an offer is a withdrawal; rejected is the employer's move.
+  offer: ['rejected', 'withdrawn', 'archived'],
   rejected: ['archived'],
   submitted: ['interviewing', 'offer', 'rejected', 'withdrawn', 'archived'],
   submitting: [
@@ -253,7 +254,15 @@ const outcomeRecordableStatuses: readonly string[] = [
   'offer',
 ];
 
+/** In the outcome control only: say which side ended the application. */
+const outcomeChoiceLabels: Partial<Record<ApplicationOutcomeStatus, string>> = {
+  rejected: 'Rejected by the employer',
+  withdrawn: 'Withdrawn by you',
+};
+
 export interface ApplicationOutcomeOption {
+  /** How the outcome control names this choice. */
+  choiceLabel: string;
   /** Whether this outcome ends the application. */
   closes: boolean;
   label: string;
@@ -272,14 +281,18 @@ export function applicationOutcomeOptions(
   if (!current || !outcomeRecordableStatuses.includes(current)) return [];
   return applicationOutcomeStatuses
     .filter((status) => applicationStatusTransitions[current].includes(status))
-    .map((status) => ({
-      closes: closingApplicationOutcomeStatuses.includes(status),
-      label:
+    .map((status) => {
+      const label =
         applicationStatusDefinitions.find(
           (definition) => definition.value === status,
-        )?.label ?? status,
-      value: status,
-    }));
+        )?.label ?? status;
+      return {
+        choiceLabel: outcomeChoiceLabels[status] ?? label,
+        closes: closingApplicationOutcomeStatuses.includes(status),
+        label,
+        value: status,
+      };
+    });
 }
 
 export function canTransitionApplicationStatus(

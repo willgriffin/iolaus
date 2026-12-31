@@ -147,7 +147,9 @@ test('an application already sent elsewhere is saved as submitted, once', async 
   // width: nothing spills sideways and the controls are usable.
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto(applicationUrl);
-  await outcome.getByRole('radio', { name: 'Rejected' }).check();
+  await outcome
+    .getByRole('radio', { name: 'Rejected by the employer' })
+    .check();
   const confirm = outcome.getByRole('checkbox');
   await expect(confirm).toBeVisible();
   expect(

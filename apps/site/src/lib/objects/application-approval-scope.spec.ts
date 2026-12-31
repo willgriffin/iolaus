@@ -121,6 +121,17 @@ describe('refusal of a generic write that needs a dedicated action', () => {
     );
   });
 
+  it('points a declined offer at Record outcome (#469)', () => {
+    const options = {
+      currentRecord: { status: 'offer' },
+      payload: { status: 'withdrawn' },
+    };
+    expect(applicationSubmissionRequiresDedicatedAction(options)).toBe(true);
+    expect(applicationDedicatedActionMessage(options)).toContain(
+      '"Record outcome" on the application page',
+    );
+  });
+
   it('does not name a control the page would not show for that status', () => {
     for (const [current, status] of [
       ['approved', 'rejected'],

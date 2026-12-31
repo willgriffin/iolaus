@@ -452,7 +452,7 @@ describe('an application after it has been sent (#461)', () => {
       'withdrawn',
     ]);
     expect(at('interviewing')).toEqual(['offer', 'rejected', 'withdrawn']);
-    expect(at('offer')).toEqual(['rejected']);
+    expect(at('offer')).toEqual(['rejected', 'withdrawn']);
     for (const status of [
       'draft',
       'awaiting_user',
@@ -466,6 +466,22 @@ describe('an application after it has been sent (#461)', () => {
       });
       expect(body, status).not.toContain('action="?/recordOutcome"');
     }
+  });
+
+  it('says which side ended it, in the control only (#469)', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { status: 'offer', submittedAt },
+    });
+    expect(body).toContain('Rejected by the employer');
+    expect(body).toContain('Withdrawn by you');
+    const ended = renderApplicationReview(false, {
+      application: { status: 'withdrawn', submittedAt },
+      outcomes: [
+        { label: 'Withdrawn', note: '', occurredOn: '', status: 'withdrawn' },
+      ],
+    });
+    expect(ended.body).toContain('What happened next');
+    expect(ended.body).not.toContain('Withdrawn by you');
   });
 
   it('asks for no confirmation until an ending outcome is chosen', () => {
