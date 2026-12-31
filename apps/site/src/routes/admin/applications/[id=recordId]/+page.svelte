@@ -163,6 +163,11 @@ const canGeneratePacket = $derived(
   !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application) &&
     !applicationApprovalShouldInvalidate(applicationStatus),
 );
+// The server refuses to reopen materials once they are locked (submitted or
+// closed), so the action is not offered then (#458).
+const canRequestTweaks = $derived(
+  !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application),
+);
 const canRecordSubmission = $derived(
   applicationApprovalShouldInvalidate(applicationStatus) &&
     data.finalApprovalMaterialsCurrent &&
@@ -521,9 +526,11 @@ $effect(() => {
 	          <span>Mark material reviewed</span>
 	        </button>
         {/if}
+        {#if canRequestTweaks}
 	        <button class="secondary-button" type="submit" formaction="?/requestTweaks">
 	          <span>Request tweaks</span>
 	        </button>
+        {/if}
         {#if activeMaterialType !== 'opportunity'}
 	        <button class="secondary-button" type="submit" formaction="?/addComments">
 	          <span>Save comments</span>
@@ -760,6 +767,14 @@ $effect(() => {
           <div class="wide">
             <dt>Notes</dt>
             <dd>{value(data.application, 'submissionNotes')}</dd>
+          </div>
+        {/if}
+        {#if value(data.application, 'notes')}
+          <!-- The owner's own notes, such as those typed in "Add one I
+               already sent". Plain text; line breaks are kept. -->
+          <div class="wide">
+            <dt>Your notes</dt>
+            <dd class="own-notes">{value(data.application, 'notes')}</dd>
           </div>
         {/if}
       </dl>
@@ -1497,6 +1512,11 @@ $effect(() => {
 
   .submission-summary dl div.wide {
     grid-column: 1 / -1;
+  }
+
+  .submission-summary dd.own-notes {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
   }
 
   .submission-summary dt {
