@@ -60,7 +60,11 @@ function locality(location: Location) {
 export async function reversePublicLocation(input: unknown) {
   const { latitude, longitude } = publicLocationInputSchema.parse(input);
   if (reverseLookupActive)
-    throw new PublicSearchError(429, 'Location lookup is busy. Retry shortly.');
+    throw new PublicSearchError(
+      429,
+      'Location lookup is busy. Retry shortly.',
+      'location_lookup',
+    );
   reverseLookupActive = true;
   try {
     const [first] = await (await adapter()).reverseGeocode(latitude, longitude);

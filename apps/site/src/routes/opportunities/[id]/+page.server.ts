@@ -9,7 +9,7 @@ export const load: PageServerLoad = async ({
   setHeaders,
   url,
 }) => {
-  await preparePublicPage(setHeaders);
+  await preparePublicPage(setHeaders, 3, locals);
   const opportunity = await getPublicOpportunity(params.id);
   if (!opportunity) error(404, 'Not found');
   return {

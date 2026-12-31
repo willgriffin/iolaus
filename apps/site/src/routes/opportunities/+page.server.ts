@@ -7,7 +7,7 @@ import { preparePublicPage } from '$lib/server/public-search/page.js';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals, setHeaders }) => {
-  await preparePublicPage(setHeaders);
+  await preparePublicPage(setHeaders, 3, locals);
   let parsed: ReturnType<typeof opportunitySearchRequest>;
   try {
     parsed = opportunitySearchRequest(url);
