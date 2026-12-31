@@ -6,6 +6,7 @@ import {
   approveApplicationForSubmission,
   loadApplicationReviewPageData,
   markApplicationMaterialReviewed,
+  recordApplicationOutcomeFromReview,
   recordApplicationSubmissionBlockerFromReview,
   recordApplicationSubmissionFromReview,
   requestApplicationMaterialTweaks,
@@ -85,6 +86,13 @@ export const actions: Actions = {
       subjectFromLocals(locals),
     );
     return { status: 'reusable_answer_revoked', revokedForReuse: revoked };
+  },
+  recordOutcome: async ({ locals, params, request }) => {
+    return await recordApplicationOutcomeFromReview(
+      params.id,
+      request,
+      subjectFromLocals(locals),
+    );
   },
   recordSubmission: async ({ locals, params, request }) => {
     return await recordApplicationSubmissionFromReview(

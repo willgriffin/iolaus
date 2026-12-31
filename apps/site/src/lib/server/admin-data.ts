@@ -27,6 +27,7 @@ import {
 import {
   applicationApprovalScopeChanged,
   applicationApprovalShouldInvalidate,
+  applicationDedicatedActionMessage,
   applicationMaterialsAreLockedOrLeased,
   applicationSubmissionRequiresDedicatedAction,
   clearApplicationApprovalFields,
@@ -891,10 +892,7 @@ export function assertAdminWorkflowPayload(
   if (
     applicationSubmissionRequiresDedicatedAction({ currentRecord, payload })
   ) {
-    error(
-      400,
-      'Application submission must be recorded from the application review page.',
-    );
+    error(400, applicationDedicatedActionMessage({ currentRecord, payload }));
   }
 
   const hasStatus = hasOwnPayloadKey(payload, 'status');

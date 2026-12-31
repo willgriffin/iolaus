@@ -8,6 +8,7 @@ import {
 import {
   applicationApprovalScopeChanged,
   applicationApprovalShouldInvalidate,
+  applicationDedicatedActionMessage,
   applicationMaterialsAreLockedOrLeased,
   applicationSubmissionRequiresDedicatedAction,
   clearApplicationApprovalFields,
@@ -832,7 +833,7 @@ export async function assertMcpWorkflowPayload(
   ) {
     throw new McpAccessError(
       400,
-      'Application submission must be recorded from the application review page.',
+      applicationDedicatedActionMessage({ currentRecord, payload: args }),
     );
   }
 

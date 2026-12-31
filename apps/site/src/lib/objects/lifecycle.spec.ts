@@ -101,3 +101,42 @@ describe('employment workflow lifecycle', () => {
     );
   });
 });
+
+describe('outcomes that can be recorded after an application is sent', () => {
+  it('offers only what the lifecycle allows from each status', async () => {
+    const { applicationOutcomeOptions, applicationStatuses } = await import(
+      './lifecycle'
+    );
+    const values = (status: string) =>
+      applicationOutcomeOptions(status).map((option) => option.value);
+    expect(values('submitted')).toEqual([
+      'interviewing',
+      'offer',
+      'rejected',
+      'withdrawn',
+    ]);
+    expect(values('interviewing')).toEqual(['offer', 'rejected', 'withdrawn']);
+    expect(values('offer')).toEqual(['rejected']);
+    // Not sent yet, or already ended: nothing to record.
+    for (const status of applicationStatuses) {
+      if (['submitted', 'interviewing', 'offer'].includes(status)) continue;
+      expect(values(status), status).toEqual([]);
+    }
+    expect(values('not a status')).toEqual([]);
+  });
+
+  it('marks the outcomes that end the application', async () => {
+    const { applicationOutcomeOptions } = await import('./lifecycle');
+    expect(
+      applicationOutcomeOptions('submitted').map((option) => [
+        option.label,
+        option.closes,
+      ]),
+    ).toEqual([
+      ['Interviewing', false],
+      ['Offer', false],
+      ['Rejected', true],
+      ['Withdrawn', true],
+    ]);
+  });
+});

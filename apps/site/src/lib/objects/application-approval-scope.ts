@@ -1,4 +1,7 @@
-import { normalizeApplicationStatus } from './lifecycle.js';
+import {
+  applicationOutcomeStatuses,
+  normalizeApplicationStatus,
+} from './lifecycle.js';
 
 export const finalSubmissionApprovalKind = 'final_submission';
 export const finalApplicationApprovalKeys = [
@@ -134,6 +137,33 @@ export function applicationSubmissionRequiresDedicatedAction(options: {
     nextStatus !== currentStatus &&
     materialLockedApplicationStatuses.has(nextStatus)
   );
+}
+
+/**
+ * What to tell a caller whose generic write was refused by
+ * `applicationSubmissionRequiresDedicatedAction`: which dedicated action does
+ * what they asked for.
+ */
+export function applicationDedicatedActionMessage(options: {
+  currentRecord?: Record<string, unknown> | null;
+  payload: Record<string, unknown>;
+}): string {
+  const touchesProvenance = [...submissionProvenanceKeys].some((key) =>
+    hasOwnPayloadKey(options.payload, key),
+  );
+  const nextStatus = hasOwnPayloadKey(options.payload, 'status')
+    ? normalizeApplicationStatus(options.payload.status)
+    : '';
+  if (
+    !touchesProvenance &&
+    (applicationOutcomeStatuses as readonly string[]).includes(nextStatus)
+  ) {
+    return 'What happened after submission (interviewing, offer, rejected or withdrawn) is recorded with "Record outcome" on the application page.';
+  }
+  if (!touchesProvenance && nextStatus === 'archived') {
+    return 'Applications are archived with the Archive action on the application page.';
+  }
+  return 'Application submission must be recorded from the application review page.';
 }
 
 function validDate(value: unknown): boolean {
