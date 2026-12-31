@@ -223,6 +223,56 @@ describe('decision panel', () => {
     expect(form.match(/class="primary-button/g)).toHaveLength(1);
     expect(form).toContain('Request tweaks');
   });
+
+  it('shows the notes on a submitted application and does not offer to reopen it', () => {
+    const { body } = renderApplicationReview(false, {
+      application: {
+        notes: 'Fictional first line.\nFictional second line.',
+        status: 'submitted',
+        submissionNotes: 'Sent outside the app and recorded afterwards.',
+        submittedAt: '2026-11-02T15:12:00.000Z',
+      },
+    });
+    const record = body.slice(body.indexOf('aria-label="Submission record"'));
+    expect(body).toContain('class="own-notes');
+    expect(body).toContain('Fictional first line.');
+    expect(body).toContain('Fictional second line.');
+    expect(record).toContain('Sent outside the app and recorded afterwards.');
+    expect(body).not.toContain('Request tweaks');
+    expect(body).not.toContain('Approve application');
+  });
+
+  it('leaves the notes row out when the application has none', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { status: 'submitted' },
+    });
+    expect(body).toContain('aria-label="Submission record"');
+    expect(body).not.toContain('own-notes');
+  });
+
+  it('does not offer to reopen a closed application either', () => {
+    for (const status of ['interviewing', 'offer', 'rejected', 'withdrawn']) {
+      const { body } = renderApplicationReview(false, {
+        application: { status },
+      });
+      expect(body, status).not.toContain('Request tweaks');
+    }
+  });
+
+  it('keeps the notes on the page after the application moves on', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { notes: 'Fictional note.', status: 'interviewing' },
+    });
+    expect(body).toContain('Fictional note.');
+  });
+
+  it('still offers review actions and shows notes before submission', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { notes: 'Fictional note.' },
+    });
+    expect(body).toContain('Request tweaks');
+    expect(body).toContain('Fictional note.');
+  });
 });
 
 describe('final submission approval feedback', () => {

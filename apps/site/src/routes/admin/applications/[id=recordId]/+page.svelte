@@ -163,6 +163,12 @@ const canGeneratePacket = $derived(
   !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application) &&
     !applicationApprovalShouldInvalidate(applicationStatus),
 );
+// Once materials are locked (submitted or closed) there is nothing left to
+// review or send back: the server refuses a tweak request, and marking a
+// material reviewed no longer leads anywhere. Comments can still be saved.
+const canReopenMaterials = $derived(
+  !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application),
+);
 const canRecordSubmission = $derived(
   applicationApprovalShouldInvalidate(applicationStatus) &&
     data.finalApprovalMaterialsCurrent &&
@@ -517,13 +523,17 @@ $effect(() => {
 	      <div class="decision-secondary">
 	        {#if activeMaterialType !== 'opportunity'}
 	        <input name="materialType" type="hidden" value={activeMaterialType} />
+        {/if}
+	        {#if activeMaterialType !== 'opportunity' && canReopenMaterials}
 	        <button class="secondary-button" type="submit" formaction="?/reviewMaterial">
 	          <span>Mark material reviewed</span>
 	        </button>
         {/if}
+        {#if canReopenMaterials}
 	        <button class="secondary-button" type="submit" formaction="?/requestTweaks">
 	          <span>Request tweaks</span>
 	        </button>
+        {/if}
         {#if activeMaterialType !== 'opportunity'}
 	        <button class="secondary-button" type="submit" formaction="?/addComments">
 	          <span>Save comments</span>
@@ -581,6 +591,15 @@ $effect(() => {
           <dt>Resume</dt>
           <dd>{resumeMaterial?.title || 'None selected'}</dd>
         </div>
+        {#if value(data.application, 'notes')}
+          <!-- The application's own notes, such as those typed in "Add one
+               I already sent". Shown in every status. Plain text; line
+               breaks are kept. -->
+          <div>
+            <dt>Notes</dt>
+            <dd class="own-notes">{value(data.application, 'notes')}</dd>
+          </div>
+        {/if}
       </dl>
 
       <details class="detail-disclosure">
@@ -1497,6 +1516,11 @@ $effect(() => {
 
   .submission-summary dl div.wide {
     grid-column: 1 / -1;
+  }
+
+  .review-facts dd.own-notes {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
   }
 
   .submission-summary dt {
