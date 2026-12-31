@@ -27,12 +27,19 @@ import { getAppConfig, isSharedHosted } from './app-config.js';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import {
+  answerFitsControl,
+  atsQuestionEditing,
+  canonicalAnswerValue,
+  isShortAnswerControl,
+} from './ats/question-control.js';
+import {
   isApplicationPastSubmission,
   parseRequiredAnswers,
   summarizeApplicationFormAnswers,
 } from './auto-submit-eligibility.js';
 import {
   normalizeAnswerLabel,
+  profileFactForLabel,
   resolveLibraryProfileKey,
   reusableAnswerLabelKey,
 } from './candidate-answers.js';
@@ -558,15 +565,27 @@ export async function recordApplicationFormAnswers(
     (q) => !isAtsFileQuestion(schema.ats, q.type),
   );
   const knownQuestionIds = new Set(schemaQuestions.map((q) => q.id));
+  const questionById = new Map(schemaQuestions.map((q) => [q.id, q]));
 
   const answers = parseRequiredAnswers(application.requiredAnswersJson);
   const submittedValues = new Map<string, string>();
+  // Questions whose stored answer this request changed to a new value.
+  const changedQuestionIds = new Set<string>();
+  // What each changed question held before this request.
+  const priorValues = new Map<string, string>();
+  // Questions sent again with the value already stored. The editor does
+  // that only after a request failed, when the answer may have been stored
+  // and its library copy not.
+  const resentQuestionIds = new Set<string>();
   let saved = 0;
   for (const [field, raw] of form.entries()) {
     if (!field.startsWith('answer:')) continue;
     const questionId = field.slice('answer:'.length);
-    if (!knownQuestionIds.has(questionId)) continue;
-    const value = stringValue(raw);
+    const question = questionById.get(questionId);
+    if (!question) continue;
+    // One stored value per meaning: Yes or No on a yes/no question, the
+    // form's own label on a choice.
+    const value = canonicalAnswerValue(schema.ats, question, stringValue(raw));
     submittedValues.set(questionId, value);
     // The review editor prefills every field with the stored answer, so a
     // blank submission is a deliberate clearing of that answer — never a
@@ -580,8 +599,12 @@ export async function recordApplicationFormAnswers(
       continue;
     }
     if (answers[questionId] !== value) {
+      priorValues.set(questionId, stringValue(answers[questionId]));
       answers[questionId] = value;
+      changedQuestionIds.add(questionId);
       saved += 1;
+    } else {
+      resentQuestionIds.add(questionId);
     }
   }
 
@@ -594,6 +617,31 @@ export async function recordApplicationFormAnswers(
     if (
       knownQuestionIds.has(questionId) &&
       stringValue(submittedValues.get(questionId) || answers[questionId])
+    ) {
+      reuseQuestionIds.add(questionId);
+    }
+  }
+  for (const questionId of [...changedQuestionIds, ...resentQuestionIds]) {
+    const question = questionById.get(questionId);
+    if (
+      question &&
+      // Asked for by the editor, per question: only for a field it showed
+      // as remembered by default. The checks below are the server's own.
+      stringValue(form.get(`rememberShort:${questionId}`)) === 'on' &&
+      isShortAnswerControl(atsQuestionEditing(schema.ats, question).control) &&
+      // The editor shows a question as long text, with remembering left
+      // to the user, when its answer does not fit the short control.
+      answerFitsControl(
+        schema.ats,
+        question,
+        canonicalAnswerValue(
+          schema.ats,
+          question,
+          priorValues.get(questionId) ?? '',
+        ),
+      ) &&
+      answerFitsControl(schema.ats, question, answers[questionId] ?? '') &&
+      !profileFactForLabel(question.label)
     ) {
       reuseQuestionIds.add(questionId);
     }

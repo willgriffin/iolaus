@@ -121,6 +121,69 @@ describe('greenhouseSubmitter.matchesUrl', () => {
 });
 
 describe('greenhouseSubmitter.fetchFormSchema', () => {
+  it('records the options of a single-choice field and of no other', async () => {
+    const values = [
+      { label: 'Fictional first', value: 11 },
+      { label: 'Fictional second', value: 'b' },
+      { label: '', value: 3 },
+    ];
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({
+        questions: [
+          {
+            label: 'Fictional choice',
+            required: true,
+            fields: [
+              { name: 'q_1', type: 'multi_value_single_select', values },
+            ],
+          },
+          {
+            label: 'Fictional several',
+            required: false,
+            fields: [{ name: 'q_2', type: 'multi_value_multi_select', values }],
+          },
+          {
+            label: 'Fictional empty choice',
+            required: false,
+            fields: [
+              { name: 'q_3', type: 'multi_value_single_select', values: [] },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const schema = await greenhouseSubmitter.fetchFormSchema({
+      applyUrl: 'https://boards.greenhouse.io/acme/jobs/4567',
+      fetchImpl,
+    });
+
+    expect(schema?.questions).toEqual([
+      {
+        id: 'q_1',
+        label: 'Fictional choice',
+        options: [
+          { label: 'Fictional first', value: '11' },
+          { label: 'Fictional second', value: 'b' },
+        ],
+        required: true,
+        type: 'multi_value_single_select',
+      },
+      {
+        id: 'q_2',
+        label: 'Fictional several',
+        required: false,
+        type: 'multi_value_multi_select',
+      },
+      {
+        id: 'q_3',
+        label: 'Fictional empty choice',
+        required: false,
+        type: 'multi_value_single_select',
+      },
+    ]);
+  });
+
   it('flattens questions and fields into the schema', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       jsonResponse({

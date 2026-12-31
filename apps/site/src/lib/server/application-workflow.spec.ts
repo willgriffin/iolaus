@@ -3068,6 +3068,195 @@ describe('recordApplicationFormAnswers', () => {
     expect(JSON.parse(String(application?.requiredAnswersJson))).toEqual({});
   });
 
+  it('remembers a changed short answer by default, and nothing else', async () => {
+    setupApplication(JSON.stringify({ q_start: 'Fictional old' }), {
+      requiredQuestionsJson: JSON.stringify({
+        ...JSON.parse(schemaJson),
+        questions: [
+          ...JSON.parse(schemaJson).questions,
+          {
+            id: 'q_email',
+            label: 'Email',
+            required: false,
+            type: 'input_text',
+          },
+          {
+            id: 'q_choice',
+            label: 'Fictional choice',
+            options: [
+              { label: 'Fictional one', value: '1' },
+              { label: 'Fictional two', value: '2' },
+            ],
+            required: false,
+            type: 'multi_value_single_select',
+          },
+          {
+            id: 'q_same',
+            label: 'Fictional unchanged',
+            required: false,
+            type: 'input_text',
+          },
+        ],
+      }),
+      requiredAnswersJson: JSON.stringify({
+        q_same: 'Fictional same',
+        q_start: 'Fictional old',
+      }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_choice': 'fictional TWO',
+        'answer:q_cover': 'Fictional long answer.',
+        'answer:q_email': 'fictional@example.invalid',
+        'answer:q_start': 'Fictional new',
+        'rememberShort:q_choice': 'on',
+        'rememberShort:q_cover': 'on',
+        'rememberShort:q_email': 'on',
+        // No answer sent for this one: only the request to remember.
+        'rememberShort:q_same': 'on',
+        'rememberShort:q_start': 'on',
+      }),
+      subject,
+    );
+
+    // Only the changed short text is remembered: not the long text, not the
+    // choice, not the question a profile fact answers, not the unchanged one.
+    expect(result).toMatchObject({ saved: 4, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Start date?', value: 'Fictional new' },
+    ]);
+    const application = mocks.collections.get('Application')?.records[0];
+    // The choice is stored under the form's own label.
+    expect(JSON.parse(String(application?.requiredAnswersJson)).q_choice).toBe(
+      'Fictional two',
+    );
+  });
+
+  it('remembers a short answer sent again unchanged, as after a failed save', async () => {
+    // The answer was stored and its library copy was not: the editor sends
+    // the same value again.
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({ q_start: 'Fictional stored' }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_start': 'Fictional stored',
+        'rememberShort:q_start': 'on',
+      }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Start date?', value: 'Fictional stored' },
+    ]);
+  });
+
+  it('does not remember by default an answer its short control cannot show', async () => {
+    const question = (id: string, type: string) => ({
+      id,
+      label: `Fictional ${id}`,
+      required: false,
+      type,
+    });
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({
+        plain: 'yes',
+        prose: 'Fictional yes, with a condition',
+      }),
+      requiredQuestionsJson: JSON.stringify({
+        ...JSON.parse(schemaJson),
+        ats: 'ashby',
+        questions: [
+          question('prose', 'Boolean'),
+          question('plain', 'Boolean'),
+          question('lines', 'String'),
+        ],
+      }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:lines': 'Fictional first\nFictional second',
+        'answer:plain': 'no',
+        'answer:prose': 'Fictional yes, with another condition',
+        'rememberShort:lines': 'on',
+        'rememberShort:plain': 'on',
+        'rememberShort:prose': 'on',
+      }),
+      subject,
+    );
+
+    // The editor shows the prose and the two-line answer as long text, where
+    // remembering is the user's choice. Only the plain yes/no is remembered.
+    expect(result).toMatchObject({ saved: 3, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Fictional plain', value: 'No' },
+    ]);
+  });
+
+  it('remembers on request without rewriting an unchanged answer', async () => {
+    setupApplication(JSON.stringify({ q_cover: 'Fictional kept.' }));
+    mocks.collections.set('CandidateAnswer', collection());
+    const before = String(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    );
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({ 'reuse:q_cover': 'on' }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    ).toBe(before);
+  });
+
+  it('remembers nothing by default unless the editor asks for that question', async () => {
+    setupApplication('{}');
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_start': 'Fictional new',
+        // A request for another question does not cover this one.
+        'rememberShort:q_cover': 'on',
+      }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 1, savedForReuse: 0 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toHaveLength(0);
+  });
+
+  it('leaves answers that were not sent exactly as stored', async () => {
+    setupApplication(
+      JSON.stringify({ q_cover: 'Fictional kept.', q_start: 'Fictional old' }),
+    );
+
+    await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({ 'answer:q_start': '' }),
+      subject,
+    );
+
+    const application = mocks.collections.get('Application')?.records[0];
+    expect(JSON.parse(String(application?.requiredAnswersJson))).toEqual({
+      q_cover: 'Fictional kept.',
+    });
+  });
+
   it('saves a reusable library copy when the reuse flag is set', async () => {
     setupApplication('{}');
     mocks.collections.set('CandidateAnswer', collection());

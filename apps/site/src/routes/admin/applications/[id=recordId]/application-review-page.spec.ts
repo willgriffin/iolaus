@@ -1,12 +1,21 @@
 import { render } from 'svelte/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ApplicationReviewPage from './+page.svelte';
+
+vi.mock('$app/navigation', () => ({
+  beforeNavigate: vi.fn(),
+  goto: vi.fn(),
+  invalidateAll: vi.fn(),
+}));
 
 function renderApplicationReview(
   requiresOverride: boolean,
   options: {
     application?: Record<string, unknown>;
+    answersLocked?: boolean;
     finalApprovalMaterialsCurrent?: boolean;
+    liveSubmissionAvailable?: boolean;
+    questions?: Record<string, unknown>[];
     user?: { id: string } | null;
   } = {},
 ) {
@@ -21,16 +30,26 @@ function renderApplicationReview(
         },
         answersEditor: {
           ats: '',
-          hasSchema: false,
-          questions: [],
+          hasSchema: Boolean(options.questions?.length),
+          questions: (options.questions ?? []).map((question) => ({
+            answered: false,
+            control: 'text',
+            id: 'q',
+            label: 'Fictional question',
+            options: [],
+            rememberedByDefault: true,
+            required: true,
+            savedForReuse: false,
+            source: 'missing',
+            storedValue: '',
+            suggested: false,
+            value: '',
+            ...question,
+          })) as never,
           reusableAnswerCount: 0,
         },
-        autoSubmit: {
-          ats: '',
-          hasSchema: false,
-          missingRequiredAnswers: [],
-          requiredQuestions: [],
-        },
+        answersLocked: options.answersLocked ?? false,
+        liveSubmissionAvailable: options.liveSubmissionAvailable ?? false,
         comments: [],
         company: { name: 'Acme' },
         finalApprovalMaterialsCurrent:
@@ -111,6 +130,101 @@ it('defaults to Opportunity and hides internal packet and material-only actions'
   expect(body).toContain('value="final_submission"');
 });
 
+describe('decision panel', () => {
+  it('names the missing required answers and withholds approval', () => {
+    const { body } = renderApplicationReview(false, {
+      questions: [
+        { id: 'q_one', label: 'Fictional first' },
+        { answered: true, id: 'q_two', label: 'Fictional second', value: 'x' },
+        { id: 'q_three', label: 'Fictional third', required: false },
+        // A suggestion is not an answer until it is saved.
+        {
+          id: 'q_four',
+          label: 'Fictional fourth',
+          source: 'profile',
+          suggested: true,
+          value: 'Fictional suggestion',
+        },
+      ],
+    });
+    const missing = body.slice(
+      body.indexOf('aria-label="Required answers missing"'),
+      body.indexOf('decision-explainer'),
+    );
+    expect(missing).toContain('Fictional first');
+    expect(missing).toContain('Fictional fourth');
+    expect(missing).not.toContain('Fictional second');
+    expect(missing).not.toContain('Fictional third');
+    expect(body).toMatch(
+      /<button class="primary-button[^>]*value="final_submission"[^>]*disabled/,
+    );
+  });
+
+  it('offers approval once every required answer is stored', () => {
+    const { body } = renderApplicationReview(false, {
+      questions: [{ answered: true, storedValue: 'x', value: 'x' }],
+    });
+    expect(body).not.toContain('Required answers missing');
+    expect(body).not.toMatch(/value="final_submission"[^>]*disabled/);
+  });
+
+  it('says the user submits on the employer’s site and links to it', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { applicationUrl: 'https://example.invalid/fictional-job' },
+    });
+    expect(body).toContain('you submit on the employer');
+    expect(body).toContain('href="https://example.invalid/fictional-job"');
+    expect(body).not.toContain('Auto-submit');
+    expect(
+      renderApplicationReview(false, { liveSubmissionAvailable: true }).body,
+    ).toContain('Approving authorizes sending this application');
+  });
+
+  it('shows the answers read-only once they can no longer change', () => {
+    const { body } = renderApplicationReview(false, {
+      answersLocked: true,
+      questions: [{ answered: true, storedValue: 'x', value: 'x' }],
+    });
+    expect(body).toContain('These answers can no longer be changed.');
+    expect(body).toMatch(/<input[^>]*name="answer:q"[^>]*disabled/);
+  });
+
+  it('shows only recorded answers once they can no longer change', () => {
+    const { body } = renderApplicationReview(false, {
+      answersLocked: true,
+      questions: [
+        {
+          answered: false,
+          source: 'library',
+          suggested: true,
+          value: 'Fictional suggestion',
+        },
+        {
+          answered: false,
+          control: 'yes_no',
+          id: 'q2',
+          label: 'Fictional yes or no',
+          source: 'library',
+          suggested: true,
+          value: 'Yes',
+        },
+      ],
+    });
+    // A suggestion was never recorded on the application.
+    expect(body).not.toContain('Fictional suggestion');
+    expect(body).not.toMatch(/<input[^>]*type="radio"[^>]*checked/);
+    expect(body).not.toContain('From a saved answer');
+  });
+
+  it('has one primary action, with the rest secondary', () => {
+    const { body } = renderApplicationReview(false);
+    const panel = body.slice(body.indexOf('aria-label="Review decision"'));
+    const form = panel.slice(0, panel.indexOf('</form>'));
+    expect(form.match(/class="primary-button/g)).toHaveLength(1);
+    expect(form).toContain('Request tweaks');
+  });
+});
+
 describe('final submission approval feedback', () => {
   const approvedApplication = {
     finalApprovalAt: '2026-11-02T15:12:00.000Z',
@@ -121,7 +235,7 @@ describe('final submission approval feedback', () => {
 
   it('offers the approve control before approval', () => {
     const { body } = renderApplicationReview(false);
-    expect(body).toContain('Approve final submission');
+    expect(body).toContain('Approve application');
     expect(body).not.toContain('Approved for submission');
   });
 
@@ -148,7 +262,7 @@ describe('final submission approval feedback', () => {
     const { body } = renderApplicationReview(true, {
       application: approvedApplication,
     });
-    expect(body).toContain('Approve final submission');
+    expect(body).toContain('Approve application');
     expect(body).not.toContain('Approved for submission');
     expect(body).not.toContain('Mark submitted');
     expect(body).not.toContain('Posting needs your confirmation');

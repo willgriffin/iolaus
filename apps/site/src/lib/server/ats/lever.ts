@@ -25,6 +25,7 @@
 import type {
   AtsBuildPayloadInput,
   AtsFetchSchemaInput,
+  AtsFormOption,
   AtsFormQuestion,
   AtsFormSchema,
   AtsSubmissionPayload,
@@ -95,6 +96,67 @@ const QUESTION_BLOCK_RE = /<li class="application-question([^"]*)"/g;
 const LABEL_RE = /class="application-label[^"]*"[^>]*>([\s\S]*?)<\/div>/;
 const FIELD_NAME_RE = /<(?:input|textarea|select)\b[^>]*\bname="([^"]+)"/i;
 
+const INPUT_TAG_RE = /<input\b[^>]*>/gi;
+
+function attribute(tag: string, name: string): string {
+  const match = tag.match(new RegExp(`\\s${name}="([^"]*)"`, 'i'));
+  return match ? decodeEntities(match[1]).trim() : '';
+}
+
+/**
+ * The input kind of one question, read from its markup, because the block's
+ * class modifier (`type`) does not say. Only fields carrying the question's
+ * own wire name count, so markup that follows the question cannot lend it
+ * options. Radios and a single select are one choice with their options;
+ * checkboxes and a multiple select can take several values and are left
+ * without a control, as is anything not recognised.
+ */
+function blockControl(
+  block: string,
+  id: string,
+): Pick<AtsFormQuestion, 'control' | 'options'> {
+  const inputs = [...block.matchAll(INPUT_TAG_RE)]
+    .map((match) => match[0])
+    .filter((tag) => attribute(tag, 'name') === id);
+  const kinds = new Set(
+    inputs.map((tag) => attribute(tag, 'type').toLowerCase() || 'text'),
+  );
+  if (kinds.size > 1 || kinds.has('checkbox') || kinds.has('file')) return {};
+  if (kinds.has('radio')) {
+    const options = inputs
+      .map((tag) => attribute(tag, 'value'))
+      .filter(Boolean)
+      .map((value) => ({ label: value, value }));
+    return options.length > 0 ? { control: 'choice', options } : {};
+  }
+  if (kinds.has('email')) return { control: 'email' };
+  if (kinds.has('text')) return { control: 'text' };
+  if (kinds.size > 0) return {};
+  for (const match of block.matchAll(
+    /<select\b([^>]*)>([\s\S]*?)<\/select>/gi,
+  )) {
+    const tag = `<select ${match[1]}>`;
+    if (attribute(tag, 'name') !== id) continue;
+    if (/\smultiple\b/i.test(tag)) return {};
+    const options: AtsFormOption[] = [];
+    for (const option of match[2].matchAll(
+      /<option\b([^>]*)>([\s\S]*?)<\/option>/gi,
+    )) {
+      const value = attribute(`<option ${option[1]}>`, 'value');
+      const label = decodeEntities(option[2].replace(/<[^>]+>/g, ''))
+        .replace(/\s+/g, ' ')
+        .trim();
+      // The empty first entry is the "select one" prompt, not a choice.
+      if (value && label) options.push({ label, value });
+    }
+    return options.length > 0 ? { control: 'choice', options } : {};
+  }
+  for (const match of block.matchAll(/<textarea\b[^>]*>/gi)) {
+    if (attribute(match[0], 'name') === id) return { control: 'long_text' };
+  }
+  return {};
+}
+
 function questionLabel(block: string): string {
   const match = block.match(LABEL_RE);
   if (!match) return '';
@@ -139,6 +201,7 @@ export function extractLeverQuestions(html: unknown): AtsFormQuestion[] | null {
       // A `required` marker (`<span class="required">`) inside this block.
       required: /class="required"/.test(block),
       type: starts[i].type || 'text',
+      ...blockControl(block, id),
     });
   }
   return questions;
@@ -234,6 +297,7 @@ function matchesUrl(schema: AtsFormSchema, applyUrl: string): boolean {
 
 export const leverSubmitter: AtsSubmitter = {
   ats: 'lever',
+  liveSubmission: false,
   supports(detectionType: string): boolean {
     return stringValue(detectionType).toLowerCase() === 'lever';
   },

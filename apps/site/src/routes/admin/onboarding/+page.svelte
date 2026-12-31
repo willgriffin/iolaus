@@ -318,7 +318,7 @@ function addRole() {
   </form>
 
   {#if data.reusableAnswers.length}
-    <section class="saved-answers" aria-label="Saved reusable answers">
+    <section id="saved-answers" class="saved-answers" aria-label="Saved reusable answers">
       <h2>Saved reusable answers</h2>
       {#each data.reusableAnswers as answer (answer.id)}
         <form use:enhance method="POST" action="?/revokeReusableAnswer">

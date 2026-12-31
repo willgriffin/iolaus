@@ -23,7 +23,11 @@ import {
   recordApplicationSubmissionBlocker,
   syncApplicationWorkflowTasks,
 } from './application-workflow.js';
-import { summarizeApplicationFormAnswers } from './auto-submit-eligibility.js';
+import { atsLiveSubmissionAvailable } from './ats/index.js';
+import {
+  isApplicationPastSubmission,
+  summarizeApplicationFormAnswers,
+} from './auto-submit-eligibility.js';
 import {
   describeApplicationAnswersBody,
   loadApplicationAnswersEditorState,
@@ -991,6 +995,20 @@ export async function loadApplicationReviewPageData(
       verifiedSubject,
     ),
     autoSubmit: summarizeApplicationFormAnswers(reviewState.application),
+    // Answers cannot change once the application has gone out or while its
+    // materials are locked: the save action refuses, so the editor is
+    // read-only.
+    answersLocked:
+      isApplicationPastSubmission(jsonRecord(reviewState.application)) ||
+      applicationMaterialsAreLockedOrLeased(
+        reviewState.application.status,
+        jsonRecord(reviewState.application),
+      ),
+    // Whether approving can lead to this application being sent from here.
+    // False for every form today: the user submits on the employer's site.
+    liveSubmissionAvailable: atsLiveSubmissionAvailable(
+      summarizeApplicationFormAnswers(reviewState.application).ats,
+    ),
     comments: commentRecords,
     company: company ? jsonRecord(company) : null,
     materials: materials.map((material) => ({
@@ -1318,6 +1336,20 @@ export async function approveApplicationForSubmission(
   });
   if (violation) {
     error(400, violation);
+  }
+  // An application with a required question still unanswered is not ready
+  // to approve. The page names the questions; this is the same check for
+  // every other caller.
+  const missingAnswers = summarizeApplicationFormAnswers(
+    jsonRecord(reviewState.application),
+  ).missingRequiredAnswers;
+  if (missingAnswers.length > 0) {
+    error(
+      400,
+      `Final submission approval needs every required answer. Missing: ${missingAnswers
+        .map((question) => question.label || question.id)
+        .join('; ')}.`,
+    );
   }
   const approvedAt = new Date();
   const payload = {
