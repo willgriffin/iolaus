@@ -1822,6 +1822,47 @@ describe('assertAdminWorkflowPayload', () => {
     ).not.toThrow();
   });
 
+  it('lets the owner edit the notes of an application recorded as sent elsewhere, and nothing about its submission', () => {
+    const sentElsewhere = {
+      approvedByUserId: 'user-1',
+      id: 'app-1',
+      status: 'submitted',
+      submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+      submissionMethod: 'company_site',
+      submittedAt: new Date('2026-06-02T12:00:00.000Z'),
+      submittedByRole: 'owner',
+      submittedByUserId: 'user-1',
+    };
+    expect(() =>
+      assertAdminWorkflowPayload(
+        applicationResource,
+        { notes: 'Heard back.' },
+        { id: 'user-1' },
+        sentElsewhere,
+      ),
+    ).not.toThrow();
+    expectHttpError(
+      () =>
+        assertAdminWorkflowPayload(
+          applicationResource,
+          { submittedAt: new Date('2026-01-01T00:00:00.000Z') },
+          { id: 'user-1' },
+          sentElsewhere,
+        ),
+      'Application submission must be recorded from the application review page.',
+    );
+    expectHttpError(
+      () =>
+        assertAdminWorkflowPayload(
+          applicationResource,
+          { finalApprovalKind: 'final_submission' },
+          { id: 'user-1' },
+          sentElsewhere,
+        ),
+      'Final submission approval must be recorded from the application review page.',
+    );
+  });
+
   it('rejects invalid application statuses and unsafe status jumps', () => {
     expectHttpError(
       () =>

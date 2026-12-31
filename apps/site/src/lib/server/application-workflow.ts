@@ -3164,9 +3164,15 @@ export function validateSubmittedApplicationPayload(options: {
   // there got there through a dedicated action: the review-page recorder,
   // which checked the approval, or `recordSentApplication()`, for an
   // application the owner sent themself and that never had one (#454). Its
-  // other fields, such as notes, stay editable.
-  const alreadySubmitted = toApplicationStatus(current.status) === 'submitted';
-  if (!alreadySubmitted && !hasFinalApplicationApproval(approvalRecord)) {
+  // other fields, such as notes, stay editable. A change that touches the
+  // approval fields themselves is still checked, so an approval cannot be
+  // stripped from a submitted record.
+  const leavesApprovalAlone =
+    toApplicationStatus(current.status) === 'submitted' &&
+    !['finalApprovalAt', 'finalApprovalKind', 'finalApprovedByUserId'].some(
+      (key) => Object.hasOwn(options.payload, key),
+    );
+  if (!leavesApprovalAlone && !hasFinalApplicationApproval(approvalRecord)) {
     return 'Submitted applications require final application approval.';
   }
 

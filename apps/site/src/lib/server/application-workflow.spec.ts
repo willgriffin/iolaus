@@ -3758,6 +3758,16 @@ describe('editing an application that is already submitted', () => {
     submittedByUserId: 'user-1',
   };
 
+  it('refuses to add or strip an approval on it', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: sentElsewhere,
+        payload: { finalApprovalKind: '' },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+  });
+
   it('keeps its other fields editable without a final approval', () => {
     expect(
       validateSubmittedApplicationPayload({
@@ -3879,6 +3889,32 @@ describe('recordSentApplication', () => {
         String(tasks.find((task) => task.taskType === 'follow_up')?.dueAt),
       ).toISOString(),
     ).toBe('2026-06-09T12:00:00.000Z');
+  });
+
+  it('stays submitted when the posting is already closed or archived', async () => {
+    mocks.collections.set(
+      'Opportunity',
+      collection([
+        record({
+          archivedAt: new Date('2026-06-01T00:00:00.000Z'),
+          freshness: 'closed',
+          id: 'opp-1',
+          status: 'archived',
+        }),
+      ]),
+    );
+
+    await recordSentApplication(input);
+
+    const [application] = mocks.collections.get('Application')?.records ?? [];
+    expect(application).toMatchObject({ status: 'submitted' });
+    expect(application.archivedAt ?? null).toBeNull();
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    expect(
+      tasks
+        .filter((task) => task.applicationId === application.id)
+        .map((task) => task.status),
+    ).toEqual(['open', 'open']);
   });
 
   it('runs no posting check, analysis or planning', async () => {

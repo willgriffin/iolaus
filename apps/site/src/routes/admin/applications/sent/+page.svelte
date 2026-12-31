@@ -38,7 +38,8 @@ const maxDate = today();
 let saving = $state(false);
 const values = $derived((form?.values ?? {}) as Partial<Values>);
 const invalidField = $derived((form?.field ?? '') as string);
-const message = $derived((form?.message ?? '') as string);
+let refused = $state('');
+const message = $derived(refused || ((form?.message ?? '') as string));
 
 const submit: SubmitFunction = () => {
   saving = true;
@@ -53,6 +54,15 @@ const submit: SubmitFunction = () => {
         await goto(`/admin/applications/${encodeURIComponent(applicationId)}`);
         return;
       }
+    }
+    refused = '';
+    if (result.type === 'error') {
+      // Keep the form and what was typed instead of an error page.
+      refused =
+        result.status === 403
+          ? 'Your account cannot add job postings here.'
+          : 'This could not be saved. Try again.';
+      return;
     }
     await applyAction(result);
     if (result.type === 'failure') {
