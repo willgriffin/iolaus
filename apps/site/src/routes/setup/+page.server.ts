@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fail, redirect } from '@sveltejs/kit';
+import { getAppConfig } from '$lib/server/app-config';
 import {
   applicationRuntime,
   getLocalApplicationRuntime,
@@ -19,12 +20,14 @@ import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals }) => {
   if (locals.user) throw redirect(303, '/');
+  const { appName } = getAppConfig();
   if (applicationRuntime.profile !== 'local') {
-    return { available: false, token: '' };
+    return { appName, available: false, token: '' };
   }
   const runtime = await getLocalApplicationRuntime();
   const diagnostics = await runtime.diagnostics();
   return {
+    appName,
     available: diagnostics.bootstrap.status !== 'claimed',
     token: url.searchParams.get('token') || '',
   };

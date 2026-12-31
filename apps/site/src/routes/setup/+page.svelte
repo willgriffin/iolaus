@@ -4,10 +4,10 @@ import type { PageProps } from './$types';
 let { data, form }: PageProps = $props();
 </script>
 
-<svelte:head><title>Welcome to Iolaus</title></svelte:head>
+<svelte:head><title>Welcome to {data.appName}</title></svelte:head>
 
 <main>
-  <h1>Welcome to Iolaus</h1>
+  <h1>Welcome to {data.appName}</h1>
   {#if !data.available}
     <p>This app is already set up.</p>
   {:else}
