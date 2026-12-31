@@ -3884,7 +3884,23 @@ export async function recordSentApplication(
   // Runs after the commit and creates only what is missing, so a request
   // repeated after this step failed repairs it. An application in any other
   // status is left exactly as it is.
-  if (normalizeApplicationStatus(result.application.status) === 'submitted') {
+  // status is left exactly as it is, and so is one that already has an
+  // after-submission task in any state: the owner may have finished or
+  // cancelled it, and it must not come back.
+  let needsSync = !result.existing;
+  if (
+    result.existing &&
+    normalizeApplicationStatus(result.application.status) === 'submitted'
+  ) {
+    const tasks = (await listPrivateRecords('Task', subject, {
+      limit: 200,
+      where: { applicationId: stringValue(result.application.id) },
+    })) as MutableRecord[];
+    needsSync = !tasks.some((task) =>
+      ['follow_up', 'check_status'].includes(stringValue(task.taskType)),
+    );
+  }
+  if (needsSync) {
     await syncSubmittedOpportunityStatus(result.application);
     await syncApplicationWorkflowTasks(result.application, subject);
   }

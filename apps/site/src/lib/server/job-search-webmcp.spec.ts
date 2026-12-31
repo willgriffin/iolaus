@@ -1485,6 +1485,32 @@ describe('job-search WebMCP service', () => {
       expect(mocks.collections.get('Company')?.records).toEqual([]);
     });
 
+    it('reuses a row stored under the link exactly as it was pasted', async () => {
+      const pastedUrl = `${typed.url}?gclid=abc`;
+      mocks.collections.set(
+        'Opportunity',
+        collection([
+          record({ id: 'opp-pasted', postingUrl: pastedUrl, status: 'found' }),
+        ]),
+      );
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp'
+      );
+
+      const result = await ensureOpportunityForSentApplication(
+        { ...typed, pastedUrl },
+        { id: 'user-1' },
+      );
+
+      expect(result).toEqual({
+        created: false,
+        fetched: false,
+        opportunityId: 'opp-pasted',
+      });
+      expect(mocks.collections.get('Opportunity')?.records).toHaveLength(1);
+      expect(mocks.details).not.toHaveBeenCalled();
+    });
+
     it('fills in the employer on a row the import just created', async () => {
       const { ensureOpportunityForSentApplication } = await import(
         './job-search-webmcp'

@@ -1032,9 +1032,33 @@ export async function importJobOpportunity(
  * none: an existing row is shared catalog data and keeps its values.
  */
 export async function ensureOpportunityForSentApplication(
-  input: { employer: string; title: string; url: string },
+  input: {
+    employer: string;
+    /** The link before click identifiers were dropped, when it differs. */
+    pastedUrl?: string;
+    title: string;
+    url: string;
+  },
   user: Actor,
 ): Promise<{ created: boolean; fetched: boolean; opportunityId: string }> {
+  // A row stored earlier under the link exactly as pasted wins over a new
+  // row under the shortened link.
+  if (input.pastedUrl && input.pastedUrl !== input.url) {
+    const opportunities = await collection('Opportunity');
+    for (const where of [
+      { postingUrl: input.pastedUrl },
+      { canonicalUrl: input.pastedUrl },
+    ]) {
+      const [known] = await opportunities.list({ limit: 1, where });
+      if (known) {
+        return {
+          created: false,
+          fetched: false,
+          opportunityId: stringValue(known.id),
+        };
+      }
+    }
+  }
   let found: {
     created: boolean;
     fetched: boolean;

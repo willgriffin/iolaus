@@ -2311,8 +2311,10 @@ export async function recordSentApplicationAction(
     fail(400, { field, message, values });
 
   let url = '';
+  let pastedUrl = '';
   try {
-    url = withoutTrackingParameters(detectUrlIntake(values.url).url);
+    pastedUrl = detectUrlIntake(values.url).url;
+    url = withoutTrackingParameters(pastedUrl);
   } catch (cause) {
     return invalid(
       cause instanceof Error ? cause.message : 'Enter a valid HTTPS URL.',
@@ -2343,7 +2345,7 @@ export async function recordSentApplicationAction(
         './job-search-webmcp.js'
       );
       const { opportunityId } = await ensureOpportunityForSentApplication(
-        { employer: values.employer, title: values.title, url },
+        { employer: values.employer, pastedUrl, title: values.title, url },
         user,
       );
       return await recordSentApplication({

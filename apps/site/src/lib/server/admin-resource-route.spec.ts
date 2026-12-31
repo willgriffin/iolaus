@@ -1169,6 +1169,7 @@ describe('admin-resource-route', () => {
     expect(mocks.ensureOpportunityForSentApplication).toHaveBeenCalledWith(
       {
         employer: 'Example Co',
+        pastedUrl: 'https://careers.example.com/jobs/1?trackingId=abc&gclid=1',
         title: 'Synthetic role',
         url: 'https://careers.example.com/jobs/1',
       },

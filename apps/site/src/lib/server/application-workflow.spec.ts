@@ -3963,6 +3963,21 @@ describe('recordSentApplication', () => {
     ).toEqual(['check_status', 'follow_up']);
   });
 
+  it('does not bring back an after-submission task the owner finished', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    const own = tasks.filter(
+      (task) => task.applicationId === first.applicationId,
+    );
+    for (const task of own) task.status = 'done';
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks.filter((task) => task.applicationId === first.applicationId),
+    ).toHaveLength(own.length);
+  });
+
   it('records a second request for the same posting only once', async () => {
     const first = await recordSentApplication(input);
     const second = await recordSentApplication(input);
