@@ -71,8 +71,8 @@ test('an application already sent elsewhere is saved as submitted, once', async 
   // The notes typed in the form are on the record, and nothing offers to
   // reopen a submitted application.
   await expect(
-    page.getByRole('region', { name: 'Submission record' }),
-  ).toContainText('Fictional note about this one.');
+    page.getByText('Fictional note about this one.').first(),
+  ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Request tweaks' }),
   ).toHaveCount(0);

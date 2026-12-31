@@ -163,9 +163,10 @@ const canGeneratePacket = $derived(
   !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application) &&
     !applicationApprovalShouldInvalidate(applicationStatus),
 );
-// The server refuses to reopen materials once they are locked (submitted or
-// closed), so the action is not offered then (#458).
-const canRequestTweaks = $derived(
+// Once materials are locked (submitted or closed) there is nothing left to
+// review or send back: the server refuses a tweak request, and marking a
+// material reviewed no longer leads anywhere. Comments can still be saved.
+const canReopenMaterials = $derived(
   !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application),
 );
 const canRecordSubmission = $derived(
@@ -522,11 +523,13 @@ $effect(() => {
 	      <div class="decision-secondary">
 	        {#if activeMaterialType !== 'opportunity'}
 	        <input name="materialType" type="hidden" value={activeMaterialType} />
+        {/if}
+	        {#if activeMaterialType !== 'opportunity' && canReopenMaterials}
 	        <button class="secondary-button" type="submit" formaction="?/reviewMaterial">
 	          <span>Mark material reviewed</span>
 	        </button>
         {/if}
-        {#if canRequestTweaks}
+        {#if canReopenMaterials}
 	        <button class="secondary-button" type="submit" formaction="?/requestTweaks">
 	          <span>Request tweaks</span>
 	        </button>
@@ -588,6 +591,15 @@ $effect(() => {
           <dt>Resume</dt>
           <dd>{resumeMaterial?.title || 'None selected'}</dd>
         </div>
+        {#if value(data.application, 'notes')}
+          <!-- The application's own notes, such as those typed in "Add one
+               I already sent". Shown in every status. Plain text; line
+               breaks are kept. -->
+          <div>
+            <dt>Notes</dt>
+            <dd class="own-notes">{value(data.application, 'notes')}</dd>
+          </div>
+        {/if}
       </dl>
 
       <details class="detail-disclosure">
@@ -767,14 +779,6 @@ $effect(() => {
           <div class="wide">
             <dt>Notes</dt>
             <dd>{value(data.application, 'submissionNotes')}</dd>
-          </div>
-        {/if}
-        {#if value(data.application, 'notes')}
-          <!-- The owner's own notes, such as those typed in "Add one I
-               already sent". Plain text; line breaks are kept. -->
-          <div class="wide">
-            <dt>Your notes</dt>
-            <dd class="own-notes">{value(data.application, 'notes')}</dd>
           </div>
         {/if}
       </dl>
@@ -1514,7 +1518,7 @@ $effect(() => {
     grid-column: 1 / -1;
   }
 
-  .submission-summary dd.own-notes {
+  .review-facts dd.own-notes {
     overflow-wrap: anywhere;
     white-space: pre-line;
   }

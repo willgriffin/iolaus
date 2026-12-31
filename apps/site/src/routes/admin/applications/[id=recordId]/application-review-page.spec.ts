@@ -224,7 +224,7 @@ describe('decision panel', () => {
     expect(form).toContain('Request tweaks');
   });
 
-  it("shows the owner's notes on a submitted application and does not offer to reopen it", () => {
+  it('shows the notes on a submitted application and does not offer to reopen it', () => {
     const { body } = renderApplicationReview(false, {
       application: {
         notes: 'Fictional first line.\nFictional second line.',
@@ -234,11 +234,12 @@ describe('decision panel', () => {
       },
     });
     const record = body.slice(body.indexOf('aria-label="Submission record"'));
-    expect(record).toContain('Your notes');
-    expect(record).toContain('Fictional first line.');
-    expect(record).toContain('Fictional second line.');
+    expect(body).toContain('class="own-notes');
+    expect(body).toContain('Fictional first line.');
+    expect(body).toContain('Fictional second line.');
     expect(record).toContain('Sent outside the app and recorded afterwards.');
     expect(body).not.toContain('Request tweaks');
+    expect(body).not.toContain('Mark material reviewed');
     expect(body).not.toContain('Approve application');
   });
 
@@ -247,7 +248,7 @@ describe('decision panel', () => {
       application: { status: 'submitted' },
     });
     expect(body).toContain('aria-label="Submission record"');
-    expect(body).not.toContain('Your notes');
+    expect(body).not.toContain('own-notes');
   });
 
   it('does not offer to reopen a closed application either', () => {
@@ -256,7 +257,23 @@ describe('decision panel', () => {
         application: { status },
       });
       expect(body, status).not.toContain('Request tweaks');
+      expect(body, status).not.toContain('Mark material reviewed');
     }
+  });
+
+  it('keeps the notes on the page after the application moves on', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { notes: 'Fictional note.', status: 'interviewing' },
+    });
+    expect(body).toContain('Fictional note.');
+  });
+
+  it('still offers review actions and shows notes before submission', () => {
+    const { body } = renderApplicationReview(false, {
+      application: { notes: 'Fictional note.' },
+    });
+    expect(body).toContain('Request tweaks');
+    expect(body).toContain('Fictional note.');
   });
 });
 
