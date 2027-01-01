@@ -4,10 +4,10 @@ import type { PageProps } from './$types';
 let { data, form }: PageProps = $props();
 </script>
 
-<svelte:head><title>Welcome to Iolaus</title></svelte:head>
+<svelte:head><title>Welcome to {data.appName}</title></svelte:head>
 
 <main>
-  <h1>Welcome to Iolaus</h1>
+  <h1>Welcome to {data.appName}</h1>
   {#if data.desktop}
     <p>Quit and reopen Iolaus to sign in on this computer.</p>
     <p>Your workspace stays on this computer.</p>

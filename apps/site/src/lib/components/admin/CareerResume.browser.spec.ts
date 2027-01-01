@@ -60,7 +60,7 @@ describe('Resume section tabs', () => {
     );
     expect(document.body.textContent).not.toContain('Hidden experience body');
     expect(
-      document.querySelector('a[href="/admin/experiences"]'),
+      document.querySelector('a[href="/admin/experience"]'),
     ).not.toBeNull();
     expect(
       document.querySelector('a[href="/admin/achievements"]'),

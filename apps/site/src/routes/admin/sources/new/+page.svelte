@@ -14,8 +14,8 @@ let { data, form } = $props();
     <a href="/admin/sources">← Sources</a>
     <h1 id="source-setup-title">Add a job source</h1>
     <p>
-      Save a job board or careers page first. Iolaus will not contact it until
-      you or your agent explicitly asks it to pull listings.
+      Save a job board or careers page first. It is not contacted until you
+      or your agent explicitly asks to pull listings.
     </p>
   </header>
 
@@ -77,11 +77,11 @@ let { data, form } = $props();
 <style>
   .source-setup { max-width: 42rem; }
   header { margin-bottom: 1.5rem; }
-  header a, .actions a { color: var(--color-primary-600, #2563eb); }
+  header a, .actions a { color: var(--smrt-color-primary, #2563eb); }
   h1 { margin: 0.65rem 0 0.35rem; }
-  header p { color: var(--color-neutral-600, #525252); line-height: 1.5; }
+  header p { color: var(--smrt-color-on-surface-variant, #525252); line-height: 1.5; }
   form { display: grid; gap: 1rem; }
   .actions { align-items: center; display: flex; gap: 1rem; margin-top: 0.5rem; }
-  button { background: var(--color-primary-600, #2563eb); border: 0; border-radius: 0.4rem; color: white; cursor: pointer; font: inherit; padding: 0.7rem 1rem; }
-  .form-error { color: var(--color-danger-600, #b91c1c); margin: 0; }
+  button { background: var(--smrt-color-primary, #2563eb); border: 0; border-radius: 0.4rem; color: var(--smrt-color-on-primary, white); cursor: pointer; font: inherit; padding: 0.7rem 1rem; }
+  .form-error { color: var(--smrt-color-error, #b91c1c); margin: 0; }
 </style>

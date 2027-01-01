@@ -16,14 +16,17 @@ import {
   submittedByRoleDefinitions,
 } from '$lib/objects/workflow';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
+import { loadRecordedApplicationOutcomes } from './application-outcome-history';
 import { applicationResumePdfFile } from './application-resume-file.js';
 import {
   recordAgentAudit,
-  recordApplicationSubmission,
-  recordApplicationSubmissionBlocker,
   syncApplicationWorkflowTasks,
 } from './application-workflow.js';
-import { summarizeApplicationFormAnswers } from './auto-submit-eligibility.js';
+import { atsLiveSubmissionAvailable } from './ats/index.js';
+import {
+  isApplicationPastSubmission,
+  summarizeApplicationFormAnswers,
+} from './auto-submit-eligibility.js';
 import {
   describeApplicationAnswersBody,
   loadApplicationAnswersEditorState,
@@ -991,8 +994,27 @@ export async function loadApplicationReviewPageData(
       verifiedSubject,
     ),
     autoSubmit: summarizeApplicationFormAnswers(reviewState.application),
+    // Answers cannot change once the application has gone out or while its
+    // materials are locked: the save action refuses, so the editor is
+    // read-only.
+    answersLocked:
+      isApplicationPastSubmission(jsonRecord(reviewState.application)) ||
+      applicationMaterialsAreLockedOrLeased(
+        reviewState.application.status,
+        jsonRecord(reviewState.application),
+      ),
+    // Whether approving can lead to this application being sent from here.
+    // False for every form today: the user submits on the employer's site.
+    liveSubmissionAvailable: atsLiveSubmissionAvailable(
+      summarizeApplicationFormAnswers(reviewState.application).ats,
+    ),
     comments: commentRecords,
     company: company ? jsonRecord(company) : null,
+    // What was recorded after the application was sent, newest first (#465).
+    outcomes: await loadRecordedApplicationOutcomes(
+      jsonRecord(reviewState.application),
+      verifiedSubject,
+    ),
     materials: materials.map((material) => ({
       ...material,
       reviewStatus: commentRecords.some(
@@ -1161,10 +1183,10 @@ export async function addApplicationMaterialComments(
   subject: WorkspaceSubject,
 ) {
   const form = await request.formData();
-  return {
-    ...(await saveCommentsFromForm(applicationId, form, subject)),
-    status: 'saved',
-  };
+  // Return only plain data: the loaded review state holds model instances,
+  // which SvelteKit cannot serialize as form action data.
+  const { created } = await saveCommentsFromForm(applicationId, form, subject);
+  return { commentsCreated: created, status: 'saved' };
 }
 
 export async function requestApplicationMaterialTweaks(
@@ -1319,6 +1341,20 @@ export async function approveApplicationForSubmission(
   if (violation) {
     error(400, violation);
   }
+  // An application with a required question still unanswered is not ready
+  // to approve. The page names the questions; this is the same check for
+  // every other caller.
+  const missingAnswers = summarizeApplicationFormAnswers(
+    jsonRecord(reviewState.application),
+  ).missingRequiredAnswers;
+  if (missingAnswers.length > 0) {
+    error(
+      400,
+      `Final submission approval needs every required answer. Missing: ${missingAnswers
+        .map((question) => question.label || question.id)
+        .join('; ')}.`,
+    );
+  }
   const approvedAt = new Date();
   const payload = {
     approvalNotes: stringValue(form.get('approvalNotes')),
@@ -1440,46 +1476,4 @@ export async function approveApplicationForSubmission(
   }
 
   return { commentsCreated: created, status: 'approved' };
-}
-
-export async function recordApplicationSubmissionFromReview(
-  applicationId: string,
-  request: Request,
-  subject: WorkspaceSubject,
-) {
-  const verifiedSubject = requireWorkspaceSubject(subject);
-  await requirePrivateApplication(applicationId, verifiedSubject);
-  const form = await request.formData();
-  await recordApplicationSubmission({
-    applicationId,
-    evidenceUrl: stringValue(form.get('submissionEvidenceUrl')),
-    notes: stringValue(form.get('submissionNotes')),
-    submissionMethod: stringValue(form.get('submissionMethod')),
-    subject: verifiedSubject,
-    submittedByRole: stringValue(form.get('submittedByRole')),
-    taskId: stringValue(form.get('taskId')),
-    user: { id: verifiedSubject.userId },
-  });
-  return { status: 'submission_recorded' };
-}
-
-export async function recordApplicationSubmissionBlockerFromReview(
-  applicationId: string,
-  request: Request,
-  subject: WorkspaceSubject,
-) {
-  const verifiedSubject = requireWorkspaceSubject(subject);
-  await requirePrivateApplication(applicationId, verifiedSubject);
-  const form = await request.formData();
-  await recordApplicationSubmissionBlocker({
-    applicationId,
-    blockerOwnerRole: stringValue(form.get('blockerOwnerRole')),
-    blockerReason: stringValue(form.get('blockerReason')),
-    blockerType: stringValue(form.get('blockerType')),
-    notes: stringValue(form.get('blockerNotes')),
-    subject: verifiedSubject,
-    taskId: stringValue(form.get('taskId')),
-    user: { id: verifiedSubject.userId },
-  });
-  return { status: 'submission_blocked' };
 }

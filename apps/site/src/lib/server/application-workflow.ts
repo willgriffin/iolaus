@@ -10,6 +10,7 @@ import {
   hasFinalApplicationApproval,
 } from '../objects/application-approval-scope.js';
 import {
+  applicationOutcomeOptions,
   normalizeApplicationStatus,
   toApplicationStatus,
   validateApplicationStatusTransition,
@@ -27,12 +28,19 @@ import { getAppConfig, isSharedHosted } from './app-config.js';
 import { commitApplicationIfCurrent } from './application-concurrency.js';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
 import {
+  answerFitsControl,
+  atsQuestionEditing,
+  canonicalAnswerValue,
+  isShortAnswerControl,
+} from './ats/question-control.js';
+import {
   isApplicationPastSubmission,
   parseRequiredAnswers,
   summarizeApplicationFormAnswers,
 } from './auto-submit-eligibility.js';
 import {
   normalizeAnswerLabel,
+  profileFactForLabel,
   resolveLibraryProfileKey,
   reusableAnswerLabelKey,
 } from './candidate-answers.js';
@@ -558,15 +566,27 @@ export async function recordApplicationFormAnswers(
     (q) => !isAtsFileQuestion(schema.ats, q.type),
   );
   const knownQuestionIds = new Set(schemaQuestions.map((q) => q.id));
+  const questionById = new Map(schemaQuestions.map((q) => [q.id, q]));
 
   const answers = parseRequiredAnswers(application.requiredAnswersJson);
   const submittedValues = new Map<string, string>();
+  // Questions whose stored answer this request changed to a new value.
+  const changedQuestionIds = new Set<string>();
+  // What each changed question held before this request.
+  const priorValues = new Map<string, string>();
+  // Questions sent again with the value already stored. The editor does
+  // that only after a request failed, when the answer may have been stored
+  // and its library copy not.
+  const resentQuestionIds = new Set<string>();
   let saved = 0;
   for (const [field, raw] of form.entries()) {
     if (!field.startsWith('answer:')) continue;
     const questionId = field.slice('answer:'.length);
-    if (!knownQuestionIds.has(questionId)) continue;
-    const value = stringValue(raw);
+    const question = questionById.get(questionId);
+    if (!question) continue;
+    // One stored value per meaning: Yes or No on a yes/no question, the
+    // form's own label on a choice.
+    const value = canonicalAnswerValue(schema.ats, question, stringValue(raw));
     submittedValues.set(questionId, value);
     // The review editor prefills every field with the stored answer, so a
     // blank submission is a deliberate clearing of that answer — never a
@@ -580,8 +600,12 @@ export async function recordApplicationFormAnswers(
       continue;
     }
     if (answers[questionId] !== value) {
+      priorValues.set(questionId, stringValue(answers[questionId]));
       answers[questionId] = value;
+      changedQuestionIds.add(questionId);
       saved += 1;
+    } else {
+      resentQuestionIds.add(questionId);
     }
   }
 
@@ -594,6 +618,31 @@ export async function recordApplicationFormAnswers(
     if (
       knownQuestionIds.has(questionId) &&
       stringValue(submittedValues.get(questionId) || answers[questionId])
+    ) {
+      reuseQuestionIds.add(questionId);
+    }
+  }
+  for (const questionId of [...changedQuestionIds, ...resentQuestionIds]) {
+    const question = questionById.get(questionId);
+    if (
+      question &&
+      // Asked for by the editor, per question: only for a field it showed
+      // as remembered by default. The checks below are the server's own.
+      stringValue(form.get(`rememberShort:${questionId}`)) === 'on' &&
+      isShortAnswerControl(atsQuestionEditing(schema.ats, question).control) &&
+      // The editor shows a question as long text, with remembering left
+      // to the user, when its answer does not fit the short control.
+      answerFitsControl(
+        schema.ats,
+        question,
+        canonicalAnswerValue(
+          schema.ats,
+          question,
+          priorValues.get(questionId) ?? '',
+        ),
+      ) &&
+      answerFitsControl(schema.ats, question, answers[questionId] ?? '') &&
+      !profileFactForLabel(question.label)
     ) {
       reuseQuestionIds.add(questionId);
     }
@@ -2508,6 +2557,7 @@ async function closeStalePrivateApplicationAccountTasks(
   applicationId: string,
   nextStatus: string,
   subject: WorkspaceSubject,
+  applicationClosed = false,
 ): Promise<number> {
   const prefix = `application-account:${applicationId}:`;
   const records = (await listPrivateRecords(
@@ -2521,7 +2571,9 @@ async function closeStalePrivateApplicationAccountTasks(
     { db: decisionDatabase() },
   )) as MutableRecord[];
   const currentExternalTaskIds = new Set<string>();
-  if (shouldCreateAccountTask(nextStatus)) {
+  if (applicationClosed) {
+    // Nothing is current for a closed application.
+  } else if (shouldCreateAccountTask(nextStatus)) {
     currentExternalTaskIds.add(`${prefix}${nextStatus}`);
   } else if (nextStatus === 'unknown') {
     currentExternalTaskIds.add(
@@ -2542,10 +2594,15 @@ async function closeStalePrivateApplicationAccountTasks(
     ) {
       continue;
     }
-    await markTaskDone(task, now, {
-      kanbanColumn:
-        stringValue(task.kanbanColumn) || 'needs_account_credentials',
-    });
+    const kanbanColumn =
+      stringValue(task.kanbanColumn) || 'needs_account_credentials';
+    // The work was not done; it stopped being needed. It goes where the
+    // application's other canceled tasks go.
+    if (applicationClosed) {
+      await markTaskCanceled(task, now, { kanbanColumn: 'rejected_archived' });
+    } else {
+      await markTaskDone(task, now, { kanbanColumn });
+    }
     closed += 1;
   }
   return closed;
@@ -2565,12 +2622,18 @@ async function syncApplicationAccountTask(
     return { closed: 0, created: 0, existing: 0 };
   }
 
+  // A rejected, withdrawn or archived application needs no account work
+  // (#463): its open account tasks are canceled and none is created.
+  const applicationClosed = terminalApplicationStatuses.has(
+    stringValue(application.status),
+  );
   const closed = await closeStalePrivateApplicationAccountTasks(
     applicationId,
     status,
     verifiedSubject,
+    applicationClosed,
   );
-  if (!shouldCreateAccountTask(status)) {
+  if (applicationClosed || !shouldCreateAccountTask(status)) {
     return { closed, created: 0, existing: 0 };
   }
 
@@ -3112,7 +3175,19 @@ export function validateSubmittedApplicationPayload(options: {
       'finalApprovedByUserId',
     ),
   };
-  if (!hasFinalApplicationApproval(approvalRecord)) {
+  // Final approval gates the move into `submitted`. A record that is already
+  // there got there through a dedicated action: the review-page recorder,
+  // which checked the approval, or `recordSentApplication()`, for an
+  // application the owner sent themself and that never had one (#454). Its
+  // other fields, such as notes, stay editable. A change that touches the
+  // approval fields themselves is still checked, so an approval cannot be
+  // stripped from a submitted record.
+  const leavesApprovalAlone =
+    toApplicationStatus(current.status) === 'submitted' &&
+    !['finalApprovalAt', 'finalApprovalKind', 'finalApprovedByUserId'].some(
+      (key) => Object.hasOwn(options.payload, key),
+    );
+  if (!leavesApprovalAlone && !hasFinalApplicationApproval(approvalRecord)) {
     return 'Submitted applications require final application approval.';
   }
 
@@ -3602,6 +3677,150 @@ export async function recordApplicationSubmissionBlocker(options: {
   };
 }
 
+const MAX_OUTCOME_NOTE_LENGTH = 500;
+
+/** A calendar day given as YYYY-MM-DD, or null when it is not one. */
+function outcomeDay(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== value
+    ? null
+    : value;
+}
+
+/**
+ * Record what happened to an application after it was sent: an interview,
+ * an offer, a rejection, or the owner withdrawing (#461).
+ *
+ * The generic edit paths refuse these moves because the statuses lock the
+ * application's materials. This is their dedicated action. It changes the
+ * status and nothing else on the application: submission and approval
+ * fields and materials are untouched. The next status must be one the
+ * lifecycle allows from the current one; an outcome that ends the
+ * application must be confirmed.
+ *
+ * The audit record is written first and carries the optional note and day,
+ * so no outcome is recorded without one. The task sync then closes the
+ * follow-up work the new status no longer needs. Nothing is fetched,
+ * generated or queued.
+ */
+export async function recordApplicationOutcome(options: {
+  applicationId: string;
+  /** Required for an outcome that ends the application. */
+  confirmed?: boolean;
+  note?: string;
+  /** The day it happened, as YYYY-MM-DD. Defaults to today. */
+  occurredOn?: string;
+  outcome: string;
+  subject: WorkspaceSubject;
+  user?: Pick<User, 'id'> | null;
+}) {
+  const subject = requireWorkspaceSubject(options.subject);
+  const actingUserId = stringValue(options.user?.id);
+  if (actingUserId && actingUserId !== subject.userId) {
+    error(403, 'Outcome actor is outside the verified workspace.');
+  }
+  const application = (await getPrivateRecord(
+    'Application',
+    stringValue(options.applicationId),
+    subject,
+    { db: decisionDatabase() },
+  )) as MutableRecord | null;
+  if (!application) {
+    error(404, 'Application not found.');
+  }
+
+  const currentStatus = normalizeApplicationStatus(application.status);
+  const requested = stringValue(options.outcome);
+  const outcome = applicationOutcomeOptions(currentStatus).find(
+    (option) => option.value === requested,
+  );
+  if (!outcome) {
+    error(
+      400,
+      requested
+        ? `An application that is ${currentStatus} cannot be recorded as ${requested}.`
+        : 'Choose what happened to the application.',
+    );
+  }
+  const violation = validateApplicationStatusTransition({
+    approvedByUserId: application.approvedByUserId,
+    currentStatus,
+    nextStatus: outcome.value,
+  });
+  if (violation) error(400, violation);
+  if (outcome.closes && options.confirmed !== true) {
+    error(
+      400,
+      `Confirm that the application is ${outcome.label.toLowerCase()}: this ends it.`,
+    );
+  }
+
+  // A browser sends a line break as two characters and counts it as one.
+  const note = stringValue(options.note).replace(/\r\n?/g, '\n');
+  if (note.length > MAX_OUTCOME_NOTE_LENGTH) {
+    error(400, `Keep the note under ${MAX_OUTCOME_NOTE_LENGTH} characters.`);
+  }
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const requestedDay = stringValue(options.occurredOn);
+  const occurredOn = requestedDay ? outcomeDay(requestedDay) : today;
+  if (!occurredOn) error(400, 'Enter the date as a calendar day.');
+  // One day of slack: the owner's "today" can be ahead of the server's.
+  const latest = new Date(now.getTime() + 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  if (occurredOn > latest) error(400, 'The date cannot be in the future.');
+  // Nothing happens to an application before it is sent. One day of slack
+  // for the same reason as above.
+  const submitted = dateValue(application.submittedAt);
+  const earliest = submitted
+    ? new Date(submitted.getTime() - 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10)
+    : '2000-01-01';
+  if (occurredOn < earliest) {
+    error(400, 'The date cannot be before the application was submitted.');
+  }
+
+  const auditInput = {
+    action: 'record_outcome',
+    fromStatus: currentStatus,
+    toStatus: outcome.value,
+  };
+  const attempt = await recordAgentAudit({
+    application,
+    input: auditInput,
+    output: { note, occurredOn },
+    runType: 'application_outcome',
+    status: 'succeeded',
+    user: options.user,
+  });
+
+  if (
+    !(await commitApplicationIfCurrent(application, { status: outcome.value }))
+  ) {
+    const message =
+      'Application changed before its outcome could be recorded. Reload and review the current application.';
+    await recordAgentAudit({
+      application,
+      error: message,
+      // Names the attempt that did not happen, so the page's outcome list
+      // can leave exactly that one out.
+      input: { ...auditInput, attemptAuditId: stringValue(attempt.id) },
+      output: { outcome: 'blocked' },
+      runType: 'application_outcome_blocked',
+      status: 'failed',
+      user: options.user,
+    });
+    error(409, message);
+  }
+
+  await syncApplicationWorkflowTasks(application, subject);
+  return jsonRecord(application);
+}
+
 export async function recordAgentAudit(options: {
   application?: Record<string, unknown>;
   database?: ResolvedDatabase;
@@ -3671,4 +3890,181 @@ export async function recordAgentAudit(options: {
   });
   await run.save();
   return jsonRecord(run);
+}
+
+export interface RecordSentApplicationOptions {
+  /** Where the application was sent: the posting the owner typed. */
+  applicationUrl: string;
+  /** Private notes, kept on the application only. */
+  notes?: string;
+  opportunityId: string;
+  /** When the owner sent it. */
+  sentAt: Date;
+  subject: WorkspaceSubject;
+  submissionMethod?: string;
+  user: Pick<User, 'id'>;
+}
+
+/**
+ * Record an application the owner already sent outside the app (#454).
+ *
+ * This is not `recordApplicationSubmission()`: that one attests that an
+ * approved packet went out and stamps the current time, so it demands final
+ * approval and matching materials. Here there is no packet and never was.
+ * The application is created directly in `submitted` with the date the owner
+ * gives, and carries no final-approval marker, which stays the only thing
+ * that authorizes sending on the owner's behalf.
+ *
+ * Nothing is fetched, generated or queued. It reuses the lifecycle lock, the
+ * private decision (so the posting is not offered again), the audit record
+ * and the task sync every submitted application gets.
+ *
+ * An application the owner already has for the posting is returned as it
+ * is, in whatever status, and nothing is written.
+ */
+export async function recordSentApplication(
+  options: RecordSentApplicationOptions,
+): Promise<{ applicationId: string; existing: boolean }> {
+  const subject = decisionSubject(options);
+  const userId = stringValue(options.user?.id);
+  if (!userId) {
+    error(400, 'Recording a sent application requires an authenticated user.');
+  }
+  const opportunityId = stringValue(options.opportunityId);
+  if (!opportunityId) error(400, 'Opportunity id is required.');
+  const sentAt = options.sentAt;
+  if (!(sentAt instanceof Date) || Number.isNaN(sentAt.getTime())) {
+    error(400, 'Enter the date the application was sent.');
+  }
+  if (sentAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+    error(400, 'The date sent cannot be in the future.');
+  }
+  const method = requireKnownValue(
+    stringValue(options.submissionMethod) || 'company_site',
+    submissionMethods,
+    'Invalid submission method.',
+  );
+  const applicationUrl = stringValue(options.applicationUrl);
+  if (!applicationUrl) error(400, 'Posting URL is required.');
+
+  const result = await withOpportunityLifecycleLock(
+    opportunityId,
+    async () =>
+      await runOpportunityLifecycleTransaction(async () => {
+        const opportunities = (await getCollection('Opportunity', {
+          db: decisionDatabase(),
+        })) as unknown as Collection;
+        const opportunity = await opportunities.get(opportunityId);
+        if (!opportunity) error(404, 'Opportunity not found.');
+
+        const [existing] = (await listPrivateRecords(
+          'Application',
+          subject,
+          {
+            limit: 1,
+            orderBy: 'updated_at DESC',
+            where: { opportunityId },
+          },
+          { db: decisionDatabase() },
+        )) as MutableRecord[];
+        if (existing) {
+          return { application: existing, existing: true };
+        }
+
+        const now = new Date();
+        const decision = (await createPrivateDecision({
+          database: decisionDatabase(),
+          decision: 'accept_to_apply',
+          newStatus: 'applied',
+          opportunityId,
+          previousStatus: stringValue(opportunity.status),
+          reason: 'Recorded an application already sent outside the app.',
+          subject,
+        })) as MutableRecord;
+        await decision.save();
+
+        const application = (await createPrivateRecord(
+          'Application',
+          subject,
+          {
+            accountStatus: 'none_needed',
+            applicationUrl,
+            applyMethod: 'company_site',
+            // The owner sent it themself: that is their approval. No
+            // final-approval kind, date or fingerprint is set.
+            approvedAt: sentAt,
+            approvedByUserId: userId,
+            decisionId: stringValue(decision.id),
+            notes: stringValue(options.notes),
+            opportunityId,
+            status: 'submitted',
+            submissionEvidenceUrl: applicationUrl,
+            submissionMethod: method,
+            submissionNotes: 'Sent outside the app and recorded afterwards.',
+            submittedAt: sentAt,
+            submittedByProfileId: subject.profileId,
+            submittedByRole: 'owner',
+            submittedByUserId: userId,
+          },
+          { db: decisionDatabase() },
+        )) as MutableRecord;
+        await application.save();
+
+        // The posting is answered: close any open review of it.
+        for (const task of await privateRecommendationTasks(
+          opportunityId,
+          subject,
+        )) {
+          if (isActiveTaskStatus(task.status)) {
+            await markTaskDone(task, now, { kanbanColumn: 'submitted' });
+          }
+        }
+        // Audited in the same transaction: no record without its audit.
+        await recordAgentAudit({
+          application,
+          database: decisionDatabase(),
+          input: {
+            action: 'record_sent_elsewhere',
+            submissionMethod: method,
+            submittedByRole: 'owner',
+          },
+          output: {
+            evidenceUrl: applicationUrl,
+            submittedAt: sentAt.toISOString(),
+          },
+          runType: 'application_submission',
+          status: 'succeeded',
+          user: options.user,
+        });
+        return { application, existing: false };
+      }),
+  );
+
+  // Runs after the commit and creates only what is missing, so a request
+  // repeated after this step failed repairs it. An application in any other
+  // status is left exactly as it is.
+  // status is left exactly as it is, and so is one that already has an
+  // after-submission task in any state: the owner may have finished or
+  // cancelled it, and it must not come back.
+  let needsSync = !result.existing;
+  if (
+    result.existing &&
+    normalizeApplicationStatus(result.application.status) === 'submitted'
+  ) {
+    const tasks = (await listPrivateRecords('Task', subject, {
+      limit: 200,
+      where: { applicationId: stringValue(result.application.id) },
+    })) as MutableRecord[];
+    needsSync = !tasks.some((task) =>
+      ['follow_up', 'check_status'].includes(stringValue(task.taskType)),
+    );
+  }
+  if (needsSync) {
+    await syncSubmittedOpportunityStatus(result.application);
+    await syncApplicationWorkflowTasks(result.application, subject);
+  }
+  return {
+    applicationId: stringValue(result.application.id),
+    existing: result.existing,
+  };
 }

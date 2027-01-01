@@ -4,6 +4,7 @@ import {
   normalizeAgentWritablePayload,
 } from '$lib/objects/agent-field-contract';
 import {
+  applicationDedicatedActionMessage,
   applicationSubmissionRequiresDedicatedAction,
   hasFinalApplicationApprovalMutation,
 } from '$lib/objects/application-approval-scope';
@@ -150,10 +151,7 @@ function assertApplicationCreatePayload(
     );
   }
   if (applicationSubmissionRequiresDedicatedAction({ payload })) {
-    error(
-      400,
-      'Application submission must be recorded from the application review page.',
-    );
+    error(400, applicationDedicatedActionMessage({ payload }));
   }
 
   const hasStatus = Object.hasOwn(payload, 'status');

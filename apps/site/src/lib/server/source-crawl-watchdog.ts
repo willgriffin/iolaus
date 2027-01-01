@@ -5,6 +5,7 @@ import {
   recoverPendingSourceCrawlAttempts,
   type SourceCrawlAccounting,
 } from './source-crawl-accounting.js';
+import { SourceCrawlTimeLimitError } from './source-crawl-time-limit.js';
 import {
   SCHEDULED_SOURCE_QUEUE,
   SOURCE_CRAWL_METHOD,
@@ -29,6 +30,22 @@ export const SOURCE_CRAWL_TIMEOUT_STATUS = 'timed_out';
 export const SOURCE_CRAWL_TIMEOUT_ERROR =
   'Source crawl exceeded its configured execution timeout and was stopped by the watchdog.';
 export const SOURCE_CRAWL_RECONCILIATION_BATCH_SIZE = 100;
+/** How long a crawl that could not be recovered is skipped before a retry. */
+export const SOURCE_CRAWL_IRRECOVERABLE_RETRY_MS = 60 * 60_000;
+
+export interface ReapStaleSourceCrawlsOptions {
+  /**
+   * Stop starting new crawl recoveries once this many milliseconds have
+   * elapsed. Remaining crawls are picked up by the next pass.
+   */
+  budgetMs?: number;
+  /** Override how long an irrecoverable crawl is skipped (milliseconds). */
+  irrecoverableRetryMs?: number;
+}
+
+// Crawls whose recovery failed are skipped for a while in this process, so one
+// run neither retries (and re-logs) them every pass nor starves later crawls.
+const irrecoverableCrawls = new WeakMap<object, Map<string, number>>();
 
 export interface SourceCrawlWatchdogStatus {
   active: number;
@@ -291,7 +308,10 @@ export async function completeSourceCrawl(
   return true;
 }
 
-/** Atomically fails a running crawl, its pending attempts, and its aggregates. */
+/**
+ * Atomically fails a running crawl, its pending attempts, and its aggregates.
+ * A crawl stopped at its time limit is recorded as timed out, not failed.
+ */
 export async function failSourceCrawl(
   crawl: SourceCrawlRecord | null,
   error: unknown,
@@ -301,10 +321,14 @@ export async function failSourceCrawl(
   const id = sourceCrawlId(crawl);
   if (!id) return false;
   const db = database ?? (await resolveDatabase(getDbConfig()));
+  const status =
+    error instanceof SourceCrawlTimeLimitError
+      ? SOURCE_CRAWL_TIMEOUT_STATUS
+      : 'failed';
   if (typeof db.transaction !== 'function') {
     if (crawl.status !== 'running' || crawl.finishedAt) return false;
     const finishedAt = new Date();
-    crawl.status = 'failed';
+    crawl.status = status;
     crawl.finishedAt = finishedAt;
     crawl.error = boundedErrorContext(error);
     await crawl.save?.();
@@ -340,16 +364,16 @@ export async function failSourceCrawl(
     );
     await transaction.query(
       `UPDATE source_crawls
-       SET status = 'failed', finished_at = ?, error = ?,
+       SET status = ?, finished_at = ?, error = ?,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
-      [finishedAtParameter, reason, id],
+      [status, finishedAtParameter, reason, id],
     );
     await reconcileSourceCrawlAccountingTransaction(transaction, id);
     return true;
   });
   if (!finalized) return false;
-  crawl.status = 'failed';
+  crawl.status = status;
   crawl.finishedAt = finishedAt;
   crawl.error = reason;
   return true;
@@ -379,6 +403,48 @@ function reportIsolatedSourceCrawlRecoveryFailure(
       phase,
     },
   );
+}
+
+/**
+ * Ownership a stale running crawl must show before the watchdog may end it.
+ * Binds four parameters: both source queues, the job object type and method.
+ *
+ * - A manual crawl carries the exact blank job binding.
+ * - A job-bound crawl whose job row still exists must match that row exactly;
+ *   a pending job (a retry that has not started) is never matched.
+ * - A job-bound crawl whose job row is gone is orphaned. Job retention deletes
+ *   finished jobs, and nothing can then vouch for the crawl or ever finish
+ *   it, so the stale deadline alone decides. The deadline also keeps this
+ *   from matching a crawl that started moments ago.
+ */
+function staleCrawlOwnershipSql(crawl: string, job: string): string {
+  const nonblankExact = (column: string): string =>
+    `NULLIF(CAST(${crawl}.${column} AS TEXT), '') IS NOT NULL
+               AND CAST(${crawl}.${column} AS TEXT) = BTRIM(CAST(${crawl}.${column} AS TEXT))`;
+  return `(
+           (${crawl}.job_id = '' AND ${crawl}.job_attempt = 0
+             AND ${nonblankExact('source_id')})
+           OR EXISTS (
+             SELECT 1 FROM _smrt_jobs AS ${job}
+             WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id
+               AND ${nonblankExact('job_id')}
+               AND ${nonblankExact('source_id')}
+               AND CAST(${job}.object_id AS TEXT) = CAST(${crawl}.source_id AS TEXT)
+               AND ${crawl}.job_attempt > 0 AND ${job}.attempts = ${crawl}.job_attempt
+               AND ${job}.status IN ('running', 'completed', 'failed', 'cancelled')
+               AND ${job}.queue IN (?, ?)
+               AND ${job}.object_type = ? AND ${job}.method = ?
+           )
+           OR (
+             ${nonblankExact('job_id')}
+             AND ${nonblankExact('source_id')}
+             AND ${crawl}.job_attempt > 0
+             AND NOT EXISTS (
+               SELECT 1 FROM _smrt_jobs AS ${job}
+               WHERE CAST(${job}.id AS TEXT) = ${crawl}.job_id
+             )
+           )
+         )`;
 }
 
 async function reconcileInterruptedQueuedSourceCrawl(
@@ -457,24 +523,7 @@ async function reapStaleSourceCrawl(
        WHERE CAST(crawl.id AS TEXT) = ?
          AND crawl.status = 'running' AND crawl.finished_at IS NULL
          AND crawl.started_at IS NOT NULL AND crawl.started_at <= ?
-         AND (
-           (crawl.job_id = '' AND crawl.job_attempt = 0
-             AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT)))
-           OR EXISTS (
-             SELECT 1 FROM _smrt_jobs AS job
-             WHERE CAST(job.id AS TEXT) = crawl.job_id
-               AND NULLIF(CAST(crawl.job_id AS TEXT), '') IS NOT NULL
-               AND CAST(crawl.job_id AS TEXT) = BTRIM(CAST(crawl.job_id AS TEXT))
-               AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-               AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT))
-               AND CAST(job.object_id AS TEXT) = CAST(crawl.source_id AS TEXT)
-               AND crawl.job_attempt > 0 AND job.attempts = crawl.job_attempt
-               AND job.status IN ('running', 'completed', 'failed', 'cancelled')
-               AND job.queue IN (?, ?)
-               AND job.object_type = ? AND job.method = ?
-           )
-         )
+         AND ${staleCrawlOwnershipSql('crawl', 'job')}
        FOR UPDATE SKIP LOCKED`,
       [
         crawlId,
@@ -498,25 +547,7 @@ async function reapStaleSourceCrawl(
           AND finished_at IS NULL
           AND started_at IS NOT NULL
           AND started_at <= ?
-          AND (
-            (job_id = '' AND job_attempt = 0
-              AND NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL
-              AND CAST(source_crawls.source_id AS TEXT) = BTRIM(CAST(source_crawls.source_id AS TEXT)))
-            OR EXISTS (
-              SELECT 1 FROM _smrt_jobs AS owner
-              WHERE CAST(owner.id AS TEXT) = source_crawls.job_id
-                AND NULLIF(CAST(source_crawls.job_id AS TEXT), '') IS NOT NULL
-                AND CAST(source_crawls.job_id AS TEXT) = BTRIM(CAST(source_crawls.job_id AS TEXT))
-                AND NULLIF(CAST(source_crawls.source_id AS TEXT), '') IS NOT NULL
-                AND CAST(source_crawls.source_id AS TEXT) = BTRIM(CAST(source_crawls.source_id AS TEXT))
-                AND CAST(owner.object_id AS TEXT) = CAST(source_crawls.source_id AS TEXT)
-                AND source_crawls.job_attempt > 0
-                AND owner.attempts = source_crawls.job_attempt
-                AND owner.status IN ('running', 'completed', 'failed', 'cancelled')
-                AND owner.queue IN (?, ?)
-                AND owner.object_type = ? AND owner.method = ?
-            )
-          )
+          AND ${staleCrawlOwnershipSql('source_crawls', 'owner')}
         FOR UPDATE SKIP LOCKED
       ), failed_jobs AS (
         UPDATE _smrt_jobs AS job
@@ -599,8 +630,28 @@ async function reapStaleSourceCrawl(
 export async function reapStaleSourceCrawls(
   database?: SmrtDatabase,
   now = new Date(),
+  options: ReapStaleSourceCrawlsOptions = {},
 ): Promise<{ timedOut: number }> {
   const db = database ?? (await resolveDatabase(getDbConfig()));
+  const startedAt = Date.now();
+  const retryMs =
+    options.irrecoverableRetryMs ?? SOURCE_CRAWL_IRRECOVERABLE_RETRY_MS;
+  let quarantine = irrecoverableCrawls.get(db);
+  if (!quarantine) {
+    quarantine = new Map();
+    irrecoverableCrawls.set(db, quarantine);
+  }
+  const skipped = quarantine;
+  const shouldSkip = (crawlId: string): boolean => {
+    const until = skipped.get(crawlId);
+    if (until === undefined) return false;
+    if (until > Date.now()) return true;
+    skipped.delete(crawlId);
+    return false;
+  };
+  const overBudget = (): boolean =>
+    options.budgetMs !== undefined &&
+    Date.now() - startedAt >= options.budgetMs;
   const deadline = new Date(now.getTime() - SOURCE_CRAWL_TIMEOUT_MS);
   if (typeof db.transaction !== 'function') {
     throw new Error('Source crawl watchdog requires database transactions.');
@@ -641,9 +692,12 @@ export async function reapStaleSourceCrawls(
     ],
   );
   for (const crawlId of sourceCrawlIds(interruptedQueued.rows)) {
+    if (shouldSkip(crawlId)) continue;
+    if (overBudget()) break;
     try {
       await reconcileInterruptedQueuedSourceCrawl(db, crawlId, now);
     } catch (error) {
+      skipped.set(crawlId, Date.now() + retryMs);
       reportIsolatedSourceCrawlRecoveryFailure('queued', crawlId, error);
     }
   }
@@ -653,24 +707,7 @@ export async function reapStaleSourceCrawls(
      FROM source_crawls AS crawl
      WHERE crawl.status = 'running' AND crawl.finished_at IS NULL
        AND crawl.started_at IS NOT NULL AND crawl.started_at <= ?
-       AND (
-         (crawl.job_id = '' AND crawl.job_attempt = 0
-           AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-           AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT)))
-         OR EXISTS (
-           SELECT 1 FROM _smrt_jobs AS job
-           WHERE CAST(job.id AS TEXT) = crawl.job_id
-             AND NULLIF(CAST(crawl.job_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.job_id AS TEXT) = BTRIM(CAST(crawl.job_id AS TEXT))
-             AND NULLIF(CAST(crawl.source_id AS TEXT), '') IS NOT NULL
-             AND CAST(crawl.source_id AS TEXT) = BTRIM(CAST(crawl.source_id AS TEXT))
-             AND CAST(job.object_id AS TEXT) = CAST(crawl.source_id AS TEXT)
-             AND crawl.job_attempt > 0 AND job.attempts = crawl.job_attempt
-             AND job.status IN ('running', 'completed', 'failed', 'cancelled')
-             AND job.queue IN (?, ?)
-             AND job.object_type = ? AND job.method = ?
-         )
-       )
+       AND ${staleCrawlOwnershipSql('crawl', 'job')}
      ORDER BY crawl.started_at ASC, crawl.id ASC`,
     [
       deadline,
@@ -682,9 +719,12 @@ export async function reapStaleSourceCrawls(
   );
   let timedOut = 0;
   for (const crawlId of sourceCrawlIds(stale.rows)) {
+    if (shouldSkip(crawlId)) continue;
+    if (overBudget()) break;
     try {
       timedOut += await reapStaleSourceCrawl(db, crawlId, deadline, now);
     } catch (error) {
+      skipped.set(crawlId, Date.now() + retryMs);
       reportIsolatedSourceCrawlRecoveryFailure('timeout', crawlId, error);
     }
   }
@@ -896,5 +936,42 @@ export async function getSourceCrawlWatchdogStatus(
       })),
     staleRunning: count(row.stale_running),
     timedOut: count(row.timed_out),
+  };
+}
+
+export interface SourceCrawlWatchdogRunner {
+  /** Run one bounded pass; resolves immediately when a pass is in flight. */
+  run(): Promise<void>;
+}
+
+/**
+ * Wrap the stale-crawl reaper so a pass never overlaps the previous one, never
+ * rejects, and never runs longer than its budget. Worker startup and the
+ * periodic watchdog share it, so recovery can never block readiness.
+ */
+export function createSourceCrawlWatchdogRunner(
+  database: SmrtDatabase,
+  {
+    budgetMs = 30_000,
+    reap = reapStaleSourceCrawls,
+  }: {
+    budgetMs?: number;
+    reap?: typeof reapStaleSourceCrawls;
+  } = {},
+): SourceCrawlWatchdogRunner {
+  let inFlight: Promise<void> | undefined;
+  return {
+    run() {
+      if (inFlight) return Promise.resolve();
+      inFlight = reap(database, new Date(), { budgetMs })
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          console.error('Source crawl watchdog failed:', error);
+        })
+        .finally(() => {
+          inFlight = undefined;
+        });
+      return inFlight;
+    },
   };
 }

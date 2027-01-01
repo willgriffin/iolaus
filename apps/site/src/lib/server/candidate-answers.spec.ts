@@ -3,9 +3,11 @@ import type { AtsFormSchema } from './ats/types';
 import {
   candidateProfileFacts,
   describeApplicationAnswersBody,
+  eligibilityAnswersFromLibrary,
   loadApplicationAnswersEditorState,
   normalizeAnswerLabel,
   profileFactForLabel,
+  profileFactsWithLinks,
   reusableAnswersFromLibrary,
   seedApplicationAnswers,
   seedApplicationAnswersFromCandidateProfile,
@@ -470,6 +472,7 @@ describe('describeApplicationAnswersBody', () => {
 describe('seedApplicationAnswersFromCandidateProfile', () => {
   beforeEach(() => {
     mocks.collections.clear();
+    mocks.collections.set('CandidateProfileLink', { records: [] });
   });
 
   it('fills only missing answers on the given application and leaves other applications untouched', async () => {
@@ -632,6 +635,108 @@ describe('seedApplicationAnswersFromCandidateProfile', () => {
 describe('loadApplicationAnswersEditorState', () => {
   beforeEach(() => {
     mocks.collections.clear();
+    mocks.collections.set('CandidateProfileLink', { records: [] });
+  });
+
+  it('gives each question its control, and keeps unreadable stored answers visible', async () => {
+    mocks.collections.set('CandidateProfile', {
+      records: [
+        {
+          active: true,
+          email: 'fictional@example.invalid',
+          profileKey: 'default',
+        },
+      ],
+    });
+    mocks.collections.set('CandidateAnswer', { records: [] });
+    const question = (id: string, type: string, extra = {}) => ({
+      id,
+      label: `Fictional ${id}`,
+      required: true,
+      type,
+      ...extra,
+    });
+    const options = [
+      { label: 'Fictional one', value: '1' },
+      { label: 'Fictional two', value: '2' },
+    ];
+
+    const state = await loadApplicationAnswersEditorState(
+      {
+        requiredAnswersJson: JSON.stringify({
+          choice_off: 'Fictional three',
+          choice_ok: 'fictional two',
+          lines: 'Fictional first line\nFictional second line',
+          yn_free: 'Fictional prose answer',
+          yn_typed: 'yes',
+        }),
+        requiredQuestionsJson: JSON.stringify({
+          ats: 'ashby',
+          boardToken: 'fictional',
+          fetchedAt: '2026-10-01T00:00:00.000Z',
+          jobId: '1',
+          questions: [
+            question('yn_typed', 'Boolean'),
+            question('yn_free', 'Boolean'),
+            question('yn_unset', 'Boolean'),
+            question('choice_ok', 'ValueSelect', { options }),
+            question('choice_off', 'ValueSelect', { options }),
+            question('lines', 'String'),
+            { ...question('mail', 'Email'), label: 'Email' },
+            question('long', 'LongText'),
+          ],
+        }),
+      },
+      candidateSubject,
+    );
+
+    const byId = Object.fromEntries(
+      state.questions.map((entry) => [entry.id, entry]),
+    );
+    // Free-text yes is shown as the canonical value; stored JSON is untouched.
+    expect(byId.yn_typed).toMatchObject({
+      control: 'yes_no',
+      rememberedByDefault: true,
+      storedValue: 'yes',
+      value: 'Yes',
+    });
+    // Prose on a yes/no question stays visible as text, never as unset.
+    expect(byId.yn_free).toMatchObject({
+      control: 'long_text',
+      value: 'Fictional prose answer',
+    });
+    expect(byId.yn_unset).toMatchObject({
+      answered: false,
+      control: 'yes_no',
+      value: '',
+    });
+    expect(byId.choice_ok).toMatchObject({
+      control: 'choice',
+      options: ['Fictional one', 'Fictional two'],
+      rememberedByDefault: false,
+      value: 'Fictional two',
+    });
+    expect(byId.choice_off).toMatchObject({
+      control: 'long_text',
+      options: [],
+      value: 'Fictional three',
+    });
+    expect(byId.lines.control).toBe('long_text');
+    // A profile suggestion is shown but is not an answer until it is saved,
+    // and a question the profile answers is never remembered by default.
+    expect(byId.mail).toMatchObject({
+      answered: false,
+      control: 'email',
+      rememberedByDefault: false,
+      source: 'profile',
+      suggested: true,
+      value: 'fictional@example.invalid',
+    });
+    expect(byId.long).toMatchObject({
+      control: 'long_text',
+      rememberedByDefault: false,
+      suggested: false,
+    });
   });
 
   it('labels each field with its source: profile-prefilled, application, or missing', async () => {
@@ -854,5 +959,607 @@ describe('candidate answer library privacy surface', () => {
         (resource: { className: string }) => resource.className,
       ),
     ).not.toContain('CandidateAnswer');
+  });
+});
+
+describe('profile link records as LinkedIn and GitHub facts (#438)', () => {
+  const blank = {
+    email: '',
+    firstName: '',
+    fullName: '',
+    githubUrl: '',
+    lastName: '',
+    linkedinUrl: '',
+    location: '',
+    phone: '',
+    workAuthorization: '',
+  };
+  const linkSchema = greenhouseSchema([
+    {
+      id: 'q_linkedin',
+      label: 'LinkedIn Profile',
+      required: true,
+      type: 'input_text',
+    },
+    { id: 'q_github', label: 'GitHub', required: true, type: 'input_text' },
+  ]);
+  const subject = {
+    profileId: 'profile-1',
+    tenantId: 'tenant-1',
+    userId: 'user-1',
+  };
+
+  beforeEach(() => {
+    mocks.collections.clear();
+    mocks.collections.set('CandidateAnswer', { records: [] });
+    mocks.collections.set('CandidateProfile', {
+      records: [{ active: true, name: 'Example Candidate' }],
+    });
+    mocks.collections.set('CandidateProfileLink', {
+      records: [
+        {
+          href: 'https://github.com/example-candidate',
+          id: 'link-2',
+          label: 'GitHub',
+          sortOrder: 2,
+        },
+        {
+          href: 'https://www.linkedin.com/in/example-candidate',
+          id: 'link-1',
+          label: 'LinkedIn',
+          sortOrder: 1,
+        },
+        {
+          href: 'https://example.com/portfolio',
+          id: 'link-3',
+          label: 'LinkedIn',
+          sortOrder: 0,
+        },
+      ],
+    });
+  });
+
+  it('fills a blank fact from a link on that provider’s host only', () => {
+    expect(
+      profileFactsWithLinks(blank, [
+        { href: 'https://example.com/linkedin', label: 'LinkedIn' },
+        { href: 'javascript:alert(1)', label: 'GitHub' },
+        { href: 'https://github.com/second', id: 'b', sortOrder: 2 },
+        { href: 'https://github.com/first', id: 'a', sortOrder: 1 },
+      ]),
+    ).toEqual({ ...blank, githubUrl: 'https://github.com/first' });
+  });
+
+  it('uses only links the résumé header shows', () => {
+    expect(
+      profileFactsWithLinks(
+        blank,
+        [
+          {
+            href: 'https://github.com/hidden-old',
+            sortOrder: 0,
+            useOnResume: false,
+          },
+          {
+            href: 'https://www.linkedin.com/in/other-key',
+            profileKey: 'contract',
+            sortOrder: 0,
+          },
+          { href: 'https://github.com/current', sortOrder: 1 },
+        ],
+        'default',
+      ),
+    ).toEqual({ ...blank, githubUrl: 'https://github.com/current' });
+  });
+
+  it('keeps the profile’s own field when it is set', () => {
+    expect(
+      profileFactsWithLinks(
+        { ...blank, githubUrl: 'https://github.com/from-profile' },
+        [{ href: 'https://github.com/from-link' }],
+      ).githubUrl,
+    ).toBe('https://github.com/from-profile');
+  });
+
+  it('pre-fills the application’s answers from the link records', async () => {
+    const application: Record<string, unknown> = {
+      id: 'app-1',
+      requiredAnswersJson: '{}',
+      requiredQuestionsJson: schemaJson(linkSchema),
+    };
+
+    const result = await seedApplicationAnswersFromCandidateProfile(
+      application,
+      subject,
+    );
+
+    expect(result.seeded).toBe(2);
+    expect(JSON.parse(String(application.requiredAnswersJson))).toEqual({
+      q_github: 'https://github.com/example-candidate',
+      q_linkedin: 'https://www.linkedin.com/in/example-candidate',
+    });
+  });
+
+  it('shows the links as profile-prefilled in the answers editor', async () => {
+    const state = await loadApplicationAnswersEditorState(
+      {
+        requiredAnswersJson: '{}',
+        requiredQuestionsJson: schemaJson(linkSchema),
+      },
+      subject,
+    );
+
+    expect(
+      state.questions.map((question) => [
+        question.id,
+        question.value,
+        question.source,
+      ]),
+    ).toEqual([
+      [
+        'q_linkedin',
+        'https://www.linkedin.com/in/example-candidate',
+        'profile',
+      ],
+      ['q_github', 'https://github.com/example-candidate', 'profile'],
+    ]);
+  });
+
+  it('reads only the selected profile’s links', async () => {
+    mocks.collections.set('CandidateProfileLink', {
+      records: [
+        {
+          candidateProfileId: 'profile-2',
+          href: 'https://github.com/other-profile',
+        },
+        { href: 'https://github.com/other-user', ownerUserId: 'user-2' },
+      ],
+    });
+    const application: Record<string, unknown> = {
+      requiredAnswersJson: '{}',
+      requiredQuestionsJson: schemaJson(linkSchema),
+    };
+
+    const result = await seedApplicationAnswersFromCandidateProfile(
+      application,
+      subject,
+    );
+
+    expect(result.seeded).toBe(0);
+  });
+});
+
+describe('eligibility answers across wordings (#444)', () => {
+  const emptyFacts = {
+    email: '',
+    firstName: '',
+    fullName: '',
+    githubUrl: '',
+    lastName: '',
+    linkedinUrl: '',
+    location: '',
+    phone: '',
+    workAuthorization: '',
+  };
+  const savedAuthorized = {
+    active: true,
+    id: 'a1',
+    label: 'Are you legally authorized to work in Canada?',
+    profileKey: 'default',
+    updated_at: '2026-09-01T00:00:00.000Z',
+    value: 'Yes',
+  };
+  const savedSponsorship = {
+    active: true,
+    id: 'a2',
+    label:
+      'Will you now or in the future require sponsorship to work in Canada?',
+    profileKey: 'default',
+    updated_at: '2026-09-01T00:00:00.000Z',
+    value: 'No',
+  };
+
+  function seed(
+    rows: Record<string, unknown>[],
+    questions: AtsFormSchema['questions'],
+    schema: (
+      questions: AtsFormSchema['questions'],
+    ) => AtsFormSchema = greenhouseSchema,
+    existingAnswers: Record<string, string> = {},
+  ) {
+    return seedApplicationAnswers({
+      eligibilityAnswers: eligibilityAnswersFromLibrary(rows),
+      existingAnswers,
+      facts: emptyFacts,
+      reusableAnswers: reusableAnswersFromLibrary(rows),
+      schema: schema(questions),
+    });
+  }
+
+  it('offers a saved answer to another wording of the same question and names its source', () => {
+    const result = seed(
+      [savedAuthorized],
+      [
+        {
+          id: 'q1',
+          label: 'Do you have the right to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+      ],
+    );
+    expect(result.answers).toEqual({ q1: 'Yes' });
+    expect(result.seededFrom).toEqual({ q1: 'library' });
+    expect(result.seededFromLabel).toEqual({
+      q1: 'Are you legally authorized to work in Canada?',
+    });
+  });
+
+  it('never answers the opposite question, another country or an unknown wording', () => {
+    const result = seed(
+      [savedAuthorized],
+      [
+        {
+          id: 'sponsorship',
+          label: 'Do you require sponsorship to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+        {
+          id: 'other_country',
+          label: 'Are you legally authorized to work in Germany?',
+          required: true,
+          type: 'input_text',
+        },
+        {
+          id: 'no_country',
+          label: 'Are you legally authorized to work?',
+          required: true,
+          type: 'input_text',
+        },
+        {
+          id: 'more',
+          label: 'Are you authorized to work in Canada? Please explain.',
+          required: true,
+          type: 'input_text',
+        },
+      ],
+    );
+    expect(result.answers).toEqual({});
+    expect(result.seededFrom).toEqual({});
+  });
+
+  it('keeps authorization and sponsorship answers on their own questions', () => {
+    const result = seed(
+      [savedAuthorized, savedSponsorship],
+      [
+        {
+          id: 'authorized',
+          label: 'Do you have the legal right to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+        {
+          id: 'sponsorship',
+          label:
+            'Do you now or will you in the future require visa sponsorship to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+      ],
+    );
+    expect(result.answers).toEqual({ authorized: 'Yes', sponsorship: 'No' });
+  });
+
+  it('seeds nothing for other wordings when two saved wordings disagree', () => {
+    const rows = [
+      savedAuthorized,
+      {
+        ...savedAuthorized,
+        id: 'a3',
+        label: 'Do you have the legal right to work in Canada?',
+        value: 'No',
+      },
+    ];
+    expect(eligibilityAnswersFromLibrary(rows)).toEqual({});
+    const result = seed(rows, [
+      {
+        id: 'other',
+        label: 'Do you have the right to work in Canada?',
+        required: true,
+        type: 'input_text',
+      },
+      {
+        id: 'exact',
+        label: 'Do you have the legal right to work in Canada?',
+        required: true,
+        type: 'input_text',
+      },
+    ]);
+    // The exact label still gets its own saved answer.
+    expect(result.answers).toEqual({ exact: 'No' });
+    expect(result.seededFromLabel).toEqual({});
+  });
+
+  it('prefers the answer saved under the question own label', () => {
+    const result = seed(
+      [
+        savedAuthorized,
+        {
+          ...savedAuthorized,
+          id: 'a4',
+          label: 'Do you have the legal right to work in Canada?',
+          value: 'yes',
+        },
+      ],
+      [
+        {
+          id: 'exact',
+          label: 'Do you have the legal right to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+      ],
+    );
+    expect(result.answers).toEqual({ exact: 'yes' });
+    expect(result.seededFromLabel).toEqual({});
+  });
+
+  it('never replaces the application own answer', () => {
+    const result = seed(
+      [savedAuthorized],
+      [
+        {
+          id: 'q1',
+          label: 'Do you have the right to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+      ],
+      greenhouseSchema,
+      { q1: 'No' },
+    );
+    expect(result.answers).toEqual({ q1: 'No' });
+    expect(result.seededFrom).toEqual({});
+  });
+
+  it('ignores a saved value that is not a plain yes or no', () => {
+    const rows = [{ ...savedAuthorized, value: 'Yes, as a citizen' }];
+    expect(eligibilityAnswersFromLibrary(rows)).toEqual({});
+  });
+
+  it('offers nothing when one saved wording holds a qualified answer', () => {
+    // A plain Yes under one wording and a qualified answer under another:
+    // the qualified one says the plain one is not safe to pass on.
+    const rows = [
+      savedAuthorized,
+      {
+        ...savedAuthorized,
+        id: 'a9',
+        label: 'Do you have the legal right to work in Canada?',
+        value: 'Yes, with a permit that ends next year',
+      },
+    ];
+    expect(eligibilityAnswersFromLibrary(rows)).toEqual({});
+    expect(
+      seed(rows, [
+        {
+          id: 'q1',
+          label: 'Do you have the right to work in Canada?',
+          required: true,
+          type: 'input_text',
+        },
+      ]).answers,
+    ).toEqual({});
+  });
+
+  it('offers a Lever question an answer only when its input kind was recorded', () => {
+    const leverSchema = (
+      questions: AtsFormSchema['questions'],
+    ): AtsFormSchema => ({ ...greenhouseSchema(questions), ats: 'lever' });
+    const label = 'Do you have the right to work in Canada?';
+    const yesNo = [
+      { label: 'Yes', value: 'Yes' },
+      { label: 'No', value: 'No' },
+    ];
+    const result = seed(
+      [savedAuthorized],
+      [
+        // The page class alone: this could be a radio group or a select.
+        { id: 'unknown', label, required: true, type: 'text' },
+        { control: 'text', id: 'text', label, required: true, type: 'text' },
+        {
+          control: 'choice',
+          id: 'radio',
+          label,
+          options: yesNo,
+          required: true,
+          type: 'text',
+        },
+        {
+          control: 'choice',
+          id: 'other',
+          label,
+          options: [
+            { label: 'Fictional citizen', value: 'c' },
+            { label: 'Fictional permit', value: 'p' },
+          ],
+          required: true,
+          type: 'text',
+        },
+      ],
+      leverSchema,
+    );
+    expect(result.answers).toEqual({ radio: 'Yes', text: 'Yes' });
+  });
+
+  it('uses only the newest active row of each saved label', () => {
+    const rows = [
+      { ...savedAuthorized, id: 'old', value: 'No' },
+      {
+        ...savedAuthorized,
+        id: 'new',
+        updated_at: '2026-09-02T00:00:00.000Z',
+        value: 'Yes',
+      },
+      {
+        ...savedAuthorized,
+        active: false,
+        id: 'revoked',
+        label: 'Do you have the legal right to work in Canada?',
+        updated_at: '2026-09-03T00:00:00.000Z',
+        value: 'No',
+      },
+      // A row with no label is never guessed from its key.
+      { active: true, id: 'legacy', labelKey: 'x', value: 'No' },
+    ];
+    expect(eligibilityAnswersFromLibrary(rows)).toEqual({
+      'work_authorized:ca': {
+        label: 'Are you legally authorized to work in Canada?',
+        value: 'Yes',
+      },
+    });
+  });
+
+  it('leaves a choice question unanswered because its options are not recorded', () => {
+    const result = seed(
+      [savedAuthorized],
+      [
+        {
+          id: 'select',
+          label: 'Do you have the right to work in Canada?',
+          required: true,
+          type: 'multi_value_single_select',
+        },
+      ],
+    );
+    expect(result.answers).toEqual({});
+  });
+
+  it('gives a yes/no question type a plain Yes or No', () => {
+    const ashbySchema = (questions: AtsFormSchema['questions']) => ({
+      ...greenhouseSchema(questions),
+      ats: 'ashby',
+    });
+    const result = seed(
+      [{ ...savedAuthorized, value: 'yes' }],
+      [
+        {
+          id: 'bool',
+          label: 'Do you have the right to work in Canada?',
+          required: true,
+          type: 'Boolean',
+        },
+      ],
+      ashbySchema,
+    );
+    expect(result.answers).toEqual({ bool: 'Yes' });
+  });
+
+  it('reuses a free-text country answer across wordings when they agree', () => {
+    const rows = [
+      {
+        active: true,
+        id: 'r1',
+        label: 'Country of residence',
+        updated_at: '2026-09-01T00:00:00.000Z',
+        value: 'New Zealand',
+      },
+    ];
+    const result = seed(rows, [
+      {
+        id: 'residence',
+        label: 'Which country do you currently reside in?',
+        required: true,
+        type: 'input_text',
+      },
+      {
+        id: 'citizenship',
+        label: 'Country of citizenship',
+        required: true,
+        type: 'input_text',
+      },
+    ]);
+    expect(result.answers).toEqual({ residence: 'New Zealand' });
+  });
+
+  it('shows the source question in the editor without claiming a saved copy for the new wording', async () => {
+    mocks.collections.set('CandidateProfile', {
+      records: [
+        { active: true, name: 'Example Candidate', profileKey: 'default' },
+      ],
+    });
+    mocks.collections.set('CandidateProfileLink', { records: [] });
+    mocks.collections.set('CandidateAnswer', { records: [savedAuthorized] });
+
+    const application = {
+      requiredAnswersJson: '',
+      requiredQuestionsJson: schemaJson(
+        greenhouseSchema([
+          {
+            id: 'q1',
+            label: 'Do you have the right to work in Canada?',
+            required: true,
+            type: 'input_text',
+          },
+          {
+            id: 'q2',
+            label: 'Are you legally authorized to work in Canada?',
+            required: true,
+            type: 'input_text',
+          },
+        ]),
+      ),
+    };
+    const state = await loadApplicationAnswersEditorState(
+      application,
+      candidateSubject,
+    );
+    expect(state.questions[0]).toMatchObject({
+      answered: false,
+      inLibrary: false,
+      libraryLabel: 'Are you legally authorized to work in Canada?',
+      savedForReuse: false,
+      source: 'library',
+      value: 'Yes',
+    });
+    // The exact label is an ordinary library answer with no other source.
+    expect(state.questions[1]).toMatchObject({
+      inLibrary: true,
+      libraryLabel: '',
+      source: 'library',
+      value: 'Yes',
+    });
+
+    const summary = await seedApplicationAnswersFromCandidateProfile(
+      application,
+      candidateSubject,
+    );
+    // Packet generation records the exact-label answer only. The other
+    // wording stays a suggestion: unanswered until accepted on this form.
+    expect(summary.seeded).toBe(1);
+    expect(JSON.parse(application.requiredAnswersJson)).toEqual({ q2: 'Yes' });
+    const after = await loadApplicationAnswersEditorState(
+      application,
+      candidateSubject,
+    );
+    expect(after.questions[0]).toMatchObject({
+      answered: false,
+      libraryLabel: 'Are you legally authorized to work in Canada?',
+      suggested: true,
+    });
+
+    // Once the user accepts it, it is this application's own answer.
+    application.requiredAnswersJson = JSON.stringify({ q1: 'Yes', q2: 'Yes' });
+    const accepted = await loadApplicationAnswersEditorState(
+      application,
+      candidateSubject,
+    );
+    expect(accepted.questions[0]).toMatchObject({
+      answered: true,
+      libraryLabel: '',
+      source: 'application',
+      suggested: false,
+    });
   });
 });

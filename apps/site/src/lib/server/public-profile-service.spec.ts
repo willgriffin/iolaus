@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   profile: vi.fn(),
   source: vi.fn(),
   project: vi.fn(),
+  tailoring: vi.fn(),
+  configs: vi.fn(),
   render: vi.fn(),
   write: vi.fn(),
   read: vi.fn(),
@@ -46,7 +48,10 @@ vi.mock('./private-workspace.js', () => ({
   candidateProfileWhere: () => ({ tenantId: 'tenant', ownerUserId: 'owner' }),
   getPrivateRecord: mocks.profile,
 }));
-vi.mock('./resume-data.js', () => ({ loadAdminResumeSource: mocks.source }));
+vi.mock('./resume-data.js', () => ({
+  loadAdminResumeSource: mocks.source,
+  getResumeTailoringConfig: mocks.tailoring,
+}));
 vi.mock('./public-profile-render.js', () => ({
   projectPublicProfileSnapshot: mocks.project,
   renderPublicProfilePdf: mocks.render,
@@ -59,7 +64,9 @@ vi.mock('./resume-files.js', () => ({
   }),
 }));
 vi.mock('./smrt.js', () => ({
-  getCollection: async () => ({ list: mocks.list }),
+  getCollection: async (name: string) => ({
+    list: name === 'ResumeTailoringConfig' ? mocks.configs : mocks.list,
+  }),
 }));
 vi.mock('./public-profile-store.js', () => ({
   createPublicProfileStore: () => ({
@@ -79,6 +86,7 @@ import {
   getPublicProfile,
   getPublicProfileManager,
   getPublicProfilePdf,
+  getPublicProfilePreviewPdf,
   preparePublicProfile,
   publishPublicProfile,
   unpublishPublicProfile,
@@ -143,6 +151,7 @@ beforeEach(() => {
   mocks.getPrepared.mockResolvedValue(revision);
   mocks.read.mockResolvedValue(bytes);
   mocks.list.mockResolvedValue([]);
+  mocks.configs.mockResolvedValue([]);
   mocks.listRevisions.mockResolvedValue([]);
   mocks.resolvePublic.mockResolvedValue({ identity, revision });
 });
@@ -249,8 +258,242 @@ describe('public profile service publication fences', () => {
         name: 'Nurse',
       },
     ]);
-    expect((await getPublicProfileManager({})).profiles).toEqual([
-      { id: 'profile', label: 'Nurse' },
+    mocks.configs.mockResolvedValue([
+      {
+        id: 'short',
+        name: 'Two pages',
+        tenantId: 'tenant',
+        ownerUserId: 'owner',
+        candidateProfileId: 'profile',
+        active: true,
+      },
+      {
+        id: 'retired',
+        name: 'Retired',
+        tenantId: 'tenant',
+        ownerUserId: 'owner',
+        candidateProfileId: 'profile',
+        active: false,
+      },
+      {
+        id: 'foreign',
+        name: 'Foreign',
+        tenantId: 'tenant',
+        ownerUserId: 'other',
+        candidateProfileId: 'profile',
+        active: true,
+      },
+      {
+        id: 'orphan',
+        name: 'Orphan',
+        tenantId: 'tenant',
+        ownerUserId: 'owner',
+        candidateProfileId: 'unlisted',
+        active: true,
+      },
     ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.profiles).toEqual([{ id: 'profile', label: 'Nurse' }]);
+    expect(manager.tailoringConfigs).toEqual([
+      { id: 'short', label: 'Two pages', profileId: 'profile' },
+    ]);
+  });
+});
+
+describe('public profile manager previous visibility', () => {
+  const shown = {
+    ...snapshot,
+    location: 'Synthetic City',
+    links: [{ label: 'Site', url: 'https://example.invalid/' }],
+    experience: [{ role: 'Nurse' }],
+    education: [{ school: 'College' }],
+    skills: [{ label: 'Clinical', skills: ['Triage'] }],
+  };
+  const fromShown = {
+    contacts: { email: false, phone: false, location: true, links: true },
+    sections: { experience: true, education: true, other: false, skills: true },
+  };
+
+  it('offers none before any version has been reviewed', async () => {
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toBeNull();
+  });
+
+  it('reads the published revision, not a newer superseded one', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 2,
+      currentRevisionId: 'published',
+    });
+    mocks.listRevisions.mockResolvedValue([
+      {
+        id: 'superseded',
+        status: 'prepared',
+        baseRevision: 1,
+        snapshot: { ...snapshot, email: 'nurse@example.invalid' },
+      },
+      {
+        id: 'published',
+        status: 'published',
+        baseRevision: 1,
+        snapshot: shown,
+      },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toEqual(fromShown);
+  });
+
+  it('prefers the prepared version awaiting review over the published one', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 2,
+      currentRevisionId: 'published',
+    });
+    mocks.listRevisions.mockResolvedValue([
+      { id: 'pending', status: 'prepared', baseRevision: 2, snapshot: shown },
+      { id: 'published', status: 'published', baseRevision: 1, snapshot },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toEqual(fromShown);
+  });
+
+  it('offers none for an unpublished profile with only old revisions', async () => {
+    mocks.getOwner.mockResolvedValue({
+      ...identity,
+      revision: 3,
+      currentRevisionId: null,
+    });
+    mocks.listRevisions.mockResolvedValue([
+      { id: 'old', status: 'published', baseRevision: 1, snapshot: shown },
+    ]);
+    const manager = await getPublicProfileManager({});
+    expect(manager.previousVisibility).toBeNull();
+  });
+});
+
+describe('public profile PDF tailoring on prepare', () => {
+  const achievement = (title: string) => ({ title, body: 'done', tags: [] });
+  const resume = {
+    profile: {
+      name: 'Synthetic Nurse',
+      title: 'Nurse',
+      summary: '',
+      links: [],
+    },
+    experience: {
+      positions: [
+        {
+          id: 'ward',
+          role: 'Charge Nurse',
+          company: 'Example Hospital',
+          start: '2020-01',
+          end: 'Present',
+          blurb: 'Runs a surgical ward.',
+          achievements: [achievement('Rota'), achievement('Audit')],
+          projects: [],
+        },
+      ],
+      other: [],
+      education: [],
+    },
+    skills: { skillGroups: [], groups: [] },
+  };
+  const config = {
+    id: 'short',
+    active: true,
+    config: {
+      title: 'Not the published headline',
+      droppedAchievementTitles: { ward: ['Audit'] },
+    },
+  };
+  beforeEach(async () => {
+    const actual = await vi.importActual<
+      typeof import('./public-profile-render.js')
+    >('./public-profile-render.js');
+    mocks.project.mockImplementation(actual.projectPublicProfileSnapshot);
+    mocks.source.mockResolvedValue(resume);
+    mocks.tailoring.mockResolvedValue(config);
+  });
+
+  it('never loads or applies a tailoring config when none is picked', async () => {
+    await preparePublicProfile({}, input);
+    expect(mocks.tailoring).not.toHaveBeenCalled();
+    expect(mocks.project).toHaveBeenCalledTimes(1);
+    const stored = mocks.prepare.mock.calls[0][1].snapshot;
+    expect(mocks.render).toHaveBeenCalledTimes(1);
+    expect(mocks.render.mock.calls[0][0]).toBe(stored);
+    expect(stored.experience[0].bullets).toEqual(['Rota: done', 'Audit: done']);
+  });
+
+  it('renders the PDF from the tailored record and stores the full snapshot', async () => {
+    await preparePublicProfile({}, input);
+    const untailored = mocks.prepare.mock.calls[0][1].snapshot;
+    mocks.prepare.mockClear();
+    mocks.render.mockClear();
+
+    await preparePublicProfile({}, { ...input, pdfTailoringId: 'short' });
+    expect(mocks.tailoring).toHaveBeenCalledWith('short', {
+      userId: 'owner',
+      tenantId: 'tenant',
+      profileId: 'profile',
+    });
+    const rendered = mocks.render.mock.calls[0][0];
+    expect(rendered.experience[0].bullets).toEqual(['Rota: done']);
+    expect(rendered.title).toBe('Nurse');
+    // The page, public API and assistant read only this stored snapshot.
+    expect(mocks.prepare.mock.calls[0][1].snapshot).toEqual(untailored);
+    expect(mocks.prepare.mock.calls[0][1]).toMatchObject({
+      pdfSha256: createHash('sha256').update(bytes).digest('hex'),
+      pdfBytes: bytes.length,
+    });
+  });
+
+  it.each([
+    ['missing or foreign', null],
+    ['inactive', { ...config, active: false }],
+    ['inactive (SQLite 0)', { ...config, active: 0 }],
+  ])('refuses a %s tailoring config before reserving or rendering', async (_label, found) => {
+    mocks.tailoring.mockResolvedValue(found);
+    await expect(
+      preparePublicProfile({}, { ...input, pdfTailoringId: 'short' }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(mocks.reserve).not.toHaveBeenCalled();
+    expect(mocks.render).not.toHaveBeenCalled();
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
+  it('refuses a config that cannot be applied', async () => {
+    mocks.tailoring.mockResolvedValue({
+      ...config,
+      config: { droppedAchievementTitles: { ward: 7 } },
+    });
+    await expect(
+      preparePublicProfile({}, { ...input, pdfTailoringId: 'short' }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(mocks.render).not.toHaveBeenCalled();
+  });
+
+  it('serves the preview and the published profile the same stored PDF bytes', async () => {
+    const shaped = Buffer.from('%PDF-shaped-by-config');
+    mocks.render.mockResolvedValue(shaped);
+    const files = new Map<string, Buffer>();
+    mocks.write.mockImplementation(async (path: string, body: Buffer) => {
+      files.set(path, Buffer.from(body));
+    });
+    mocks.read.mockImplementation(async (path: string) => files.get(path));
+    await preparePublicProfile({}, { ...input, pdfTailoringId: 'short' });
+    const prepared = mocks.prepare.mock.calls[0][1];
+    mocks.getPrepared.mockResolvedValue(prepared);
+    mocks.resolvePublic.mockResolvedValue({ identity, revision: prepared });
+
+    const preview = await getPublicProfilePreviewPdf({}, prepared.id);
+    await publishPublicProfile(
+      {},
+      { revisionId: prepared.id, expectedRevision: 0 },
+    );
+    const published = await getPublicProfilePdf(identity.handle);
+    expect(Buffer.from(preview?.body ?? [])).toEqual(shaped);
+    expect(Buffer.from(published?.body ?? [])).toEqual(shaped);
+    expect(files.size).toBe(1);
   });
 });

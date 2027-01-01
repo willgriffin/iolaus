@@ -748,6 +748,119 @@ describe('target-aware truthful resume selection', () => {
   });
 });
 
+describe('target-aware project selection', () => {
+  async function tailoredProjectIds(terms: string[], config: TailoringConfig) {
+    const project = (
+      id: string,
+      achievementTags: string[],
+      tags?: string[],
+    ) => ({
+      id,
+      name: id,
+      tags,
+      achievements: [
+        { title: id, body: `Reviewed ${id} outcome.`, tags: achievementTags },
+      ],
+    });
+    const source: ResumeSource = {
+      profile: {
+        name: 'Candidate',
+        email: '',
+        links: [],
+        title: 'Engineer',
+        summary: 'Reviewed profile.',
+      },
+      experience: {
+        education: [],
+        other: [],
+        positions: [
+          {
+            id: 'role',
+            role: 'Engineer',
+            company: 'Example',
+            start: '2020',
+            end: '2026',
+            achievements: [],
+            projects: [
+              project('storefront', ['storage']),
+              project('newsletter', []),
+              project('runtime', ['backend-runtime']),
+              // Tagged on the project only, not on any bullet.
+              project('gateway', [], ['api-gateway']),
+            ],
+          },
+        ],
+      },
+      skills: {
+        skillGroups: [],
+        groups: [
+          {
+            id: 'software',
+            label: 'Software',
+            skills: [
+              { id: 'backend-runtime', label: 'Node.js' },
+              { id: 'storage', label: 'Storage' },
+            ],
+          },
+        ],
+      },
+    };
+    const canonical = record({
+      id: 'owned-canonical',
+      configSlug: 'canonical',
+      configJson: JSON.stringify(config),
+      ...PRIVATE_OWNERSHIP,
+    });
+    mocks.collections.set('ResumeTailoringConfig', collection([canonical]));
+    mocks.collections.set('ResumeAsset', collection());
+    mocks.loadAdminResumeSource.mockResolvedValueOnce(source);
+    await generateResumeAsset({
+      applicationId: 'application',
+      subject: PRIVATE_SUBJECT,
+      targetOpportunityId: 'posting',
+      targetSkillTerms: terms,
+      filesystem: {} as FilesystemInterface,
+    });
+    const options = mocks.generateResumeArtifacts.mock.calls.at(-1)?.[0];
+    if (!options) throw new Error('Resume renderer was not reached.');
+    return applyTailoring(
+      options.source.profile,
+      options.source.experience,
+      options.source.skills,
+      options.tailoring,
+    ).experience.positions[0]?.projects?.map((item) => item.id);
+  }
+
+  it('keeps the projects that match the posting instead of the first by sort order', async () => {
+    expect(
+      await tailoredProjectIds(['Node.js', 'api-gateway'], {
+        maxProjectsPerPosition: 2,
+      }),
+    ).toEqual(['runtime', 'gateway']);
+  });
+
+  it('keeps canonical project order when the posting matches nothing', async () => {
+    expect(
+      await tailoredProjectIds(['RAG'], { maxProjectsPerPosition: 2 }),
+    ).toEqual(['storefront', 'newsletter']);
+  });
+
+  it('keeps authored emphasis in charge of project selection', async () => {
+    expect(
+      await tailoredProjectIds(['Node.js'], {
+        emphasizeTags: ['storage'],
+        maxProjectsPerPosition: 1,
+      }),
+    ).toEqual(['storefront']);
+    expect(
+      await tailoredProjectIds(['Node.js'], {
+        emphasizeTags: [],
+        maxProjectsPerPosition: 1,
+      }),
+    ).toEqual(['storefront']);
+  });
+});
+
 describe('regenerateResumeAsset', () => {
   it('creates a fresh asset from the selected asset tailoring config', async () => {
     const sourceAsset = record({

@@ -55,7 +55,7 @@ const sessionHandler = createSessionHandler({
   cookieName: sessionCookieName,
   cookieSameSite: 'lax',
   enterTenantContext: true,
-  skipPaths: ['/health', '/live'],
+  skipPaths: ['/health', '/live', '/.well-known/security.txt'],
 });
 
 const authGuard: Handle = async ({ event, resolve }) => {

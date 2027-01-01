@@ -1,9 +1,35 @@
 # Iolaus
 
-An open-source, human-assisted job-search application built with s-m-r-t.
-Candidate facts, opportunities, application preparation, and review are exposed
-through the browser and authenticated agent tools. Employer transmission always
-requires explicit human approval.
+Iolaus is an open-source, human-assisted job-search application. It keeps your
+candidate facts, the opportunities you are tracking and your application
+preparation in one place, matches postings against your skills, and exposes the
+same workspace through the browser and authenticated agent tools.
+
+**It never submits anything to an employer without your explicit approval.**
+Generated materials are drafts for you to review.
+
+Who it is for: job seekers who want a private, reviewable workspace, and
+developers who want to self-host or extend one. It is built with
+[s-m-r-t](https://github.com/happyvertical/smrt).
+
+## Try it
+
+- **Hosted beta: [jobgeni.us](https://jobgeni.us).** Account sign-in is
+  invite-only during the beta; public opportunity search is open to anonymous
+  visitors.
+- **Self-host:** follow [Install locally](#install-locally) for a private
+  single-user install, or
+  [docs/self-hosted-deployment.md](docs/self-hosted-deployment.md) for the
+  PostgreSQL-backed Kubernetes topology.
+
+## Project
+
+- License: [MIT](LICENSE)
+- Help and questions: [SUPPORT.md](SUPPORT.md) (community best-effort; no SLA
+  for free or self-hosted use)
+- Security reports: [SECURITY.md](SECURITY.md)
+- Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) and the
+  [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## Install locally
 

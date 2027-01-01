@@ -119,9 +119,12 @@ export const actions: Actions = {
     await actionFailure(async () => {
       sameOrigin(request, url.origin);
       const form = await readForm(request);
+      const pdfTailoringId = formString(form, 'pdfTailoringId', MAX_ID_LENGTH);
       const prepared = await preparePublicProfile(locals, {
         handle: formString(form, 'handle', MAX_HANDLE_LENGTH),
         profileId: formString(form, 'profileId', MAX_ID_LENGTH),
+        // Empty means "no config": the PDF is the full record, as before.
+        ...(pdfTailoringId ? { pdfTailoringId } : {}),
         visibility: {
           contacts: {
             email: form.get('email') === 'on',

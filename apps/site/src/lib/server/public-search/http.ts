@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { ZodError } from 'zod';
 import { isSharedHosted } from '../app-config.js';
+import {
+  logPublicCatalogFailure,
+  logPublicCatalogRefusal,
+} from './failure-log.js';
 import { consumePublicSearchBudget, PublicSearchError } from './index.js';
 
 const listKeys = new Set([
@@ -49,7 +53,11 @@ export async function publicResponse(
       requests = 0;
     }
     if (++requests > 60)
-      throw new PublicSearchError(429, 'Public request limit exceeded.');
+      throw new PublicSearchError(
+        429,
+        'Public request limit exceeded.',
+        'request_guard',
+      );
     const remaining = await consumePublicSearchBudget(cost);
     const body = JSON.stringify(await produce());
     const headers: Record<string, string> = {
@@ -75,6 +83,8 @@ export async function publicResponse(
         : error instanceof ZodError
           ? 400
           : 503;
+    logPublicCatalogFailure('api', status, error);
+    if (status === 429) logPublicCatalogRefusal('api', error);
     return new Response(
       JSON.stringify({
         type: 'about:blank',

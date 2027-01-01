@@ -147,8 +147,11 @@ own heartbeat; pod running status alone is not accepted as worker health.
 The monitor emits only queue/status counts and source-crawl aggregates. Its SQL
 never selects crawl identifiers, URLs, errors, or payloads; bind its reader role
 to protected aggregate-only views where supported, otherwise grant the exact
-column-level `SELECT` contract above. It fails on stale or timed-out
-provider work. Alert from the cluster's job-failure
+column-level `SELECT` contract above. It fails on stale running crawls or
+a crawl that started in the last 24 hours and timed out; the historical
+timed-out total is reported but does not fail it (see
+[source crawl accounting](source-crawl-accounting.md#deployment-monitor)).
+Alert from the cluster's job-failure
 metric and retain its logs under the deployment's normal restricted log policy.
 Establish queue-depth and provider-error alert thresholds from the isolated
 rehearsal; they are intentionally not guessed in the generic manifest.
@@ -367,9 +370,29 @@ node --import tsx apps/site/scripts/crawl-due-sources.ts --max 10 --budget-minut
 It crawls up to `--max` active root sources whose own cadence says they are due
 (most overdue first), stops early after the time budget, and advances each
 source's `nextCheckAt` (a failed crawl cools down for six hours). Output is counts
-only; it exits non-zero when every attempted crawl failed or one timed out. Each
-source is bounded to 10 minutes. Run it with `concurrencyPolicy: Forbid`, an
-`activeDeadlineSeconds` above the time budget plus 10 minutes, the web runtime environment and
+only; it exits non-zero when every attempted crawl failed or any timed out. Each
+source is bounded to the application crawl timeout (three minutes), the same
+limit after which the stale-crawl watchdog and the deployment monitor treat a
+crawl as abandoned. A timed-out crawl is aborted and given up to 15 seconds to
+stop. A crawl that manages to finish in that time counts as crawled. One that
+stops unfinished is recorded as `timed_out` (which the deployment monitor
+counts; if that write itself fails, the watchdog ends the row later) and the
+run carries on with the remaining due sources, still exiting non-zero at the
+end. If it is still running after those 15 seconds, the request cannot be
+cancelled and the script exits at once.
+
+The output line also carries a `crawls` array with one entry per crawl, in the
+order run: its outcome, the number of postings the board listed (`listed`), how
+many the crawl started on (`processed`), the wall time, and that time split by
+phase (`phaseMs`, plus `otherMs` for the remainder). A crawl that was cut off at
+the limit has an entry too, so a board that never finishes can still be
+measured. The entries hold counts and durations only. The same timing is kept
+on the crawl's row; see
+[Crawl timing](source-crawl-accounting.md#crawl-timing).
+
+Run it with
+`concurrencyPolicy: Forbid`, an `activeDeadlineSeconds` above the time budget
+plus that per-source limit, the web runtime environment and
 labels (egress policy), `IOLAUS_REPO_ROOT`-resolvable working directory `/app`,
 and an `emptyDir` at `/app/.cache` (the crawler's spider cache on a read-only
 root). Board reconciliation (relisting/closing vanished postings) still needs a
@@ -417,3 +440,72 @@ reaches the stricter application checks. Resume files remain limited to 10 MiB;
 review JSON remains limited to 512 KiB. Do not set an unlimited global body
 size. PDF extraction has additional runtime requirements in
 [resume-upload.md](resume-upload.md).
+
+## Public catalog failures
+
+The public catalog answers a failed dependency (its read connection, or the
+shared request budget) with a bare `503` and no detail in the response. The
+cause is written to the web process's error output as one JSON line:
+
+```json
+{"event":"public_catalog.unavailable","where":"page","status":503,"errors":["DatabaseError","Error"],"codes":["CERT_HAS_EXPIRED","DATABASE_ERROR"],"messageCodes":[],"repeatsSinceLastLine":0}
+```
+
+`errors` are the error class names, outermost first, and `codes` are the error
+codes they carry. `messageCodes` holds up to four codes that a message names as
+`code=…`, for drivers that fold the underlying code into the text. Nothing else
+from a message is logged, because driver messages can carry hosts, user names
+and connection strings. The same cause is printed at
+most once a minute; `repeatsSinceLastLine` counts the failures in between.
+A page or JSON API request refused with `429` is logged as its own line, naming the surface and
+the limit that refused it (`shared_budget`, `request_guard` or
+`location_lookup`), at most once a minute per surface and limit:
+
+```json
+{"event":"public_catalog.refused","where":"page","limit":"shared_budget","repeatsSinceLastLine":0}
+```
+
+It holds no address, query or user detail. Other `4xx` answers are not logged.
+A signed-in visitor does not spend the shared anonymous budget when opening a
+catalog page. The JSON API, the sitemap and the MCP app always do, and so do
+"load more" and the filter counts on the search page, so those can still be
+refused for a signed-in visitor.
+
+If the catalog's read connection verifies the database certificate against a
+pinned CA file, that file has to be replaced when the database's CA rotates,
+and the web process restarted so new connections load it. An expired or
+replaced CA shows up here as a certificate code.
+
+## Health check failures
+
+`/health` answers `503` when the runtime readiness check does not pass within
+its limit or the resume cache prime has not settled. The reason is written as
+one JSON line, at most once a minute per reason:
+
+```json
+{"event":"health.not_ready","reason":"probe_timed_out","totalMs":5003,"startMs":3,"probeMs":5000,"notReady":[],"repeatsSinceLastLine":0}
+```
+
+`reason` is `start_timed_out` or `start_failed` (making sure the runtime has
+started), `not_started`, `probe_timed_out` or `probe_failed` (probing the
+dependencies), `not_ready` (the probe answered, with the components that are
+not ready in `notReady`), or `prime_not_settled`. `startMs` and `probeMs` are
+how long each step took; `probeMs` is `null` when the probe was not reached.
+The line holds no host, connection string or error text. The response and the
+limits are unchanged.
+
+## Opportunity page timing
+
+Opportunity list and detail pages load their per-row context (applications,
+assessments, eligibility, screening and review state) through one read budget:
+at most four database reads in flight for a page load, out of a hosted
+process's pool of five. To see where a page's time goes, the web process writes
+one line a minute for list pages and one for detail pages:
+
+```json
+{"event":"opportunity_context.timing","page":"list","rows":100,"totalMs":0,"capacity":4,"peakInFlight":4,"reads":{"applications":0,"assessmentProjections":0},"loadsSinceLastLine":0}
+```
+
+`reads` gives the milliseconds each of the thirteen reads took, by name;
+`loadsSinceLastLine` counts the page loads that were not printed. The line
+carries durations and counts only.

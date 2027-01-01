@@ -1,4 +1,5 @@
 <script lang="ts">
+import { formatAdminDate } from '$lib/admin/date-display';
 import {
   displayFieldLabel,
   type ReferenceOption,
@@ -64,15 +65,7 @@ function isDateField(): boolean {
 }
 
 function displayDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en', {
-    day: 'numeric',
-    hour: field.kind === 'date' ? undefined : 'numeric',
-    minute: field.kind === 'date' ? undefined : '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
+  return formatAdminDate(value, { dateOnly: field.kind === 'date' });
 }
 
 function displayText(): string {

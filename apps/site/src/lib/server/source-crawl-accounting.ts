@@ -24,6 +24,13 @@ export const SOURCE_CRAWL_TERMINAL_OUTCOMES = [
 export type SourceCrawlTerminalOutcome =
   (typeof SOURCE_CRAWL_TERMINAL_OUTCOMES)[number];
 
+/**
+ * Status of a pending attempt that has not recorded any intent. Creating and
+ * preparing an attempt both write it; recording an intent replaces it with
+ * `pending_<intent>:<detail>` before any Opportunity or terminal write.
+ */
+export const SOURCE_CRAWL_ATTEMPT_NO_INTENT_STATUS = 'pending';
+
 export interface SourceCrawlAttemptRecord {
   attemptKey: string;
   duplicateOfSourceCrawlItemId: string;
@@ -51,6 +58,17 @@ export interface CreateSourceCrawlAttemptInput {
 
 export type PrepareSourceCrawlAttemptInput = CreateSourceCrawlAttemptInput;
 
+/** The resolved identities `prepareSourceCrawlAttempt` stores. */
+export type SourceCrawlAttemptPreparedIdentities = Pick<
+  PrepareSourceCrawlAttemptInput,
+  | 'canonicalUrl'
+  | 'companyName'
+  | 'externalId'
+  | 'postingUrl'
+  | 'rawJson'
+  | 'title'
+>;
+
 export type SourceCrawlPersistenceIntent = 'created' | 'relisted' | 'reused';
 export type SourceCrawlNonPersistenceIntent = 'duplicate' | 'skipped';
 
@@ -75,6 +93,8 @@ export interface FinalizeSourceCrawlAttemptInput {
 export interface PersistCreatedSourceCrawlAttemptInput
   extends Omit<FinalizeSourceCrawlAttemptInput, 'outcome'> {
   opportunityId: string;
+  /** Stored with the intent, in place of a separate prepare write. */
+  prepared?: SourceCrawlAttemptPreparedIdentities;
 }
 
 export interface SourceCrawlAccounting {
@@ -114,6 +134,21 @@ function nonblank(expression: string): string {
   return usesSqlite()
     ? `NULLIF(TRIM(${expression}), '')`
     : `NULLIF(BTRIM(${expression}), '')`;
+}
+
+/**
+ * The condition of the attempt index, to repeat in every statement that finds
+ * an attempt by crawl and key.
+ *
+ * The only index on (source_crawl_id, attempt_key) is partial: it leaves out
+ * rows with a blank key. The planner uses a partial index only when the
+ * statement's own conditions imply the index's, and it cannot tell that
+ * `attempt_key = $2` does. Without this condition such a statement falls back
+ * to the plain crawl index and reads every attempt of the crawl. A key that
+ * reaches these statements is never blank, so the condition changes no result.
+ */
+function attemptKeyIsIndexed(): string {
+  return `${nonblank('attempt_key')} IS NOT NULL`;
 }
 
 /**
@@ -335,6 +370,7 @@ export async function prepareSourceCrawlAttempt(
            title = ?, company_name = ?, raw_json = ?,
            status = ?, updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
+         AND ${attemptKeyIsIndexed()}
        RETURNING
          ${returnedId()} AS id,
          source_crawl_id AS "sourceCrawlId",
@@ -366,13 +402,22 @@ export async function prepareSourceCrawlAttempt(
   });
 }
 
-/** Record the exact terminal outcome intended before Opportunity persistence. */
+/**
+ * Record the exact terminal outcome intended before Opportunity persistence.
+ *
+ * With `prepared`, the same statement also stores the final resolved
+ * identities, which is what `prepareSourceCrawlAttempt` does on its own. The
+ * two then become durable together: recovery never sees an intent without the
+ * identities it matches on, and until this commits the attempt has no intent
+ * and is credited nothing.
+ */
 export async function recordSourceCrawlAttemptPersistenceIntent(
   db: SmrtDatabase,
   input: {
     attemptKey: string;
     intent: SourceCrawlPersistenceIntent;
     opportunityId: string;
+    prepared?: SourceCrawlAttemptPreparedIdentities;
     sourceCrawlId: string;
   },
 ): Promise<SourceCrawlAttemptRecord> {
@@ -416,6 +461,7 @@ export async function recordSourceCrawlAttemptTerminalIntent(
       `UPDATE source_crawl_items
        SET status = ?, updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
+         AND ${attemptKeyIsIndexed()}
          AND status IN ('pending', ?)
        RETURNING
          ${returnedId()} AS id,
@@ -537,6 +583,18 @@ export async function recoverPendingSourceCrawlAttempts(
   }
   let recovered = 0;
   for (const [itemId, item] of byItem) {
+    // No intent was recorded, so this attempt never reached persistence: the
+    // crawler commits an intent before it touches an existing Opportunity, and
+    // a created Opportunity commits in one transaction with its intent and
+    // terminal outcome. Whatever matched was persisted by an earlier crawl. On
+    // a re-crawl almost every posting matches one, so refusing here would make
+    // any interrupted crawl irrecoverable. Leave the attempt pending and
+    // uncredited; the caller records it as failed. (Preparing an attempt, or
+    // recording an intent together with its prepared identities, resets its
+    // status, so this relies on an attempt being processed once per crawl.
+    // Re-entering a crawl would at worst leave a reused posting uncredited
+    // here, never credit one falsely.)
+    if (item.itemStatus === SOURCE_CRAWL_ATTEMPT_NO_INTENT_STATUS) continue;
     const [intentStatus = '', intendedOpportunityId = ''] =
       item.itemStatus.split(':', 2);
     const outcome = intentStatus.startsWith('pending_')
@@ -619,17 +677,19 @@ export async function persistCreatedSourceCrawlAttempt<T>(
   if (typeof db.transaction !== 'function') {
     throw new Error('Source crawl accounting requires database transactions.');
   }
+  const { prepared, ...terminal } = input;
   return await db.transaction(async (transaction) => {
     await lockRunningSourceCrawl(transaction, sourceCrawlId);
     await recordPersistenceIntentLocked(transaction, {
       attemptKey,
       intent: 'created',
       opportunityId,
+      prepared,
       sourceCrawlId,
     });
     const value = await persistOpportunity(transaction);
     const attempt = await finalizeLockedSourceCrawlAttempt(transaction, {
-      ...input,
+      ...terminal,
       attemptKey,
       opportunityId,
       outcome: 'created',
@@ -657,7 +717,8 @@ export async function recoverSourceCrawlAttempt(
     const result = await transaction.query(
       `SELECT outcome
        FROM source_crawl_items
-       WHERE source_crawl_id = ? AND attempt_key = ?`,
+       WHERE source_crawl_id = ? AND attempt_key = ?
+         AND ${attemptKeyIsIndexed()}`,
       [sourceCrawlId, attemptKey],
     );
     const outcome = textValue(result.rows[0]?.outcome);
@@ -673,10 +734,18 @@ export async function recoverSourceCrawlAttempt(
  * Fence a terminal outcome so retries can repeat the same decision but cannot
  * overwrite a committed outcome. Aggregate counters reconcile in the same
  * parent-row-locked transaction.
+ *
+ * `recount: false` leaves the aggregates as they are. The terminal outcome is
+ * still written under the parent-row lock; only the rebuild of the crawl's
+ * counters from its rows is left to a later call. A running crawl uses it to
+ * recount every few seconds instead of on every posting. Every path that ends
+ * a crawl rebuilds the counters from the rows itself, so a skipped recount
+ * only delays what a running crawl shows.
  */
 export async function finalizeSourceCrawlAttempt(
   db: SmrtDatabase,
   input: FinalizeSourceCrawlAttemptInput,
+  options: { recount?: boolean } = {},
 ): Promise<SourceCrawlAttemptRecord> {
   const sourceCrawlId = requiredText(input.sourceCrawlId, 'sourceCrawlId');
   if (input.outcome === 'created' && !textValue(input.opportunityId)) {
@@ -688,7 +757,9 @@ export async function finalizeSourceCrawlAttempt(
   return await db.transaction(async (transaction) => {
     await lockSourceCrawl(transaction, sourceCrawlId);
     const record = await finalizeLockedSourceCrawlAttempt(transaction, input);
-    await reconcileLockedSourceCrawlAccounting(transaction, sourceCrawlId);
+    if (options.recount !== false) {
+      await reconcileLockedSourceCrawlAccounting(transaction, sourceCrawlId);
+    }
     return record;
   });
 }
@@ -718,6 +789,7 @@ async function finalizeLockedSourceCrawlAttempt(
            updated_at = CURRENT_TIMESTAMP
        WHERE source_crawl_id = ?
          AND attempt_key = ?
+         AND ${attemptKeyIsIndexed()}
          AND outcome = 'pending'
        RETURNING
          ${returnedId()} AS id,
@@ -770,15 +842,28 @@ async function recordPersistenceIntentLocked(
     attemptKey: string;
     intent: SourceCrawlPersistenceIntent;
     opportunityId: string;
+    prepared?: SourceCrawlAttemptPreparedIdentities;
     sourceCrawlId: string;
   },
 ): Promise<SourceCrawlAttemptRecord> {
   const status = `pending_${input.intent}:${input.opportunityId}`;
+  const prepared = input.prepared;
   const result = await db.query(
     `UPDATE source_crawl_items
-     SET status = ?, updated_at = CURRENT_TIMESTAMP
+     SET ${
+       prepared
+         ? `external_id = ?, posting_url = ?, canonical_url = ?,
+           title = ?, company_name = ?, raw_json = ?,
+           `
+         : ''
+}status = ?, updated_at = CURRENT_TIMESTAMP
      WHERE source_crawl_id = ? AND attempt_key = ? AND outcome = 'pending'
-       AND status IN ('pending', ?)
+       AND ${attemptKeyIsIndexed()}${
+         // Preparing an attempt resets its status, so a decision left by an
+         // attempt that died is replaced when the posting is processed again.
+         // A write that carries the prepared identities stands for both.
+         prepared ? '' : "\n       AND status IN ('pending', ?)"
+}
      RETURNING
        ${returnedId()} AS id,
        source_crawl_id AS "sourceCrawlId",
@@ -789,7 +874,22 @@ async function recordPersistenceIntentLocked(
        COALESCE(status, '') AS status,
        COALESCE(reason, '') AS reason,
        terminal_at AS "terminalAt"`,
-    [status, input.sourceCrawlId, input.attemptKey, status],
+    [
+      ...(prepared
+        ? [
+            textValue(prepared.externalId),
+            textValue(prepared.postingUrl),
+            textValue(prepared.canonicalUrl),
+            textValue(prepared.title),
+            textValue(prepared.companyName),
+            prepared.rawJson ?? '{}',
+          ]
+        : []),
+      status,
+      input.sourceCrawlId,
+      input.attemptKey,
+      ...(prepared ? [] : [status]),
+    ],
   );
   if (result.rows.length !== 1) {
     throw new Error(
@@ -797,6 +897,35 @@ async function recordPersistenceIntentLocked(
     );
   }
   return attemptRecord(result.rows[0]);
+}
+
+/**
+ * Record what the intelligence follow-up decided for one attempt. It writes
+ * the two follow-up columns only and never the accounting ones.
+ */
+export async function recordSourceCrawlAttemptIntelligence(
+  db: QueryableDatabase,
+  input: {
+    id: string;
+    intelligenceEnqueueStatus: string;
+    intelligenceJobId?: string;
+  },
+): Promise<void> {
+  const id = requiredText(input.id, 'id');
+  const updated = await db.query(
+    `UPDATE source_crawl_items
+     SET intelligence_enqueue_status = ?, intelligence_job_id = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [
+      textValue(input.intelligenceEnqueueStatus),
+      textValue(input.intelligenceJobId),
+      id,
+    ],
+  );
+  if (updated.rowCount !== 1) {
+    throw new Error(`Source crawl attempt ${id} does not exist.`);
+  }
 }
 
 /** Rebuild crawl aggregates exclusively from committed attempt rows. */
@@ -948,7 +1077,8 @@ async function selectAttempt(
        COALESCE(reason, '') AS reason,
        terminal_at AS "terminalAt"
      FROM source_crawl_items
-     WHERE source_crawl_id = ? AND attempt_key = ?`,
+     WHERE source_crawl_id = ? AND attempt_key = ?
+       AND ${attemptKeyIsIndexed()}`,
     [sourceCrawlId, attemptKey],
   );
   return result.rows.length === 1 ? attemptRecord(result.rows[0]) : null;

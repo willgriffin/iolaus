@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applicationApprovalScopeChanged,
+  applicationDedicatedActionMessage,
   applicationSubmissionRequiresDedicatedAction,
   clearApplicationApprovalFields,
   hasFinalApplicationApproval,
@@ -101,5 +102,77 @@ describe('final application approval', () => {
         payload: { submittedAt: new Date() },
       }),
     ).toBe(true);
+  });
+});
+
+describe('refusal of a generic write that needs a dedicated action', () => {
+  const submitted = { status: 'submitted' };
+
+  it.each([
+    'interviewing',
+    'offer',
+    'rejected',
+    'withdrawn',
+  ])('points a move to %s at Record outcome', (status) => {
+    const options = { currentRecord: submitted, payload: { status } };
+    expect(applicationSubmissionRequiresDedicatedAction(options)).toBe(true);
+    expect(applicationDedicatedActionMessage(options)).toContain(
+      '"Record outcome" on the application page',
+    );
+  });
+
+  it('points a declined offer at Record outcome (#469)', () => {
+    const options = {
+      currentRecord: { status: 'offer' },
+      payload: { status: 'withdrawn' },
+    };
+    expect(applicationSubmissionRequiresDedicatedAction(options)).toBe(true);
+    expect(applicationDedicatedActionMessage(options)).toContain(
+      '"Record outcome" on the application page',
+    );
+  });
+
+  it('does not name a control the page would not show for that status', () => {
+    for (const [current, status] of [
+      ['approved', 'rejected'],
+      ['draft', 'withdrawn'],
+      ['offer', 'interviewing'],
+      [undefined, 'interviewing'],
+    ] as const) {
+      const message = applicationDedicatedActionMessage({
+        currentRecord: current ? { status: current } : null,
+        payload: { status },
+      });
+      expect(message, `${current} to ${status}`).toContain(
+        'only after it has been submitted',
+      );
+    }
+  });
+
+  it('points archiving at the Archive action', () => {
+    expect(
+      applicationDedicatedActionMessage({
+        currentRecord: submitted,
+        payload: { status: 'archived' },
+      }),
+    ).toContain('Archive action');
+  });
+
+  it('still points a submission at the review page', () => {
+    for (const payload of [
+      { status: 'submitted' },
+      { status: 'submitting' },
+      { submittedAt: new Date('2026-06-04T12:00:00.000Z') },
+      { status: 'interviewing', submissionMethod: 'company_site' },
+    ]) {
+      expect(
+        applicationDedicatedActionMessage({
+          currentRecord: { status: 'approved' },
+          payload,
+        }),
+      ).toBe(
+        'Application submission must be recorded from the application review page.',
+      );
+    }
   });
 });

@@ -254,7 +254,7 @@ describe('Resume record presentation', () => {
         id: 'excluded-skill',
         title: 'Excluded skill',
         context: 'Languages',
-        href: '/admin/skill-category-members',
+        href: '/admin/skills',
       },
     ]);
   });
@@ -425,5 +425,243 @@ describe('Resume record presentation', () => {
         endDate: '2022-09',
       }),
     ]);
+  });
+  it('reports records under an experience or project the owner hid as hidden by choice, not as unavailable', () => {
+    const f = fixture();
+    const add = (key: CareerSectionKey, row: Record<string, unknown>) => {
+      f.rows[key].push(row);
+      f.sections
+        .find((section) => section.key === key)
+        ?.records.push({ id: String(row.id), values: {} });
+    };
+    // A complete experience (role and company) that is switched off.
+    add('experiences', {
+      id: 'off-experience',
+      experienceKey: 'off-experience-key',
+      useOnResume: false,
+    });
+    f.dependencies.experienceRoles.push({
+      experienceId: 'off-experience',
+      titleSnapshot: 'Consultant',
+    });
+    f.dependencies.experienceCompanies.push({
+      experienceId: 'off-experience',
+      companyNameSnapshot: 'Harbor',
+    });
+    add('projects', {
+      id: 'project-under-off',
+      projectKey: 'project-under-off-key',
+      experienceId: 'off-experience',
+      name: 'Rollout',
+    });
+    add('achievements', {
+      id: 'bullet-under-off',
+      experienceId: 'off-experience',
+      body: 'Bullet on the hidden experience',
+    });
+    add('duties', {
+      id: 'duty-under-off-project',
+      projectId: 'project-under-off',
+      body: 'Duty on a project of the hidden experience',
+    });
+    // A project switched off under an experience that is shown.
+    add('projects', {
+      id: 'off-project',
+      projectKey: 'off-project-key',
+      experienceId: 'raw-experience',
+      name: 'Shelved',
+      useOnResume: false,
+    });
+    add('achievements', {
+      id: 'bullet-under-off-project',
+      projectId: 'off-project',
+      body: 'Bullet on the hidden project',
+    });
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    const presentation = (key: CareerSectionKey, id: string) =>
+      data.sections
+        .find((section) => section.key === key)
+        ?.records.find((record) => record.id === id)?.presentation;
+    const withExperience = {
+      inResume: false,
+      hiddenWithParent: true,
+      hiddenReason: 'Hidden because its experience is not shown on the resume.',
+    };
+    expect(presentation('experiences', 'off-experience')).toMatchObject({
+      inResume: false,
+      manuallyExcluded: true,
+      hiddenReason: 'Hidden from the canonical resume.',
+    });
+    expect(presentation('projects', 'project-under-off')).toMatchObject(
+      withExperience,
+    );
+    expect(presentation('achievements', 'bullet-under-off')).toMatchObject(
+      withExperience,
+    );
+    expect(presentation('duties', 'duty-under-off-project')).toMatchObject(
+      withExperience,
+    );
+    expect(presentation('projects', 'off-project')).toMatchObject({
+      inResume: false,
+      manuallyExcluded: true,
+    });
+    expect(
+      presentation('achievements', 'bullet-under-off-project'),
+    ).toMatchObject({
+      inResume: false,
+      hiddenWithParent: true,
+      hiddenReason: 'Hidden because its project is not shown on the resume.',
+    });
+    // Records that are switched off themselves, or simply shown, are not
+    // "hidden with a parent".
+    expect(
+      presentation('experiences', 'off-experience')?.hiddenWithParent,
+    ).toBeUndefined();
+    expect(
+      presentation('projects', 'off-project')?.hiddenWithParent,
+    ).toBeUndefined();
+    expect(
+      presentation('projects', 'raw-project')?.hiddenWithParent,
+    ).toBeUndefined();
+  });
+  it('keeps a record switched off on its own marked as manually excluded under a hidden experience', () => {
+    const f = fixture();
+    const add = (key: CareerSectionKey, row: Record<string, unknown>) => {
+      f.rows[key].push(row);
+      f.sections
+        .find((section) => section.key === key)
+        ?.records.push({ id: String(row.id), values: {} });
+    };
+    add('experiences', {
+      id: 'off-experience',
+      experienceKey: 'off-experience-key',
+      useOnResume: false,
+    });
+    add('achievements', {
+      id: 'off-bullet',
+      experienceId: 'off-experience',
+      body: 'Switched off itself, under a hidden experience',
+      useOnResume: false,
+    });
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    expect(
+      data.sections
+        .find((section) => section.key === 'achievements')
+        ?.records.find((record) => record.id === 'off-bullet')?.presentation,
+    ).toMatchObject({
+      inResume: false,
+      manuallyExcluded: true,
+      hiddenWithParent: true,
+      hiddenReason: 'Hidden from the canonical resume.',
+    });
+  });
+  it('still reports an ambiguous experience and its records as unavailable when it is hidden', () => {
+    const f = fixture();
+    for (const id of ['twin-a', 'twin-b']) {
+      const row = {
+        id,
+        experienceKey: 'twin-key',
+        useOnResume: id === 'twin-a' ? false : undefined,
+      };
+      f.rows.experiences.push(row);
+      f.sections
+        .find((section) => section.key === 'experiences')
+        ?.records.push({ id, values: {} });
+    }
+    const bullet = { id: 'twin-bullet', experienceId: 'twin-a', body: 'Body' };
+    f.rows.achievements.push(bullet);
+    f.sections
+      .find((section) => section.key === 'achievements')
+      ?.records.push({ id: 'twin-bullet', values: {} });
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    expect(
+      data.sections
+        .find((section) => section.key === 'achievements')
+        ?.records.find((record) => record.id === 'twin-bullet')?.presentation,
+    ).toMatchObject({
+      inResume: null,
+      hiddenReason: 'Canonical membership is unavailable for the loaded data.',
+    });
+  });
+  it('explains an other-experience entry the resume leaves out because its role is switched off as an experience', () => {
+    const f = fixture();
+    f.rows.experiences[0].useOnResume = false;
+    f.rows.other.push({
+      id: 'kept-other',
+      role: 'Consultant',
+      company: 'Example',
+      period: '2018',
+    });
+    f.sections
+      .find((section) => section.key === 'other')
+      ?.records.push({ id: 'kept-other', values: {} });
+    // The assembled resume kept one entry and left the duplicate out.
+    f.source.experience.positions = [];
+    f.source.experience.other = [
+      { role: 'Consultant', company: 'Example', period: '2018', body: '' },
+    ];
+
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+    const other = data.sections.find((section) => section.key === 'other');
+    const byId = (id: string) =>
+      other?.records.find((record) => record.id === id)?.presentation;
+
+    expect(byId('valid-other')).toMatchObject({
+      hiddenReason: expect.stringContaining('switched off under Experience'),
+      inResume: false,
+    });
+    // Its own switch is still on and still offered: it is neither shown as
+    // switched off by hand nor locked to the experience.
+    expect(byId('valid-other')?.hiddenWithParent).toBeUndefined();
+    expect(byId('valid-other')?.manuallyExcluded).toBeUndefined();
+    expect(byId('kept-other')).toMatchObject({ inResume: true });
+    expect(byId('kept-other')?.hiddenWithParent).toBeUndefined();
+    // An incomplete entry keeps its own explanation.
+    expect(byId('hidden-other')).toMatchObject({
+      hiddenReason: 'Add a role, company and period to render this entry.',
+      inResume: false,
+    });
+  });
+
+  it('does not guess at a left-out other-experience entry when no experience is switched off', () => {
+    const f = fixture();
+    f.source.experience.other = [];
+
+    const data = buildCareerPresentation(
+      f.source,
+      f.sections,
+      f.rows,
+      f.dependencies,
+      'default',
+    );
+
+    expect(
+      data.sections.find((section) => section.key === 'other')?.records[0]
+        .presentation,
+    ).toMatchObject({ inResume: true });
   });
 });

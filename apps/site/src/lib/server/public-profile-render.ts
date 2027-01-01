@@ -22,7 +22,8 @@ export interface PublicProfileProjectionInput {
 const MAX_TEXT = 4_000;
 const MAX_SHORT_TEXT = 240;
 const MAX_LINKS = 30;
-const MAX_POSITIONS = 40;
+/** Positions past this index are never published. */
+export const MAX_POSITIONS = 40;
 const MAX_BULLETS = 30;
 const MAX_PROJECTS = 20;
 const MAX_EDUCATION = 20;
@@ -243,10 +244,11 @@ function link(label: string, url: string): string {
  * The document is one table so that Chromium repeats the `<thead>` running
  * header (name, left) at the top of every printed page; the masthead on page
  * one sits over the first instance with its own background so the name is not
- * shown twice there.  `.keep` wraps a heading with its date line and summary
- * so a heading never ends a page alone, while bullet lists are free to flow
- * across pages.  Section order (summary, skills, experience, education,
- * additional) and the type hierarchy are mirrored by `PublicProfileResume.svelte`.
+ * shown twice there.  `.keep` wraps a heading with its date line and summary,
+ * and a project's name with its summary, so neither ends a page alone or
+ * splits across pages, while bullet lists are free to flow across pages.
+ * Section order (summary, skills, experience, education, additional) and the
+ * type hierarchy are mirrored by `PublicProfileResume.svelte`.
  */
 export function renderPublicProfileBody(
   snapshot: PublicProfileSnapshotV1,
@@ -282,7 +284,7 @@ export function renderPublicProfileBody(
           ? `<ul class="projects">${position.projects
               .map((project) => {
                 const url = safePublicUrl(project.url);
-                return `<li><strong>${url ? link(project.name, url) : text(project.name)}</strong>${project.summary ? ` <span class="dash" aria-hidden="true">—</span> ${text(project.summary)}` : ''}${bullets(project.bullets)}</li>`;
+                return `<li><div class="keep"><strong>${url ? link(project.name, url) : text(project.name)}</strong>${project.summary ? ` <span class="dash" aria-hidden="true">—</span> ${text(project.summary)}` : ''}</div>${bullets(project.bullets)}</li>`;
               })
               .join('')}</ul>`
           : ''
@@ -368,12 +370,18 @@ export function renderPublicProfileHtml(
   li::before { content:"\\2022"; position:absolute; left:.15em; color:var(--profile-muted); }
   /* En dash: inside the embedded latin subset, so no fallback face is needed. */
   ul ul li::before { content:"\\2013"; }
-  ul.projects { padding-left:1.1em; margin-top:3pt; border-left:1px solid var(--profile-rule); }
-  /* A project item holds a sub-list, so it may paginate; the first bullet stays with the project line. */
-  ul.projects > li { padding-left:0; break-inside:auto; }
+  /* The side rule is drawn per project, not on the list: a list that continues on the next page
+     fills the rest of its page, and a rule on it would run through the blank space under the last
+     project. Items therefore touch (padding, not margin, between them) so the rule has no gaps. */
+  ul.projects { margin-top:3pt; }
+  /* A project item holds a sub-list, so it may paginate between bullets. Its name and summary sit in a
+     .keep block so they never split across pages, and the first bullet stays with that block. */
+  ul.projects > li { margin-bottom:0; padding:0 0 2pt 1.1em; border-left:1px solid var(--profile-rule); break-inside:auto; }
   ul.projects > li > ul { break-before:avoid; }
   ul.projects > li::before { content:none; }
-  ul.projects > li { margin-bottom:2pt; }
+  /* The padding replaces the 2pt margin a project's last bullet used to collapse into. */
+  ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom:0; }
+  ul.projects > li:last-child { padding-bottom:0; margin-bottom:2pt; }
   ul.projects strong { font:600 10pt/1.3 var(--profile-sans); }
   ul.projects .dash { color:var(--profile-muted); }
   ul.projects ul { font-size:9.5pt; margin-top:1pt; }

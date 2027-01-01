@@ -137,17 +137,17 @@ function addRole() {
 {/snippet}
 
 <svelte:head>
-  <title>Set up your job search — Iolaus</title>
+  <title>Set up your job search — Employment Search</title>
 </svelte:head>
 
 <main class="onboarding-shell">
   <header>
     <p class="eyebrow">Private setup</p>
-    <h1>Tell Iolaus what it can safely reuse.</h1>
+    <h1>Choose what can be safely reused.</h1>
     <p>
-      Your profile stays in your local data store. Iolaus asks when a fact is
-      missing and never treats a role-specific answer as reusable unless you
-      explicitly save it.
+      Your profile is private unless you publish it. You are asked when a fact
+      is missing, and a role-specific answer is never treated as reusable
+      unless you explicitly save it.
     </p>
     <p><a href="/admin/career/import">Upload a resume PDF to prefill your experience</a></p>
   </header>
@@ -278,7 +278,7 @@ function addRole() {
 
     <section>
       <h2>Resume source</h2>
-      <p>Select an existing resume asset, or save this setup and add one later. Asset files remain below your local Iolaus data root.</p>
+      <p>Select an existing resume asset, or save this setup and add one later. Resume files are private unless you publish them.</p>
       <label>Resume asset
         <select name="resumeAssetId">
           <option value="">Choose later</option>
@@ -318,7 +318,7 @@ function addRole() {
   </form>
 
   {#if data.reusableAnswers.length}
-    <section class="saved-answers" aria-label="Saved reusable answers">
+    <section id="saved-answers" class="saved-answers" aria-label="Saved reusable answers">
       <h2>Saved reusable answers</h2>
       {#each data.reusableAnswers as answer (answer.id)}
         <form use:enhance method="POST" action="?/revokeReusableAnswer">

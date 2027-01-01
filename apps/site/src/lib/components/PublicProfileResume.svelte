@@ -34,7 +34,7 @@ let { snapshot }: { snapshot: PublicProfileSnapshotV1 } = $props();
           {#if position.projects.length}
             <ul class="projects">
               {#each position.projects as project}
-                <li><strong>{#if project.url}<a href={project.url} target="_blank" rel="noopener noreferrer">{project.name}</a>{:else}{project.name}{/if}</strong>{#if project.summary} <span class="dash" aria-hidden="true">—</span> {project.summary}{/if}{#if project.bullets?.length}<ul>{#each project.bullets as bullet}<li>{bullet}</li>{/each}</ul>{/if}</li>
+                <li><div class="keep"><strong>{#if project.url}<a href={project.url} target="_blank" rel="noopener noreferrer">{project.name}</a>{:else}{project.name}{/if}</strong>{#if project.summary}{' '}<span class="dash" aria-hidden="true">—</span> {project.summary}{/if}</div>{#if project.bullets?.length}<ul>{#each project.bullets as bullet}<li>{bullet}</li>{/each}</ul>{/if}</li>
               {/each}
             </ul>
           {/if}
@@ -129,7 +129,16 @@ let { snapshot }: { snapshot: PublicProfileSnapshotV1 } = $props();
   a { color: var(--profile-accent); text-decoration: underline; text-underline-offset: .15em; }
   :is(a):focus-visible { outline: 2px solid var(--profile-accent); outline-offset: 3px; }
   /* Print pins light and paginates like the PDF: headings keep their first
-     lines, lists flow.  The toggle selector must be repeated here so this
+     lines, a project's name and summary stay whole, lists flow.  The toggle selector must be repeated here so this
      rule ties its specificity and wins by source order. */
   @media print { .profile, :global(:root[data-color-scheme]) .profile { --profile-bg: #ffffff; --profile-ink: #1a1814; --profile-ink-soft: #3a3630; --profile-muted: #5c584f; --profile-rule: #d6d1c2; --profile-accent: #1a1814; } a { text-decoration: none; } h2, h3 { break-after: avoid; } .keep, li { break-inside: avoid; } ul.projects > li { break-inside: auto; } ul.projects > li > ul { break-before: avoid; } p { orphans: 2; widows: 2; } }
+  /* In print the side rule is drawn per project, as in the PDF: a list that
+     continues on the next page fills the rest of its page, and a rule on it
+     would run through the blank space under the last project.  Items touch
+     (padding, not margin, between them) so the rule has no gaps. */
+  @media print { ul.projects { padding-left: 0; border-left: 0; } ul.projects > li { margin-bottom: 0; padding: 0 0 .3rem 1.2em; border-left: 1px solid var(--profile-rule); } ul.projects > li:not(:last-child) > ul > li:last-child { margin-bottom: 0; } ul.projects > li:last-child { padding-bottom: 0; margin-bottom: .3rem; }
+    /* An app-wide `.projects` rule makes this list a flex column with an 18px gap, which a
+       per-project rule cannot cover. In print the gap moves inside each project so the rule
+       is continuous and the spacing stays what it was. */
+    ul.projects { gap: 0; } ul.projects > li:not(:last-child) { padding-bottom: calc(.3rem + 18px); } }
 </style>

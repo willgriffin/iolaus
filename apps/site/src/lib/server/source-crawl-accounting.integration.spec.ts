@@ -16,8 +16,10 @@ import {
   persistCreatedSourceCrawlAttempt,
   prepareSourceCrawlAttempt,
   reconcileSourceCrawlAccounting,
+  recordSourceCrawlAttemptIntelligence,
   recordSourceCrawlAttemptPersistenceIntent,
   recordSourceCrawlAttemptTerminalIntent,
+  recoverPendingSourceCrawlAttempts,
   recoverSourceCrawlAttempt,
 } from './source-crawl-accounting.js';
 import { ensureSourceCrawlOpportunityGuard } from './source-crawl-opportunity-integrity.js';
@@ -26,12 +28,31 @@ import {
   failSourceCrawl,
 } from './source-crawl-watchdog.js';
 
+// Opt-in: needs DATABASE_URL to name a disposable PostgreSQL database that has
+// been migrated (`db:migrate -- --maintenance-window` on a fresh one). The
+// suite builds its accounting tables in a schema of its own and drops it
+// afterwards; the ORM case writes to the migrated `public.opportunities` and
+// removes its rows.
 const runPostgresCoverage = process.env.SOURCE_CRAWL_ACCOUNTING_DB === '1';
 const schema = `source_crawl_accounting_${randomUUID().replaceAll('-', '')}`;
 type SmrtDatabase = Awaited<ReturnType<typeof resolveDatabase>>;
 type DbSession = Awaited<
   ReturnType<NonNullable<SmrtDatabase['acquireSession']>>
 >;
+
+/**
+ * A running crawl as the crawler holds it when no job owns it: the owner
+ * binding the completion and failure writes check against the stored row.
+ */
+function manualCrawl(id: string) {
+  return {
+    finishedAt: null as Date | null,
+    id,
+    jobAttempt: 0,
+    jobId: '',
+    status: 'running',
+  };
+}
 
 function transactionalSession(session: DbSession): SmrtDatabase {
   return {
@@ -81,6 +102,8 @@ describe.runIf(runPostgresCoverage)(
         CREATE TABLE ${schema}.source_crawls (
           id UUID PRIMARY KEY,
           source_id TEXT NOT NULL DEFAULT 'source-1',
+          job_id TEXT NOT NULL DEFAULT '',
+          job_attempt INTEGER NOT NULL DEFAULT 0,
           status TEXT NOT NULL DEFAULT 'running',
           started_at TIMESTAMP,
           finished_at TIMESTAMP,
@@ -133,6 +156,7 @@ describe.runIf(runPostgresCoverage)(
           content_fingerprint TEXT,
           content_version INTEGER,
           intelligence_enqueue_status TEXT,
+          intelligence_job_id TEXT,
           reason TEXT,
           raw_json TEXT,
           created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -166,9 +190,6 @@ describe.runIf(runPostgresCoverage)(
         status: 'running',
       };
       const failed = { ...completed, id: randomUUID() };
-      await primary.query(`ALTER TABLE source_crawls
-        ADD COLUMN job_id TEXT NOT NULL DEFAULT '',
-        ADD COLUMN job_attempt INTEGER NOT NULL DEFAULT 0`);
       await primary.query('INSERT INTO source_crawls (id) VALUES (?), (?)', [
         completed.id,
         failed.id,
@@ -290,6 +311,117 @@ describe.runIf(runPostgresCoverage)(
           'DELETE FROM public.opportunities WHERE id IN (?, ?)',
           opportunityIds,
         );
+      }
+    });
+
+    it('finds an attempt through the attempt index in every statement keyed by crawl and attempt', async () => {
+      if (!primary) throw new Error('Missing primary session.');
+      const session = primary;
+      const crawlId = randomUUID();
+      const opportunityId = randomUUID();
+      await session.query('INSERT INTO source_crawls (id) VALUES (?)', [
+        crawlId,
+      ]);
+      await session.query('INSERT INTO opportunities (id) VALUES (?)', [
+        opportunityId,
+      ]);
+      const recorded: { parameters?: unknown[]; sql: string }[] = [];
+      const recording = () =>
+        transactionalSession({
+          query: async (sql: string, parameters?: unknown[]) => {
+            recorded.push({ parameters, sql });
+            return parameters
+              ? await session.query(sql, parameters)
+              : await session.query(sql);
+          },
+        } as unknown as DbSession);
+
+      // One posting written through to an opportunity, one skipped: every
+      // statement a posting's accounting runs.
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        sourceCrawlId: crawlId,
+      });
+      await prepareSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        externalId: 'indexed-1',
+        postingUrl: 'https://example.com/indexed-1',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptPersistenceIntent(recording(), {
+        attemptKey: '1',
+        intent: 'reused',
+        opportunityId,
+        sourceCrawlId: crawlId,
+      });
+      await finalizeSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        opportunityId,
+        outcome: 'reused',
+        sourceCrawlId: crawlId,
+        status: 'duplicate',
+      });
+      // Finalizing again finds nothing pending and reads the attempt back.
+      await finalizeSourceCrawlAttempt(recording(), {
+        attemptKey: '1',
+        opportunityId,
+        outcome: 'reused',
+        sourceCrawlId: crawlId,
+        status: 'duplicate',
+      });
+      // The intent as a crawl writes it: together with the final identities.
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '3',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptPersistenceIntent(recording(), {
+        attemptKey: '3',
+        intent: 'reused',
+        opportunityId,
+        prepared: {
+          externalId: 'indexed-3',
+          postingUrl: 'https://example.com/indexed-3',
+        },
+        sourceCrawlId: crawlId,
+      });
+      await createSourceCrawlAttempt(recording(), {
+        attemptKey: '2',
+        sourceCrawlId: crawlId,
+      });
+      await recordSourceCrawlAttemptTerminalIntent(recording(), {
+        attemptKey: '2',
+        outcome: 'skipped',
+        sourceCrawlId: crawlId,
+        status: 'skipped_not_relevant',
+      });
+      await recoverSourceCrawlAttempt(recording(), {
+        attemptKey: '2',
+        sourceCrawlId: crawlId,
+      });
+
+      const byAttempt = recorded.filter(
+        ({ sql }) => /attempt_key = \?/.test(sql) && !/^\s*INSERT/i.test(sql),
+      );
+      // Prepare, the intent with and without the final identities, finalize,
+      // terminal intent, and the two reads of an attempt.
+      expect(new Set(byAttempt.map(({ sql }) => sql)).size).toBe(7);
+      // The table here is a few rows, where the planner would read it whole
+      // whatever indexes exist. With that plan priced out, it names the
+      // attempt index only if the statement's conditions let it use one.
+      await session.query('BEGIN');
+      try {
+        await session.query('SET LOCAL enable_seqscan = off');
+        for (const { parameters, sql } of byAttempt) {
+          const plan = await session.query(`EXPLAIN ${sql}`, parameters ?? []);
+          const text = (plan.rows as Record<string, unknown>[])
+            .map((row) => String(Object.values(row)[0]))
+            .join('\n');
+          expect(text, sql).toContain(
+            'source_crawl_items_source_crawl_attempt_uidx',
+          );
+        }
+      } finally {
+        await session.query('ROLLBACK');
       }
     });
 
@@ -565,7 +697,7 @@ describe.runIf(runPostgresCoverage)(
         },
       } as unknown as SmrtDatabase;
       const completion = completeSourceCrawl(
-        { id: crawlId, status: 'running' },
+        manualCrawl(crawlId),
         { error: '', status: 'completed' },
         completionDatabase,
       );
@@ -687,7 +819,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker process disappeared after opportunity save',
           transactionalSession(primary),
         ),
@@ -767,7 +899,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'ambiguous recovery',
           transactionalSession(primary),
         ),
@@ -783,12 +915,21 @@ describe.runIf(runPostgresCoverage)(
       expect(state.rows[0]).toEqual({ outcome: 'pending', status: 'running' });
     });
 
-    it('fails closed when a durable match has no recorded persistence intent', async () => {
+    it("does not credit an earlier crawl's posting to an interrupted attempt that recorded no intent", async () => {
       if (!primary) throw new Error('Missing primary session.');
       const crawlId = randomUUID();
+      const knownOpportunityId = randomUUID();
       await primary.query(
         'INSERT INTO source_crawls (id, source_id, started_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
         [crawlId, 'source-missing-intent'],
+      );
+      // An earlier crawl persisted this posting. The interrupted attempt
+      // resolved the same identity but never recorded an intent, so it never
+      // reached persistence.
+      await primary.query(
+        `INSERT INTO opportunities (id, source_id, external_id)
+         VALUES (?, 'source-missing-intent', 'missing-intent-identity')`,
+        [knownOpportunityId],
       );
       await createSourceCrawlAttempt(transactionalSession(primary), {
         attemptKey: 'missing-intent',
@@ -799,28 +940,79 @@ describe.runIf(runPostgresCoverage)(
         externalId: 'missing-intent-identity',
         sourceCrawlId: crawlId,
       });
+
+      // Recovery credits nothing and leaves the attempt pending, so the
+      // caller that owns the crawl's terminal state records it as failed.
+      await expect(
+        transactionalSession(primary).transaction?.(
+          async (transaction) =>
+            await recoverPendingSourceCrawlAttempts(
+              transaction as never,
+              crawlId,
+            ),
+        ),
+      ).resolves.toBe(0);
+      const state = await primary.query(
+        `SELECT item.outcome, item.status AS "itemStatus",
+                item.opportunity_id AS "opportunityId"
+         FROM source_crawl_items AS item
+         WHERE item.source_crawl_id = ?`,
+        [crawlId],
+      );
+      expect(state.rows[0]).toEqual({
+        itemStatus: 'pending',
+        opportunityId: null,
+        outcome: 'pending',
+      });
+      const opportunities = await primary.query(
+        `SELECT CAST(id AS TEXT) AS id FROM opportunities
+         WHERE source_id = 'source-missing-intent'`,
+      );
+      expect(opportunities.rows).toEqual([{ id: knownOpportunityId }]);
+    });
+
+    it('fails closed when a recorded intent is not one recovery understands', async () => {
+      if (!primary) throw new Error('Missing primary session.');
+      const crawlId = randomUUID();
+      await primary.query(
+        'INSERT INTO source_crawls (id, source_id, started_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+        [crawlId, 'source-unknown-intent'],
+      );
+      await createSourceCrawlAttempt(transactionalSession(primary), {
+        attemptKey: 'unknown-intent',
+        sourceCrawlId: crawlId,
+      });
+      await prepareSourceCrawlAttempt(transactionalSession(primary), {
+        attemptKey: 'unknown-intent',
+        externalId: 'unknown-intent-identity',
+        sourceCrawlId: crawlId,
+      });
+      await primary.query(
+        `UPDATE source_crawl_items SET status = 'pending_merged:elsewhere'
+         WHERE source_crawl_id = ?`,
+        [crawlId],
+      );
       await primary.query(
         `INSERT INTO opportunities (id, source_id, external_id)
-         VALUES (?, 'source-missing-intent', 'missing-intent-identity')`,
+         VALUES (?, 'source-unknown-intent', 'unknown-intent-identity')`,
         [randomUUID()],
       );
 
       await expect(
-        failSourceCrawl(
-          { id: crawlId, status: 'running' },
-          'missing intent recovery',
-          transactionalSession(primary),
+        transactionalSession(primary).transaction?.(
+          async (transaction) =>
+            await recoverPendingSourceCrawlAttempts(
+              transaction as never,
+              crawlId,
+            ),
         ),
       ).rejects.toThrow('no unambiguous persistence intent');
       const state = await primary.query(
-        `SELECT crawl.status, item.outcome
-         FROM source_crawls AS crawl
-         JOIN source_crawl_items AS item
-           ON item.source_crawl_id = CAST(crawl.id AS TEXT)
-         WHERE crawl.id = ?`,
+        `SELECT item.outcome FROM source_crawl_items AS item
+         WHERE item.source_crawl_id = ?`,
         [crawlId],
       );
-      expect(state.rows[0]).toEqual({ outcome: 'pending', status: 'running' });
+      expect(state.rows[0]).toEqual({ outcome: 'pending' });
     });
 
     it('does not credit a foreign later-crawl Opportunity to a pre-save created intent', async () => {
@@ -858,7 +1050,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared before its own opportunity insert',
           transactionalSession(primary),
         ),
@@ -916,7 +1108,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared after final-detail save',
           transactionalSession(primary),
         ),
@@ -1072,7 +1264,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared after save',
           transactionalSession(primary),
         ),
@@ -1111,7 +1303,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'worker disappeared before terminal write returned',
           transactionalSession(primary),
         ),
@@ -1193,7 +1385,7 @@ describe.runIf(runPostgresCoverage)(
       );
       await inserted;
       const watchdog = failSourceCrawl(
-        { id: crawlId, status: 'running' },
+        manualCrawl(crawlId),
         'watchdog raced the save',
         transactionalSession(concurrent),
       );
@@ -1264,7 +1456,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'process lost after foreign-source URL reuse',
           transactionalSession(primary),
         ),
@@ -1314,7 +1506,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'process lost after skipped intent',
           transactionalSession(primary),
         ),
@@ -1346,7 +1538,7 @@ describe.runIf(runPostgresCoverage)(
 
       await expect(
         failSourceCrawl(
-          { id: crawlId, status: 'running' },
+          manualCrawl(crawlId),
           'forced reconciliation failure',
           transactionalSession(primary),
         ),
@@ -1451,6 +1643,545 @@ describe.runIf(runPostgresCoverage)(
         externalFirst.filter((key) => externalSecond.includes(key)),
       ).toEqual(['external:source-1:shared-external-id']);
       await assertContends(externalFirst, externalSecond);
+    });
+
+    describe('fewer accounting round trips per posting', () => {
+      const resolved = {
+        canonicalUrl: 'https://provider.example/final/77',
+        companyName: 'Example Works',
+        externalId: 'final-77',
+        postingUrl: 'https://alias.example/discovered/77',
+        rawJson: JSON.stringify({
+          provider: { id: 77 },
+          recoveryIdentities: { finalUrl: 'https://provider.example/final/77' },
+        }),
+        title: 'Platform Engineer',
+      };
+      const listed = {
+        canonicalUrl: 'https://alias.example/listed/77',
+        companyName: 'Example Works',
+        externalId: '',
+        postingUrl: 'https://alias.example/discovered/77',
+        rawJson: JSON.stringify({ provider: { id: 77 } }),
+        title: 'Platform Engineer',
+      };
+      const terminalMetadata = {
+        canonicalUrl: resolved.canonicalUrl,
+        companyName: resolved.companyName,
+        externalId: resolved.externalId,
+        postingUrl: resolved.postingUrl,
+        rawJson: JSON.stringify({ provider: { id: 77 } }),
+        title: resolved.title,
+      };
+
+      async function newCrawl(sourceId: string) {
+        if (!primary) throw new Error('Missing primary session.');
+        const crawlId = randomUUID();
+        await primary.query(
+          'INSERT INTO source_crawls (id, source_id, started_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+          [crawlId, sourceId],
+        );
+        return crawlId;
+      }
+
+      /** Everything an attempt row holds except its ids and timestamps. */
+      async function attemptRows(crawlId: string) {
+        if (!primary) throw new Error('Missing primary session.');
+        const result = await primary.query(
+          `SELECT attempt_key, outcome, terminal_at IS NOT NULL AS terminal,
+                  opportunity_id, duplicate_of_source_crawl_item_id,
+                  external_id, posting_url, canonical_url, title, company_name,
+                  status, content_fingerprint, content_version,
+                  intelligence_enqueue_status, intelligence_job_id, reason,
+                  raw_json, context
+           FROM source_crawl_items WHERE source_crawl_id = ?
+           ORDER BY attempt_key`,
+          [crawlId],
+        );
+        return result.rows;
+      }
+
+      async function counters(crawlId: string) {
+        if (!primary) throw new Error('Missing primary session.');
+        const result = await primary.query(
+          `SELECT status, result_count, new_opportunity_count, duplicate_count,
+                  skipped_count, attempt_count, terminal_count, pending_count,
+                  reused_count, relisted_count, failed_persistence_count
+           FROM source_crawls WHERE id = ?`,
+          [crawlId],
+        );
+        return result.rows[0];
+      }
+
+      async function insertOpportunity(sourceId: string, id = randomUUID()) {
+        if (!primary) throw new Error('Missing primary session.');
+        await primary.query(
+          `INSERT INTO opportunities (id, source_id, canonical_url)
+           VALUES (?, ?, ?)`,
+          [id, sourceId, resolved.canonicalUrl],
+        );
+        return id;
+      }
+
+      it('ends a reused posting with the same row and counters as the separate prepare and intent writes', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const run = async (merged: boolean) => {
+          const sourceId = `source-reused-${merged ? 'merged' : 'separate'}`;
+          const crawlId = await newCrawl(sourceId);
+          const opportunityId = await insertOpportunity(sourceId);
+          await createSourceCrawlAttempt(database, {
+            ...listed,
+            attemptKey: '1',
+            sourceCrawlId: crawlId,
+          });
+          if (!merged) {
+            await prepareSourceCrawlAttempt(database, {
+              ...resolved,
+              attemptKey: '1',
+              sourceCrawlId: crawlId,
+            });
+          }
+          await recordSourceCrawlAttemptPersistenceIntent(database, {
+            attemptKey: '1',
+            intent: 'reused',
+            opportunityId,
+            prepared: merged ? resolved : undefined,
+            sourceCrawlId: crawlId,
+          });
+          const beforeTerminal = await attemptRows(crawlId);
+          await finalizeSourceCrawlAttempt(
+            database,
+            {
+              ...terminalMetadata,
+              attemptKey: '1',
+              contentFingerprint: 'fingerprint-77',
+              contentVersion: 3,
+              opportunityId,
+              outcome: 'reused',
+              sourceCrawlId: crawlId,
+              status: 'duplicate',
+            },
+            merged ? { recount: false } : undefined,
+          );
+          await recordSourceCrawlAttemptIntelligence(primary as never, {
+            id: (
+              await primary?.query(
+                'SELECT CAST(id AS TEXT) AS id FROM source_crawl_items WHERE source_crawl_id = ?',
+                [crawlId],
+              )
+            )?.rows[0].id as string,
+            intelligenceEnqueueStatus: 'unchanged',
+          });
+          await reconcileSourceCrawlAccounting(database, crawlId, {
+            requireTerminal: true,
+          });
+          const normalize = (rows: Record<string, unknown>[]) =>
+            rows.map((row) => ({
+              ...row,
+              opportunity_id: row.opportunity_id ? 'opportunity' : null,
+              status: String(row.status).replace(opportunityId, 'opportunity'),
+            }));
+          return {
+            beforeTerminal: normalize(beforeTerminal),
+            counters: await counters(crawlId),
+            rows: normalize(await attemptRows(crawlId)),
+          };
+        };
+
+        const separate = await run(false);
+        const merged = await run(true);
+
+        // The row recovery would see between the intent and the Opportunity
+        // write, the final row, and the crawl's counters are all the same.
+        expect(merged.beforeTerminal).toEqual(separate.beforeTerminal);
+        expect(merged.rows).toEqual(separate.rows);
+        expect(merged.counters).toEqual(separate.counters);
+        expect(merged.rows[0]).toMatchObject({
+          canonical_url: resolved.canonicalUrl,
+          intelligence_enqueue_status: 'unchanged',
+          outcome: 'reused',
+          terminal: true,
+        });
+        expect(merged.counters).toMatchObject({
+          attempt_count: 1,
+          pending_count: 0,
+          reused_count: 1,
+          terminal_count: 1,
+        });
+      });
+
+      it('ends a created posting with the same row and counters without the separate prepare write', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const run = async (prepare: boolean) => {
+          const sourceId = `source-created-${prepare ? 'prepared' : 'direct'}`;
+          const crawlId = await newCrawl(sourceId);
+          const opportunityId = randomUUID();
+          await createSourceCrawlAttempt(database, {
+            ...listed,
+            attemptKey: '1',
+            sourceCrawlId: crawlId,
+          });
+          if (prepare) {
+            await prepareSourceCrawlAttempt(database, {
+              ...resolved,
+              attemptKey: '1',
+              sourceCrawlId: crawlId,
+            });
+          }
+          await persistCreatedSourceCrawlAttempt(
+            database,
+            {
+              ...terminalMetadata,
+              attemptKey: '1',
+              contentFingerprint: 'fingerprint-77',
+              contentVersion: 1,
+              opportunityId,
+              sourceCrawlId: crawlId,
+              status: 'created_opportunity',
+            },
+            async (transaction) => {
+              await transaction.query(
+                `INSERT INTO opportunities (id, source_id, canonical_url)
+                 VALUES (?, ?, ?)`,
+                [opportunityId, sourceId, resolved.canonicalUrl],
+              );
+              return opportunityId;
+            },
+          );
+          return {
+            counters: await counters(crawlId),
+            rows: (await attemptRows(crawlId)).map((row) => ({
+              ...row,
+              opportunity_id: row.opportunity_id ? 'opportunity' : null,
+            })),
+          };
+        };
+
+        const prepared = await run(true);
+        const direct = await run(false);
+
+        expect(direct.rows).toEqual(prepared.rows);
+        expect(direct.counters).toEqual(prepared.counters);
+        expect(direct.rows[0]).toMatchObject({
+          canonical_url: resolved.canonicalUrl,
+          outcome: 'created',
+        });
+      });
+
+      it('recovers a reused posting through an identity only its resolved detail carries', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const sourceId = 'source-merged-loss';
+        const crawlId = await newCrawl(sourceId);
+        const opportunityId = await insertOpportunity(sourceId);
+        await createSourceCrawlAttempt(database, {
+          ...listed,
+          attemptKey: '1',
+          sourceCrawlId: crawlId,
+        });
+        await recordSourceCrawlAttemptPersistenceIntent(database, {
+          attemptKey: '1',
+          intent: 'reused',
+          opportunityId,
+          prepared: resolved,
+          sourceCrawlId: crawlId,
+        });
+
+        // The process is lost after the Opportunity write, before finalize.
+        await expect(
+          failSourceCrawl(manualCrawl(crawlId), 'worker lost', database),
+        ).resolves.toBe(true);
+
+        expect((await attemptRows(crawlId))[0]).toMatchObject({
+          canonical_url: resolved.canonicalUrl,
+          opportunity_id: opportunityId,
+          outcome: 'reused',
+          terminal: true,
+        });
+        expect(await counters(crawlId)).toMatchObject({
+          attempt_count: 1,
+          pending_count: 0,
+          reused_count: 1,
+          terminal_count: 1,
+        });
+      });
+
+      it('credits nothing when the process is lost before the intent, with or without the separate prepare write', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const run = async (prepare: boolean) => {
+          const sourceId = `source-no-intent-${prepare ? 'prepared' : 'direct'}`;
+          const crawlId = await newCrawl(sourceId);
+          // An earlier crawl stored this posting; this crawl never reached it.
+          await insertOpportunity(sourceId);
+          await createSourceCrawlAttempt(database, {
+            ...listed,
+            attemptKey: '1',
+            sourceCrawlId: crawlId,
+          });
+          if (prepare) {
+            await prepareSourceCrawlAttempt(database, {
+              ...resolved,
+              attemptKey: '1',
+              sourceCrawlId: crawlId,
+            });
+          }
+          await expect(
+            failSourceCrawl(manualCrawl(crawlId), 'worker lost', database),
+          ).resolves.toBe(true);
+          const [row] = await attemptRows(crawlId);
+          return { counters: await counters(crawlId), row };
+        };
+
+        const prepared = await run(true);
+        const direct = await run(false);
+
+        for (const result of [prepared, direct]) {
+          expect(result.row).toMatchObject({
+            opportunity_id: null,
+            outcome: 'failed_persistence',
+            terminal: true,
+          });
+        }
+        expect(direct.counters).toEqual(prepared.counters);
+        // The one difference: the failed row keeps the identities the listing
+        // gave, not the resolved ones the separate write would have stored.
+        expect(prepared.row.canonical_url).toBe(resolved.canonicalUrl);
+        expect(direct.row.canonical_url).toBe(listed.canonicalUrl);
+        const {
+          canonical_url: _a,
+          external_id: _b,
+          raw_json: _c,
+          ...rest
+        } = direct.row;
+        expect(prepared.row).toMatchObject(rest);
+      });
+
+      it('replaces a decision left by an attempt that died, as the separate prepare write did', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const run = async (kind: 'separate' | 'merged' | 'created') => {
+          const sourceId = `source-reentry-${kind}`;
+          const crawlId = await newCrawl(sourceId);
+          const opportunityId =
+            kind === 'created'
+              ? randomUUID()
+              : await insertOpportunity(sourceId);
+          await createSourceCrawlAttempt(database, {
+            ...listed,
+            attemptKey: '1',
+            sourceCrawlId: crawlId,
+          });
+          // An earlier attempt of the same crawl decided "duplicate" and died
+          // before its terminal write.
+          await recordSourceCrawlAttemptTerminalIntent(database, {
+            attemptKey: '1',
+            outcome: 'duplicate',
+            sourceCrawlId: crawlId,
+            status: 'duplicate',
+          });
+          // The posting is processed again.
+          if (kind === 'separate') {
+            await prepareSourceCrawlAttempt(database, {
+              ...resolved,
+              attemptKey: '1',
+              sourceCrawlId: crawlId,
+            });
+          }
+          if (kind === 'created') {
+            await persistCreatedSourceCrawlAttempt(
+              database,
+              {
+                ...terminalMetadata,
+                attemptKey: '1',
+                opportunityId,
+                prepared: resolved,
+                sourceCrawlId: crawlId,
+                status: 'created_opportunity',
+              },
+              async (transaction) => {
+                await transaction.query(
+                  `INSERT INTO opportunities (id, source_id, canonical_url)
+                   VALUES (?, ?, ?)`,
+                  [opportunityId, sourceId, resolved.canonicalUrl],
+                );
+                return opportunityId;
+              },
+            );
+          } else {
+            await recordSourceCrawlAttemptPersistenceIntent(database, {
+              attemptKey: '1',
+              intent: 'reused',
+              opportunityId,
+              prepared: kind === 'merged' ? resolved : undefined,
+              sourceCrawlId: crawlId,
+            });
+          }
+          const [row] = await attemptRows(crawlId);
+          return {
+            ...row,
+            opportunity_id: row.opportunity_id ? 'opportunity' : null,
+            status: String(row.status).replace(opportunityId, 'opportunity'),
+          };
+        };
+
+        const separate = await run('separate');
+        const merged = await run('merged');
+        expect(merged).toEqual(separate);
+        expect(merged).toMatchObject({
+          outcome: 'pending',
+          status: 'pending_reused:opportunity',
+        });
+        expect(await run('created')).toMatchObject({
+          opportunity_id: 'opportunity',
+          outcome: 'created',
+        });
+
+        // Without the prepared identities the intent still refuses to replace
+        // another decision.
+        const crawlId = await newCrawl('source-reentry-guarded');
+        await createSourceCrawlAttempt(database, {
+          attemptKey: '1',
+          sourceCrawlId: crawlId,
+        });
+        await recordSourceCrawlAttemptTerminalIntent(database, {
+          attemptKey: '1',
+          outcome: 'duplicate',
+          sourceCrawlId: crawlId,
+          status: 'duplicate',
+        });
+        await expect(
+          recordSourceCrawlAttemptPersistenceIntent(database, {
+            attemptKey: '1',
+            intent: 'reused',
+            opportunityId: randomUUID(),
+            sourceCrawlId: crawlId,
+          }),
+        ).rejects.toThrow(/cannot record persistence intent/);
+      });
+
+      it('leaves the counters alone when told not to recount, and every ending rebuilds them from the rows', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const skip = async (crawlId: string, attemptKey: string) => {
+          await createSourceCrawlAttempt(database, {
+            attemptKey,
+            sourceCrawlId: crawlId,
+          });
+          await recordSourceCrawlAttemptTerminalIntent(database, {
+            attemptKey,
+            outcome: 'skipped',
+            sourceCrawlId: crawlId,
+            status: 'filtered',
+          });
+          await finalizeSourceCrawlAttempt(
+            database,
+            {
+              attemptKey,
+              outcome: 'skipped',
+              sourceCrawlId: crawlId,
+              status: 'filtered',
+            },
+            { recount: false },
+          );
+        };
+
+        const finished = await newCrawl('source-recount-finished');
+        await skip(finished, '1');
+        await skip(finished, '2');
+        // The outcomes are terminal although the crawl row still shows none.
+        expect((await attemptRows(finished)).map((row) => row.outcome)).toEqual(
+          ['skipped', 'skipped'],
+        );
+        expect(await counters(finished)).toMatchObject({
+          attempt_count: 0,
+          skipped_count: null,
+          terminal_count: 0,
+        });
+        await expect(
+          reconcileSourceCrawlAccounting(database, finished, {
+            requireTerminal: true,
+          }),
+        ).resolves.toMatchObject({
+          attemptCount: 2,
+          pendingCount: 0,
+          skippedCount: 2,
+          terminalCount: 2,
+        });
+        expect(await counters(finished)).toMatchObject({
+          attempt_count: 2,
+          pending_count: 0,
+          skipped_count: 2,
+          terminal_count: 2,
+        });
+
+        const failed = await newCrawl('source-recount-failed');
+        await skip(failed, '1');
+        await createSourceCrawlAttempt(database, {
+          attemptKey: '2',
+          sourceCrawlId: failed,
+        });
+        await expect(
+          failSourceCrawl(manualCrawl(failed), 'cut off', database),
+        ).resolves.toBe(true);
+        expect(await counters(failed)).toMatchObject({
+          attempt_count: 2,
+          failed_persistence_count: 1,
+          pending_count: 0,
+          skipped_count: 1,
+          terminal_count: 2,
+        });
+
+        // A default finalize still recounts in its own transaction.
+        const live = await newCrawl('source-recount-live');
+        await createSourceCrawlAttempt(database, {
+          attemptKey: '1',
+          sourceCrawlId: live,
+        });
+        await finalizeSourceCrawlAttempt(database, {
+          attemptKey: '1',
+          outcome: 'skipped',
+          sourceCrawlId: live,
+          status: 'filtered',
+        });
+        expect(await counters(live)).toMatchObject({
+          attempt_count: 1,
+          skipped_count: 1,
+          terminal_count: 1,
+        });
+      });
+
+      it('writes only the two follow-up columns of an attempt', async () => {
+        if (!primary) throw new Error('Missing primary session.');
+        const database = transactionalSession(primary);
+        const crawlId = await newCrawl('source-follow-up');
+        const attempt = await createSourceCrawlAttempt(database, {
+          ...listed,
+          attemptKey: '1',
+          sourceCrawlId: crawlId,
+        });
+        const [before] = await attemptRows(crawlId);
+
+        await recordSourceCrawlAttemptIntelligence(primary as never, {
+          id: attempt.id,
+          intelligenceEnqueueStatus: 'enqueued',
+          intelligenceJobId: 'job-1',
+        });
+
+        expect((await attemptRows(crawlId))[0]).toEqual({
+          ...before,
+          intelligence_enqueue_status: 'enqueued',
+          intelligence_job_id: 'job-1',
+        });
+        await expect(
+          recordSourceCrawlAttemptIntelligence(primary as never, {
+            id: randomUUID(),
+            intelligenceEnqueueStatus: 'enqueued',
+          }),
+        ).rejects.toThrow(/does not exist/);
+      });
     });
   },
 );

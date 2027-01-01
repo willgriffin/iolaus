@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type ApplicationStatus,
   applicationStatusDefinitions,
   applicationStatuses,
   canTransitionApplicationStatus,
@@ -99,5 +100,60 @@ describe('employment workflow lifecycle', () => {
     expect(validateApplicationStatusTransition({ nextStatus: 'missing' })).toBe(
       'Invalid application status: missing.',
     );
+  });
+});
+
+describe('outcomes that can be recorded after an application is sent', () => {
+  it('offers only what the lifecycle allows from each status', async () => {
+    const { applicationOutcomeOptions, applicationStatuses } = await import(
+      './lifecycle'
+    );
+    const values = (status: string) =>
+      applicationOutcomeOptions(status).map((option) => option.value);
+    expect(values('submitted')).toEqual([
+      'interviewing',
+      'offer',
+      'rejected',
+      'withdrawn',
+    ]);
+    expect(values('interviewing')).toEqual(['offer', 'rejected', 'withdrawn']);
+    // Declining an offer is recorded as withdrawn.
+    expect(values('offer')).toEqual(['rejected', 'withdrawn']);
+    // Not sent yet, or already ended: nothing to record.
+    for (const status of applicationStatuses) {
+      if (['submitted', 'interviewing', 'offer'].includes(status)) continue;
+      expect(values(status), status).toEqual([]);
+    }
+    expect(values('not a status')).toEqual([]);
+  });
+
+  it('marks the outcomes that end the application', async () => {
+    const { applicationOutcomeOptions } = await import('./lifecycle');
+    expect(
+      applicationOutcomeOptions('submitted').map((option) => [
+        option.label,
+        option.choiceLabel,
+        option.closes,
+      ]),
+    ).toEqual([
+      ['Interviewing', 'Interviewing', false],
+      ['Offer', 'Offer', false],
+      // The control says which side ended it; the status name is unchanged.
+      ['Rejected', 'Rejected by the employer', true],
+      ['Withdrawn', 'Withdrawn by you', true],
+    ]);
+  });
+
+  it('never returns to an earlier status once an application is sent', async () => {
+    const { applicationStatusTransitions } = await import('./lifecycle');
+    // The recorded-outcomes list keys its rows by status and walks back from
+    // the current one. If this fails, the list needs a different key first.
+    const visit = (path: ApplicationStatus[]): void => {
+      for (const next of applicationStatusTransitions[path[path.length - 1]]) {
+        expect(path, [...path, next].join(' > ')).not.toContain(next);
+        visit([...path, next]);
+      }
+    };
+    visit(['submitted']);
   });
 });

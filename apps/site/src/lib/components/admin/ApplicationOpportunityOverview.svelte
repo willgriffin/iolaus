@@ -1,4 +1,5 @@
 <script lang="ts">
+import { shownPayPeriod } from '$lib/pay-period';
 import OpportunityTriageModal from './OpportunityTriageModal.svelte';
 
 type Posting = Record<string, unknown>;
@@ -39,7 +40,14 @@ const compensation = $derived.by(() => {
     annual.some((value) => value !== null) ? annual : hourly
   ).filter((value): value is number => value !== null);
   if (!values.length) return 'Pay not stated';
-  return `${text(opportunity, 'currency') || 'Currency not stated'} ${values.map((value) => value.toLocaleString('en-US')).join('–')}${annual.some((value) => value !== null) ? ' / year' : ' / hour'}`;
+  const isAnnual = annual.some((value) => value !== null);
+  // A stored yearly amount too low to be a salary is shown with no period.
+  const period = shownPayPeriod({
+    max: isAnnual ? annual[1] : hourly[1],
+    min: isAnnual ? annual[0] : hourly[0],
+    period: isAnnual ? 'year' : 'hour',
+  });
+  return `${text(opportunity, 'currency') || 'Currency not stated'} ${values.map((value) => value.toLocaleString('en-US')).join('–')}${period ? ` / ${period}` : ''}`;
 });
 </script>
 

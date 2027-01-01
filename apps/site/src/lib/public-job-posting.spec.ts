@@ -57,6 +57,18 @@ it('uses posted values, has no invented expiry and encodes script-breaking conte
     posting.title,
   );
 });
+it('does not publish a yearly unit for an amount too low to be a yearly salary', () => {
+  const data = publicJobPosting(
+    {
+      ...posting,
+      compensation: posting.compensation
+        ? { ...posting.compensation, min: 250, max: 750 }
+        : null,
+    },
+    'https://jobgeni.us',
+  );
+  expect(data).not.toHaveProperty('baseSalary');
+});
 it('omits missing optional dates and unposted salary', () => {
   const data = publicJobPosting(
     { ...posting, posted_at: null, compensation: null },

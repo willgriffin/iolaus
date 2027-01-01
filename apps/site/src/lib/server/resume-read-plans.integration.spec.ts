@@ -7,18 +7,41 @@ import {
 } from '@happyvertical/smrt-core';
 import { getTestDatabase } from '@happyvertical/smrt-core/testing';
 import { withTenant } from '@happyvertical/smrt-tenancy';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   assembleResumeSourceFromRecords,
+  listPublishedResumeProfiles,
+  loadPublishedResumeSource,
   type ResumeSourceRecords,
 } from './resume-data.js';
 import {
   LEGACY_RESUME_READ_PLAN,
   NORMALIZED_RESUME_READ_PLAN,
 } from './resume-read-plans.js';
+import { readJobSearchResume } from './resume-webmcp.js';
 import './smrt.js';
 
-const subject = { tenantId: 'tenant-fixture', userId: 'user-fixture' };
+type TestDatabase = Awaited<ReturnType<typeof getTestDatabase>>;
+let requestDatabase: TestDatabase | undefined;
+
+vi.mock('./db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./db.js')>();
+  return {
+    ...actual,
+    getSmrtOptions: () => {
+      if (!requestDatabase)
+        throw new Error('Expected the scoped test database.');
+      return { db: requestDatabase };
+    },
+  };
+});
+
+vi.mock('./app-config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./app-config.js')>()),
+  isSharedHosted: () => true,
+}));
+
+const subject = { tenantId: randomUUID(), userId: randomUUID() };
 
 const postgresUrl = process.env.RESUME_READ_PLAN_TEST_DATABASE_URL?.trim();
 
@@ -51,7 +74,7 @@ async function createFixtureDatabase(
 ) {
   return await getTestDatabase({
     ...options,
-    classes: planClassNames,
+    classes: [...planClassNames, 'ResumeTailoringConfig'],
   });
 }
 
@@ -117,10 +140,11 @@ async function assertProfileLinkProjection(
     summary: 'Alternate summary',
     title: 'Alternate title',
   });
+  const linkIdPrefix = randomUUID().slice(0, -1);
   await links.create({
     ownerUserId: subject.userId,
     tenantId: subject.tenantId,
-    id: '00000000-0000-4000-8000-000000000003',
+    id: `${linkIdPrefix}3`,
     href: 'https://example.invalid/default-second',
     label: 'Default second',
     candidateProfileId: primaryProfile.id,
@@ -130,7 +154,7 @@ async function assertProfileLinkProjection(
   await links.create({
     ownerUserId: subject.userId,
     tenantId: subject.tenantId,
-    id: '00000000-0000-4000-8000-000000000002',
+    id: `${linkIdPrefix}2`,
     href: 'https://example.invalid/default-first-b',
     label: 'Default first B',
     candidateProfileId: primaryProfile.id,
@@ -140,7 +164,7 @@ async function assertProfileLinkProjection(
   await links.create({
     ownerUserId: subject.userId,
     tenantId: subject.tenantId,
-    id: '00000000-0000-4000-8000-000000000001',
+    id: `${linkIdPrefix}1`,
     href: 'https://example.invalid/default-first-a',
     label: 'Default first A',
     candidateProfileId: primaryProfile.id,
@@ -161,11 +185,19 @@ async function assertProfileLinkProjection(
     {
       profileLinks: {
         className: 'CandidateProfileLink',
-        options: { limit: 1001, orderBy: 'id ASC' },
+        options: {
+          limit: 1001,
+          orderBy: 'id ASC',
+          where: { tenantId: subject.tenantId },
+        },
       },
       profiles: {
         className: 'CandidateProfile',
-        options: { limit: 1000, orderBy: 'profileKey ASC' },
+        options: {
+          limit: 1000,
+          orderBy: 'profileKey ASC',
+          where: { tenantId: subject.tenantId },
+        },
       },
     },
     { collectionOptions: { db }, maxConcurrency: 2 },
@@ -218,6 +250,122 @@ async function assertProfileLinkProjection(
   expect(JSON.stringify(alternateSource)).not.toContain('Default first A');
 }
 
+async function assertCuratedResumeReads(db: TestDatabase) {
+  requestDatabase = db;
+  const subject = { tenantId: randomUUID(), userId: randomUUID() };
+  try {
+    const profiles = await ObjectRegistry.getCollection('CandidateProfile', {
+      db,
+    });
+    const configs = await ObjectRegistry.getCollection(
+      'ResumeTailoringConfig',
+      { db },
+    );
+    const selectedSubject = await withTenant(subject, async () => {
+      const profileId = randomUUID();
+      await profiles.create({
+        id: profileId,
+        ownerUserId: subject.userId,
+        tenantId: subject.tenantId,
+        active: true,
+        email: 'owner@example.invalid',
+        name: 'Workspace candidate',
+        phone: '+1 555 0101',
+        profileKey: 'default',
+        title: 'Workspace engineer',
+      });
+      await configs.create({
+        candidateProfileId: profileId,
+        ownerUserId: subject.userId,
+        tenantId: subject.tenantId,
+        configSlug: 'canonical',
+        name: 'Workspace tailoring',
+      });
+      const siblingProfileId = randomUUID();
+      await profiles.create({
+        id: siblingProfileId,
+        ownerUserId: subject.userId,
+        tenantId: subject.tenantId,
+        active: true,
+        name: 'Sibling profile',
+        profileKey: 'sibling',
+      });
+      await configs.create({
+        candidateProfileId: siblingProfileId,
+        ownerUserId: subject.userId,
+        tenantId: subject.tenantId,
+        configSlug: 'sibling-only',
+        name: 'Sibling tailoring',
+      });
+      return { ...subject, profileId };
+    });
+
+    for (const foreign of [
+      {
+        tenantId: subject.tenantId,
+        userId: randomUUID(),
+        key: 'foreign-owner',
+      },
+      {
+        tenantId: randomUUID(),
+        userId: subject.userId,
+        key: 'foreign-tenant',
+      },
+    ]) {
+      await withTenant(foreign, async () => {
+        const profileId = randomUUID();
+        await profiles.create({
+          id: profileId,
+          ownerUserId: foreign.userId,
+          tenantId: foreign.tenantId,
+          active: true,
+          name: foreign.key,
+          profileKey: foreign.key,
+        });
+        await configs.create({
+          candidateProfileId: profileId,
+          ownerUserId: foreign.userId,
+          tenantId: foreign.tenantId,
+          configSlug: foreign.key,
+          name: foreign.key,
+        });
+      });
+    }
+
+    await withTenant(selectedSubject, async () => {
+      const result = await readJobSearchResume(
+        { tailoring: 'canonical' },
+        selectedSubject,
+      );
+      expect(result.profile).toEqual({
+        name: 'Workspace candidate',
+        summary: '',
+        title: 'Workspace engineer',
+      });
+      expect(result.profiles.map(({ key }) => key)).toEqual(['default']);
+      expect(result.tailoring.source).toBe('stored');
+      expect(result.tailoring.available.map(({ slug }) => slug)).toEqual([
+        'canonical',
+      ]);
+      expect(JSON.stringify(result)).not.toContain('owner@example.invalid');
+      expect(JSON.stringify(result)).not.toContain('+1 555 0101');
+
+      for (const profileKey of ['foreign-owner', 'foreign-tenant', 'sibling']) {
+        await expect(
+          readJobSearchResume({ profileKey }, selectedSubject),
+        ).rejects.toMatchObject({ status: 404 });
+      }
+    });
+
+    await expect(listPublishedResumeProfiles()).resolves.toEqual([]);
+    await expect(loadPublishedResumeSource()).resolves.toMatchObject({
+      profile: { email: '', name: '' },
+    });
+  } finally {
+    requestDatabase = undefined;
+  }
+}
+
 describe('published resume SMRT read plans (SQLite)', () => {
   it('executes every normalized and legacy ordering term through the real collection executor', async () => {
     const db = await createFixtureDatabase({ type: 'sqlite' });
@@ -226,6 +374,15 @@ describe('published resume SMRT read plans (SQLite)', () => {
         await assertReadPlansExecute(db);
         await assertProfileLinkProjection(db);
       });
+    } finally {
+      await db.close?.();
+    }
+  });
+
+  it('returns the verified candidate resume and tailoring with contact data removed', async () => {
+    const db = await createFixtureDatabase({ type: 'sqlite' });
+    try {
+      await assertCuratedResumeReads(db);
     } finally {
       await db.close?.();
     }
@@ -266,6 +423,9 @@ describe.runIf(Boolean(postgresUrl))(
         await assertReadPlansExecute(db);
         await assertProfileLinkProjection(db);
       });
+    });
+    it('returns the verified candidate resume and tailoring with contact data removed', async () => {
+      await assertCuratedResumeReads(db);
     });
   },
 );

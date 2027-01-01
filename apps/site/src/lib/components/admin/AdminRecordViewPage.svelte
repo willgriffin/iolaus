@@ -18,6 +18,7 @@ import {
 import { adminBackLink } from '$lib/admin/navigation';
 import { notifyOpportunityListChanged } from '$lib/admin/opportunity-list-refresh';
 import { displayFieldLabel, type ResourceField } from '$lib/admin/resources';
+import { taskLabel } from '$lib/admin/task-label';
 import { taskWorkTargetForRecord } from '$lib/admin/task-work-target';
 import AdminBackLink from '$lib/components/admin/AdminBackLink.svelte';
 import OpportunityQuestionScreening from '$lib/components/admin/OpportunityQuestionScreening.svelte';
@@ -203,6 +204,7 @@ let opportunityReviewStatus = $state('');
 let opportunityReviewRating = $state('');
 let opportunityReviewNotes = $state('');
 let opportunityReviewRecordId = $state('');
+let opportunityReviewSeed = $state('');
 let opportunityExtractionState = $state<
   'idle' | 'processing' | 'processed' | 'queued' | 'error'
 >('idle');
@@ -215,6 +217,11 @@ let sourceCrawlRecordId = $state('');
 const actionFeedbackMessage = $derived(
   opportunityExtractionMessage ||
     stringFromValue(feedbackValue(form, 'message')),
+);
+const actionFeedbackApplicationId = $derived(
+  isOpportunityRecord && !opportunityExtractionMessage
+    ? stringFromValue(feedbackValue(form, 'applicationId'))
+    : '',
 );
 const actionFeedbackFailedCount = $derived(
   numberFromValue(feedbackValue(form, 'failed')),
@@ -249,7 +256,19 @@ const detailFields = $derived(
 );
 
 function titleValue(): string {
-  for (const key of ['title', 'name', 'label', 'profileKey', 'status']) {
+  // `displayTitle` is a task title with its application's job named; a task
+  // stored without a title gets a label from the fields it does have.
+  if (data.resource.slug === 'tasks' && data.record) {
+    return taskLabel(data.record);
+  }
+  for (const key of [
+    'displayTitle',
+    'title',
+    'name',
+    'label',
+    'profileKey',
+    'status',
+  ]) {
     const value = data.record?.[key];
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
@@ -659,12 +678,23 @@ function enhanceSourceCrawlNow() {
 }
 
 $effect(() => {
-  const nextId = String(data.record?.id ?? '');
-  if (nextId === opportunityReviewRecordId) return;
-  opportunityReviewRecordId = nextId;
+  // Reseed when the record changes and when the user's saved review changes
+  // under the same record, so the fields and the baseline the form posts
+  // always describe the same review.
+  const nextSeed = [
+    String(data.record?.id ?? ''),
+    stringValue('humanReviewStatus'),
+    stringValue('humanRating'),
+    stringValue('humanReviewNotes'),
+  ].join('\u0000');
+  if (nextSeed === opportunityReviewSeed) return;
+  opportunityReviewSeed = nextSeed;
   opportunityReviewStatus = stringValue('humanReviewStatus');
   opportunityReviewRating = stringValue('humanRating');
   opportunityReviewNotes = stringValue('humanReviewNotes');
+  const nextId = String(data.record?.id ?? '');
+  if (nextId === opportunityReviewRecordId) return;
+  opportunityReviewRecordId = nextId;
   opportunityExtractionState = 'idle';
   opportunityExtractionMessage = '';
 });
@@ -805,6 +835,9 @@ $effect(() => adminHeader?.register(recordHeaderActions));
   {:else if actionFeedbackMessage}
     <p class={`record-action-feedback ${actionFeedbackTone}`}>
       {actionFeedbackMessage}
+      {#if actionFeedbackApplicationId}
+        <a href={`/admin/applications/${encodeURIComponent(actionFeedbackApplicationId)}`}>Open application</a>
+      {/if}
     </p>
   {/if}
 
@@ -939,6 +972,10 @@ $effect(() => adminHeader?.register(recordHeaderActions));
         <form use:enhance={keepFormValues} method="POST" action="?/reviewOpportunity" class="opportunity-review-bar">
           <input type="hidden" name="opportunityId" value={data.record.id ?? ''} />
           <input type="hidden" name="humanReviewStatus" value={opportunityReviewStatus} />
+          <!-- What this form was seeded with: the server keeps the current decision for every field left as seeded. -->
+          <input type="hidden" name="baseHumanReviewStatus" value={stringValue('humanReviewStatus')} />
+          <input type="hidden" name="baseHumanRating" value={stringValue('humanRating')} />
+          <input type="hidden" name="baseHumanReviewNotes" value={stringValue('humanReviewNotes')} />
           <input type="hidden" name="reviewedByProfileId" value={stringValue('reviewedByProfileId')} />
           <label class="review-control status-control">
             <span>User review</span>

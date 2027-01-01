@@ -7,7 +7,7 @@ describe('local setup page', () => {
     const { head, body } = render(SetupPage, {
       props: {
         data: {
-          externalFontsEnabled: false,
+          appName: 'Example Jobs',
           desktop: false,
           available: true,
           token: 'setup-token',
@@ -17,8 +17,8 @@ describe('local setup page', () => {
       },
     });
 
-    expect(head).toContain('<title>Welcome to Iolaus</title>');
-    expect(body).toContain('<h1>Welcome to Iolaus</h1>');
+    expect(head).toContain('<title>Welcome to Example Jobs</title>');
+    expect(body).toContain('<h1>Welcome to Example Jobs</h1>');
     expect(body).toContain('Enter your name and email to get started.');
     expect(body).toContain(
       'Your information stays in your private workspace on this computer.',
@@ -43,7 +43,7 @@ describe('local setup page', () => {
     const { body } = render(SetupPage, {
       props: {
         data: {
-          externalFontsEnabled: false,
+          appName: 'Example Jobs',
           desktop: false,
           available: false,
           token: '',
@@ -62,7 +62,7 @@ describe('local setup page', () => {
     const { body } = render(SetupPage, {
       props: {
         data: {
-          externalFontsEnabled: false,
+          appName: 'Example Jobs',
           desktop: false,
           available: true,
           token: 'setup-token',
@@ -81,7 +81,7 @@ describe('local setup page', () => {
     const { body } = render(SetupPage, {
       props: {
         data: {
-          externalFontsEnabled: false,
+          appName: 'Example Jobs',
           desktop: true,
           available: false,
           token: '',

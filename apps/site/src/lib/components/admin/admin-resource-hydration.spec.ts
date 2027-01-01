@@ -256,6 +256,27 @@ describe('readAdminResourceListPayload', () => {
     vi.unstubAllGlobals();
   });
 
+  it('falls back to open work for a task list with no status filter in the response', async () => {
+    const { readAdminResourceListPayload } = await import(
+      './admin-resource-hydration'
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => listResponse({ resource: { slug: 'tasks' } })),
+    );
+    expect(
+      (await readAdminResourceListPayload('/api/x', {})).activeTaskStatusFilter,
+    ).toBe('active');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => listResponse({ resource: { slug: 'sources' } })),
+    );
+    expect(
+      (await readAdminResourceListPayload('/api/x', {})).activeTaskStatusFilter,
+    ).toBe('all');
+    vi.unstubAllGlobals();
+  });
+
   it('omits the fingerprint when the response has none', async () => {
     vi.stubGlobal(
       'fetch',

@@ -1,5 +1,5 @@
 import type { User } from '@happyvertical/smrt-users';
-import { error } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import type { AdminListPagination } from '$lib/admin/pagination';
 import {
   createAdminListPagination,
@@ -14,6 +14,10 @@ import type { AdminResource } from '$lib/admin/resources';
 import experienceData from '$lib/data/experience.json';
 import skillsData from '$lib/data/skills.json';
 import { applicationStatuses } from '$lib/objects/lifecycle';
+import {
+  activeTaskStatuses,
+  openWorkTaskStatusFilter,
+} from '$lib/objects/workflow';
 import { getOpportunityEligibility } from '$lib/opportunity-eligibility';
 import {
   EMPTY_OPPORTUNITY_FILTER_OPTIONS,
@@ -23,6 +27,7 @@ import {
 } from '$lib/opportunity-filters';
 import { opportunityPostingSupport } from '$lib/opportunity-posting-support';
 import { candidateSkillTermsFromData } from '$lib/skill-matching';
+import { detectUrlIntake } from '$lib/url-intake';
 import type { AdminRecord } from './admin-data';
 import {
   countAdminResourceRecords,
@@ -30,10 +35,10 @@ import {
   DEFAULT_ADMIN_RECORD_PAGE_SIZE,
   deleteAdminRecord,
   getAdminRecord,
+  listAdminFormOptions,
   listAdminRecords,
   listComboOptions,
   listPageReferenceOptions,
-  listReferenceOptions,
   requireAdminResource,
   serializeRecord,
   updateAdminRecord,
@@ -53,8 +58,13 @@ import {
   archiveApplicationForCleanup,
   ensureCompanyResearch,
   processRecommendationTask,
+  recordApplicationOutcome,
+  recordApplicationSubmission,
+  recordApplicationSubmissionBlocker,
+  recordSentApplication,
   syncRecommendedOpportunityDecisionTasks,
 } from './application-workflow';
+import { runBoundedReads } from './bounded-reads.js';
 import { acceptFactCandidate, createFactIntakeFromText } from './fact-workflow';
 import { getMatchingDiscoveryProgress } from './matching-projection-read.js';
 import { loadCurrentPartialOpportunityAssessmentProjections } from './opportunity-assessment-partial-projection';
@@ -62,6 +72,7 @@ import {
   loadCurrentOpportunityAssessmentProjections,
   loadOpportunityAssessmentQueryContext,
 } from './opportunity-assessment-store';
+import { logOpportunityContextTiming } from './opportunity-context-timing.js';
 import { loadOpportunityDetails } from './opportunity-details';
 import { verifiedOpportunityEligibilityProjection } from './opportunity-eligibility-refresh';
 import { parseOpportunityReasonJson } from './opportunity-intelligence';
@@ -70,7 +81,16 @@ import {
   isOpportunityIntelligenceEnqueueError,
 } from './opportunity-intelligence-job';
 import { loadCurrentOpportunityResumeFitReviewProjections } from './opportunity-resume-fit-review-projection.js';
-import { loadCurrentOpportunityReviewOverlays } from './opportunity-review-overlay.js';
+import {
+  loadCurrentOpportunityReviewOverlays,
+  type OpportunityReviewOverlay,
+} from './opportunity-review-overlay.js';
+import {
+  type OwnOpportunityReviewValues,
+  ownReviewValues,
+  projectOwnOpportunityReview,
+  resolveReviewSubmission,
+} from './opportunity-review-projection.js';
 import { opportunityWithSourceContent } from './opportunity-source-content';
 import { loadCurrentSourceEligibilityProjections } from './opportunity-source-eligibility-projection.js';
 import { sweepInactiveSourceOpportunities } from './opportunity-sweep';
@@ -93,6 +113,7 @@ import {
   enqueueSourceCrawl,
   isSourceCrawlEnqueueError,
 } from './source-schedules';
+import { withTaskTitles } from './task-presentation.js';
 import { postingPreflightOperations } from './workflow-operations';
 import {
   requireCandidateWorkspaceSubject,
@@ -388,7 +409,9 @@ export async function attachOpportunityDiscoveryContext(
     const application = byOpportunity.get(record.id);
     return [
       {
-        ...record,
+        // The list and triage show the signed-in user's review, never the
+        // shared row's review columns.
+        ...projectOwnOpportunityReview(record, reviewOverlays.get(record.id)),
         discoveryMatchStatus: match.status,
         discoveryMatchScore: match.score,
         discoveryMatchReasons: match.reasons,
@@ -413,6 +436,14 @@ export async function attachOpportunityDiscoveryContext(
     ];
   });
 }
+
+/**
+ * Database reads one opportunity context load may have open at once. This
+ * tracks the hosted default pool of five connections
+ * (`DEFAULT_HOSTED_DATABASE_POOL_MAX`) less one, so a single load leaves one
+ * free; raise it with the pool. The budget is per load, not per process.
+ */
+export const OPPORTUNITY_CONTEXT_READ_CAPACITY = 4;
 
 export async function attachOpportunityContext(
   records: AdminRecord[],
@@ -444,7 +475,170 @@ export async function attachOpportunityContext(
     ),
   );
 
-  const [
+  // The context is thirteen independent reads. Fired together they asked for
+  // several times a hosted process's whole connection pool from one page
+  // load. They run through one budget instead: each read counts for as many
+  // database reads as it can have open at once, and no more than the capacity
+  // is in flight.
+  const { results: context, timing } = await runBoundedReads(
+    {
+      applications: {
+        weight: 1,
+        run: async () =>
+          subject
+            ? listPrivateRecords('Application', subject, {
+                where: { 'opportunityId in': opportunityIds },
+                orderBy: 'updated_at DESC',
+              })
+            : [],
+      },
+      factIntakes: {
+        weight: 1,
+        run: async () =>
+          includeActivity && subject
+            ? listPrivateRecords('FactIntake', subject, {
+                where: {
+                  targetEntityType: 'Opportunity',
+                  'targetEntityId in': opportunityIds,
+                },
+                orderBy: 'updated_at DESC',
+              })
+            : [],
+      },
+      latestScoreByOpportunity: {
+        weight: 1,
+        run: async () =>
+          latestEvaluationScoresByOpportunity(records, subject ?? undefined),
+      },
+      agentRuns: {
+        weight: 1,
+        run: async () =>
+          includeActivity
+            ? subject
+              ? listPrivateRecords('AgentRun', subject, {
+                  limit: 500,
+                  where: { 'opportunityId in': opportunityIds },
+                  orderBy: 'updated_at DESC',
+                })
+              : []
+            : [],
+      },
+      companies: {
+        weight: 1,
+        run: async () =>
+          companyIds.length > 0
+            ? getCollection('Company').then((collection) =>
+                collection.list({ where: { 'id in': companyIds } }),
+              )
+            : [],
+      },
+      reviewOverlays: {
+        weight: 1,
+        run: async () =>
+          subject
+            ? loadCurrentOpportunityReviewOverlays({
+                opportunityIds,
+                subject,
+              })
+            : Promise.resolve(new Map<string, unknown>()),
+      },
+      screeningProjections: {
+        weight: 1,
+        run: async () =>
+          subject
+            ? loadOpportunityScreeningProjectionPages(records, subject)
+            : Promise.resolve(new Map()),
+      },
+      // Loads the candidate evidence two reads wide.
+      partialAssessmentProjections: {
+        weight: 2,
+        run: async () =>
+          subject
+            ? loadCurrentPartialOpportunityAssessmentProjections({
+                opportunities: records,
+                subject,
+              })
+            : Promise.resolve(new Map()),
+      },
+      // Each review loads the candidate evidence two reads wide, so half the
+      // capacity in reviews fills it.
+      resumeFitReviewProjections: {
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+        run: async () =>
+          subject
+            ? loadCurrentOpportunityResumeFitReviewProjections({
+                concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY / 2,
+                opportunities: records,
+                subject,
+              })
+            : Promise.resolve(
+                Object.assign(new Map(), {
+                  completeReviewStatuses: new Map<
+                    string,
+                    'current' | 'unknown'
+                  >(),
+                }),
+              ),
+      },
+      // Candidate evidence two reads wide, beside the preferences.
+      assessmentProjections: {
+        weight: 3,
+        run: async () =>
+          subject
+            ? loadCurrentOpportunityAssessmentProjections({
+                opportunities: records.map((record) => ({
+                  id: record.id,
+                  sourceContentFingerprint: record.sourceContentFingerprint,
+                  sourceContentVersion: record.sourceContentVersion,
+                })),
+                subject,
+              })
+            : Promise.resolve(new Map<string, unknown>()),
+      },
+      // Its own workers, held to the capacity.
+      sourceEligibilityProjections: {
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+        run: async () =>
+          subject
+            ? loadCurrentSourceEligibilityProjections({
+                concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+                opportunities: records,
+                subject,
+              })
+            : Promise.resolve(new Map()),
+      },
+      // Its own batches, held to the capacity.
+      videoRequirementsByOpportunity: {
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+        run: async () =>
+          loadCurrentOpportunityVideoRequirementsProjections(records, {
+            concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+          }),
+      },
+      // Three identity lookups at once, then its own workers at the capacity.
+      questionScreeningProjections: {
+        weight: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+        run: async () =>
+          subject
+            ? loadCurrentScreeningQuestionAssessmentProjections({
+                concurrency: OPPORTUNITY_CONTEXT_READ_CAPACITY,
+                opportunities: records,
+                subject,
+              })
+            : Promise.resolve(
+                Object.assign(new Map(), {
+                  questionScreeningEnabled: false,
+                  blockedReason:
+                    'Select an active candidate profile to run screening.',
+                  questionScreeningStatuses: new Map(),
+                }),
+              ),
+      },
+    },
+    OPPORTUNITY_CONTEXT_READ_CAPACITY,
+  );
+  logOpportunityContextTiming(opportunityIds.length, timing);
+  const {
     applications,
     factIntakes,
     latestScoreByOpportunity,
@@ -458,93 +652,7 @@ export async function attachOpportunityContext(
     screeningProjections,
     resumeFitReviewProjections,
     questionScreeningProjections,
-  ] = await Promise.all([
-    subject
-      ? listPrivateRecords('Application', subject, {
-          where: { 'opportunityId in': opportunityIds },
-          orderBy: 'updated_at DESC',
-        })
-      : [],
-    includeActivity && subject
-      ? listPrivateRecords('FactIntake', subject, {
-          where: {
-            targetEntityType: 'Opportunity',
-            'targetEntityId in': opportunityIds,
-          },
-          orderBy: 'updated_at DESC',
-        })
-      : [],
-    latestEvaluationScoresByOpportunity(records, subject ?? undefined),
-    includeActivity
-      ? subject
-        ? listPrivateRecords('AgentRun', subject, {
-            limit: 500,
-            where: { 'opportunityId in': opportunityIds },
-            orderBy: 'updated_at DESC',
-          })
-        : []
-      : [],
-    companyIds.length > 0
-      ? (await getCollection('Company')).list({
-          where: { 'id in': companyIds },
-        })
-      : [],
-    subject
-      ? loadCurrentOpportunityAssessmentProjections({
-          opportunities: records.map((record) => ({
-            id: record.id,
-            sourceContentFingerprint: record.sourceContentFingerprint,
-            sourceContentVersion: record.sourceContentVersion,
-          })),
-          subject,
-        })
-      : Promise.resolve(new Map<string, unknown>()),
-    subject
-      ? loadCurrentSourceEligibilityProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentPartialOpportunityAssessmentProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentOpportunityReviewOverlays({
-          opportunityIds,
-          subject,
-        })
-      : Promise.resolve(new Map<string, unknown>()),
-    loadCurrentOpportunityVideoRequirementsProjections(records),
-    subject
-      ? loadOpportunityScreeningProjectionPages(records, subject)
-      : Promise.resolve(new Map()),
-    subject
-      ? loadCurrentOpportunityResumeFitReviewProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(
-          Object.assign(new Map(), {
-            completeReviewStatuses: new Map<string, 'current' | 'unknown'>(),
-          }),
-        ),
-    subject
-      ? loadCurrentScreeningQuestionAssessmentProjections({
-          opportunities: records,
-          subject,
-        })
-      : Promise.resolve(
-          Object.assign(new Map(), {
-            questionScreeningEnabled: false,
-            blockedReason:
-              'Select an active candidate profile to run screening.',
-            questionScreeningStatuses: new Map(),
-          }),
-        ),
-  ]);
+  } = context;
 
   const companyById = new Map<string, AdminRecord>();
   for (const company of companies) {
@@ -610,8 +718,16 @@ export async function attachOpportunityContext(
     const screening = record.id
       ? screeningProjections.get(record.id)
       : undefined;
+    const ownReview = record.id
+      ? ((reviewOverlays.get(record.id) as
+          | OpportunityReviewOverlay
+          | undefined) ?? null)
+      : null;
     const relatedRecord = {
-      ...record,
+      // With a verified subject the review fields are that user's own review.
+      // Without one (the edit form) the row is left as stored, so a private
+      // review can never be saved back onto the shared row.
+      ...(subject ? projectOwnOpportunityReview(record, ownReview) : record),
       // This is an intentionally small, source-current projection. It is
       // absent until a verified candidate profile has one; the UI renders that
       // state as "unknown" and never falls back to another user's assessment.
@@ -825,7 +941,9 @@ function taskWhereForFilters(
   if (normalizedOwner && normalizedOwner !== 'all') {
     where.assigneeRole = normalizedOwner;
   }
-  if (normalizedStatus && normalizedStatus !== 'all') {
+  if (normalizedStatus === openWorkTaskStatusFilter) {
+    where['status in'] = [...activeTaskStatuses];
+  } else if (normalizedStatus && normalizedStatus !== 'all') {
     where.status = normalizedStatus;
   }
 
@@ -1141,7 +1259,9 @@ export async function loadAdminResourcePageData(
       : 'all';
   const taskStatusFilter =
     resource.slug === 'tasks'
-      ? (url.searchParams.get('status') ?? 'all')
+      ? // With no choice made the Tasks page lists open work only; done and
+        // cancelled tasks are one filter choice away (#457).
+        url.searchParams.get('status')?.trim() || openWorkTaskStatusFilter
       : 'all';
   if (resource.slug === 'opportunities') {
     const opportunityFilters = filterStateFromSearchParams(url.searchParams);
@@ -1288,7 +1408,10 @@ export async function loadAdminResourcePageData(
       ? await attachApplicationContext(rawRecords)
       : resource.slug === 'experience'
         ? await attachExperienceContext(rawRecords)
-        : rawRecords;
+        : resource.slug === 'tasks'
+          ? // Name the job behind each application task (#457).
+            await withTaskTitles(rawRecords, workspaceSubject)
+          : rawRecords;
 
   return {
     activeReviewFilter: reviewFilter,
@@ -1322,9 +1445,8 @@ export function candidateSkillSlugs(): string[] {
 
 export async function loadAdminCreatePageData(resourceSlug: string) {
   const resource = requireAdminResource(resourceSlug);
-  const [comboOptions, referenceOptions] = await Promise.all([
-    listComboOptions(resource),
-    listReferenceOptions(resource),
+  const [{ comboOptions, referenceOptions }] = await listAdminFormOptions([
+    resource,
   ]);
   return {
     comboOptions,
@@ -1345,14 +1467,14 @@ export async function loadAdminRecordPageData(
   } = {},
 ) {
   const resource = requireAdminResource(resourceSlug);
-  // Combo/reference options only depend on the resource, so load them
-  // concurrently with the record. Keep them inside the Promise.all (rather than
-  // firing them early and awaiting later) so a rejection from any one is always
-  // observed — a dangling option promise on the 404/error path would otherwise
-  // surface as an unhandled rejection.
-  const [comboOptions, referenceOptions, record] = await Promise.all([
-    listComboOptions(resource),
-    listReferenceOptions(resource),
+  // Picker options only depend on the resource, so load them concurrently
+  // with the record: one bounded plan of option reads beside the record read,
+  // so a single page load never asks for a whole connection pool. Keep both
+  // inside the Promise.all (rather than firing one early and awaiting later)
+  // so a rejection from either is always observed — a dangling option promise
+  // on the 404/error path would otherwise surface as an unhandled rejection.
+  const [[{ comboOptions, referenceOptions }], record] = await Promise.all([
+    listAdminFormOptions([resource]),
     getAdminRecord(resource, recordId),
   ]);
   if (!record) {
@@ -1364,7 +1486,9 @@ export async function loadAdminRecordPageData(
       ? await attachOpportunityContext([record], {
           workspaceSubject: options.workspaceSubject,
         })
-      : [record];
+      : resource.slug === 'tasks'
+        ? await withTaskTitles([record], options.workspaceSubject)
+        : [record];
 
   let company: AdminRecord | null = null;
   let opportunityRelations: OpportunityRelationEditorData[] = [];
@@ -1421,37 +1545,31 @@ export async function loadAdminRecordPageData(
   if (resource.slug === 'experience' && options.includeRelatedProjects) {
     const projectResource = requireAdminResource('projects');
     const achievementResource = requireAdminResource('achievements');
-    const [
-      projectComboOptions,
-      projectReferenceOptions,
-      projectLinks,
-      achievementComboOptions,
-      achievementReferenceOptions,
-    ] = await Promise.all([
-      listComboOptions(projectResource),
-      listReferenceOptions(projectResource),
-      listExperienceProjectLinks(recordId),
-      listComboOptions(achievementResource),
-      listReferenceOptions(achievementResource),
-    ]);
+    // Both editors' options go through one bounded plan; the reads they
+    // share (each references experience and project records) run once.
+    const [[projectOptions, achievementOptions], projectLinks] =
+      await Promise.all([
+        listAdminFormOptions([projectResource, achievementResource]),
+        listExperienceProjectLinks(recordId),
+      ]);
     relatedProjectEditor = {
-      comboOptions: projectComboOptions,
+      comboOptions: projectOptions.comboOptions,
       createRecord: {
         endPrecision: 'year',
         experienceId: recordId,
         sortOrder: projectLinks.length,
         startPrecision: 'year',
       },
-      referenceOptions: projectReferenceOptions,
+      referenceOptions: projectOptions.referenceOptions,
       resource: projectResource,
     };
     relatedProjectBulletEditor = {
-      comboOptions: achievementComboOptions,
+      comboOptions: achievementOptions.comboOptions,
       createRecord: {
         experienceId: recordId,
         sortOrder: 0,
       },
-      referenceOptions: achievementReferenceOptions,
+      referenceOptions: achievementOptions.referenceOptions,
       resource: achievementResource,
     };
     relatedProjects = projectLinks;
@@ -1566,25 +1684,24 @@ function opportunityRelationKindFromForm(
 async function listOpportunityRelationEditors(
   opportunityId: string,
 ): Promise<OpportunityRelationEditorData[]> {
-  return await Promise.all(
-    OPPORTUNITY_RELATION_KINDS.map(async (kind) => {
-      const definition = opportunityRelationDefinitions[kind];
-      const resource = requireAdminResource(definition.slug);
-      const [comboOptions, referenceOptions, records] = await Promise.all([
-        listComboOptions(resource),
-        listReferenceOptions(resource),
-        listAdminRecords(resource, { where: { opportunityId } }),
-      ]);
-      return {
-        comboOptions,
-        kind,
-        label: definition.label,
-        records,
-        referenceOptions,
-        resource,
-      };
-    }),
+  const resources = OPPORTUNITY_RELATION_KINDS.map((kind) =>
+    requireAdminResource(opportunityRelationDefinitions[kind].slug),
   );
+  // One bounded plan for every relation editor's options, then each kind's
+  // records in turn: the editors used to fire three reads per kind at once.
+  const options = await listAdminFormOptions(resources);
+  const editors: OpportunityRelationEditorData[] = [];
+  for (const [index, kind] of OPPORTUNITY_RELATION_KINDS.entries()) {
+    const resource = resources[index];
+    editors.push({
+      ...options[index],
+      kind,
+      label: opportunityRelationDefinitions[kind].label,
+      records: await listAdminRecords(resource, { where: { opportunityId } }),
+      resource,
+    });
+  }
+  return editors;
 }
 
 export async function createOpportunityRelationAction(
@@ -1689,6 +1806,125 @@ export async function archiveApplicationAction(
   );
 }
 
+// What recording an outcome, a submission or a submission blocker needs.
+const recordApplicationOutcomeOperations = [
+  workspaceWorkflowOperation('application.review'),
+  workspaceWorkflowOperation('task.sync'),
+  workspaceWorkflowOperation('audit.record'),
+] satisfies AdminOperation[];
+
+/**
+ * Record what happened after an application was sent (#461), as the
+ * signed-in owner: the workflow rights are asserted inside the principal run
+ * before anything is read or written.
+ */
+export async function recordApplicationOutcomeAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'recordApplicationOutcome',
+    recordApplicationOutcomeOperations,
+    async (user) => {
+      const application = await recordApplicationOutcome({
+        applicationId: id,
+        confirmed: form.get('confirmOutcome') === 'on',
+        note: stringValue(form.get('outcomeNote')),
+        occurredOn: stringValue(form.get('outcomeDate')),
+        outcome: stringValue(form.get('outcome')),
+        subject,
+        user,
+      });
+      return {
+        outcome: String(application.status ?? ''),
+        status: 'outcome_recorded',
+      };
+    },
+  );
+}
+
+/**
+ * Record a completed submission from the review page, as the signed-in
+ * owner, with the same rights check as the page's other workflow actions.
+ */
+export async function recordApplicationSubmissionAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'recordApplicationSubmission',
+    recordApplicationOutcomeOperations,
+    async () => {
+      const application = await getPrivateRecord('Application', id, subject);
+      if (!application) error(404, 'Application not found');
+      await recordApplicationSubmission({
+        applicationId: id,
+        evidenceUrl: stringValue(form.get('submissionEvidenceUrl')),
+        notes: stringValue(form.get('submissionNotes')),
+        submissionMethod: stringValue(form.get('submissionMethod')),
+        subject,
+        submittedByRole: stringValue(form.get('submittedByRole')),
+        taskId: stringValue(form.get('taskId')),
+        user: { id: subject.userId },
+      });
+      return { status: 'submission_recorded' };
+    },
+  );
+}
+
+/** Report what blocks a submission, with the same rights check. */
+export async function reportApplicationSubmissionBlockerAction(
+  applicationId: string,
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const id = stringValue(applicationId);
+  if (!id) error(404, 'Application not found');
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const form = await request.formData();
+
+  return await runOwnerMutation(
+    locals,
+    'reportApplicationSubmissionBlocker',
+    recordApplicationOutcomeOperations,
+    async () => {
+      const application = await getPrivateRecord('Application', id, subject);
+      if (!application) error(404, 'Application not found');
+      await recordApplicationSubmissionBlocker({
+        applicationId: id,
+        blockerOwnerRole: stringValue(form.get('blockerOwnerRole')),
+        blockerReason: stringValue(form.get('blockerReason')),
+        blockerType: stringValue(form.get('blockerType')),
+        notes: stringValue(form.get('blockerNotes')),
+        subject,
+        taskId: stringValue(form.get('taskId')),
+        user: { id: subject.userId },
+      });
+      return { status: 'submission_blocked' };
+    },
+  );
+}
+
 export async function deleteAdminResourceAction(
   resourceSlug: string,
   request: Request,
@@ -1742,16 +1978,88 @@ export async function reviewOpportunityAction(
     locals,
     'reviewOpportunity',
     workspaceWorkflowOperation('application.review'),
-    (user) =>
-      updateOpportunityReview({
+    async (user) => {
+      const opportunityId = stringValue(form.get('opportunityId'));
+      const submitted = {
         humanRating: stringValue(form.get('humanRating')),
         humanReviewNotes: stringValue(form.get('humanReviewNotes')),
         humanReviewStatus: lastStringValue(form, 'humanReviewStatus'),
-        opportunityId: stringValue(form.get('opportunityId')),
+      };
+      const baseline = seededReviewBaseline(form);
+      const submittedRating = formRating(submitted.humanRating);
+      if (baseline && submittedRating !== undefined && opportunityId) {
+        // The record page posts what its form was seeded with. Only what the
+        // user changed is applied over their current decision, so an
+        // untouched or stale form never replaces it (#436).
+        const current = ownReviewValues(
+          (
+            await loadCurrentOpportunityReviewOverlays({
+              opportunityIds: [opportunityId],
+              subject,
+            })
+          ).get(opportunityId),
+        );
+        const { changed, values } = resolveReviewSubmission({
+          baseline,
+          current,
+          submitted: {
+            ...submitted,
+            humanRating: submittedRating,
+            humanReviewStatus: submitted.humanReviewStatus || 'needs_input',
+          },
+        });
+        if (!changed) {
+          return {
+            ...current,
+            message: 'No change to save.',
+            opportunityId,
+            unchanged: true,
+          };
+        }
+        return await updateOpportunityReview({
+          humanRating: values.humanRating ?? '',
+          humanReviewNotes: values.humanReviewNotes,
+          humanReviewStatus: values.humanReviewStatus,
+          opportunityId,
+          subject,
+          user,
+        });
+      }
+      return await updateOpportunityReview({
+        ...submitted,
+        opportunityId,
         subject,
         user,
-      }),
+      });
+    },
   );
+}
+
+/** A form rating: a number, null for blank, or undefined when not a rating. */
+function formRating(value: string): number | null | undefined {
+  if (!value) return null;
+  const rating = Number(value);
+  return Number.isInteger(rating) && rating >= 1 && rating <= 10
+    ? rating
+    : undefined;
+}
+
+/**
+ * The review values a form says it was seeded with, or null for a caller that
+ * posts none (triage decisions, which always state the review they mean).
+ */
+function seededReviewBaseline(
+  form: FormData,
+): OwnOpportunityReviewValues | null {
+  if (!form.has('baseHumanReviewStatus')) return null;
+  const rating = formRating(stringValue(form.get('baseHumanRating')));
+  if (rating === undefined) return null;
+  return {
+    humanRating: rating,
+    humanReviewNotes: stringValue(form.get('baseHumanReviewNotes')),
+    humanReviewStatus:
+      stringValue(form.get('baseHumanReviewStatus')) || 'needs_input',
+  };
 }
 
 export async function bulkReviewOpportunitiesAction(
@@ -2019,8 +2327,8 @@ export async function acceptOpportunityAction(
     locals,
     'acceptOpportunity',
     acceptOpportunityOperations,
-    (user) =>
-      acceptOpportunityForApplication({
+    async (user) => {
+      const result = await acceptOpportunityForApplication({
         opportunityId: stringValue(form.get('opportunityId')),
         preflightOverrideReason: stringValue(
           form.get('preflightOverrideReason'),
@@ -2028,8 +2336,175 @@ export async function acceptOpportunityAction(
         reason: stringValue(form.get('humanReviewNotes')),
         subject,
         user,
-      }),
+      });
+      // Either result shape names the application. The page shows the
+      // message with a link to it (#436).
+      const applicationId = acceptedApplicationId(result);
+      return applicationId
+        ? { ...result, applicationId, message: 'Application started.' }
+        : result;
+    },
   );
+}
+
+const recordSentApplicationOperations: AdminOperation[] = [
+  workspaceWorkflowOperation('application.review'),
+  workspaceWorkflowOperation('task.sync'),
+  workspaceWorkflowOperation('audit.record'),
+  // The same catalog rights the posting import asks for, plus the employer
+  // row a posting that cannot be read is given from what was typed.
+  { action: 'create', collection: 'opportunities' },
+  { action: 'update', collection: 'opportunities' },
+  { action: 'create', collection: 'companies' },
+];
+
+export interface SentApplicationFormValues {
+  employer: string;
+  notes: string;
+  salary: string;
+  sentOn: string;
+  title: string;
+  url: string;
+}
+
+/** The typed fields of the "already sent" form, trimmed and bounded. */
+export function sentApplicationFormValues(
+  form: FormData,
+): SentApplicationFormValues {
+  const text = (name: string, max: number) =>
+    stringValue(form.get(name)).trim().slice(0, max);
+  return {
+    employer: text('employer', 200),
+    notes: text('notes', 4000),
+    salary: text('salary', 200),
+    sentOn: text('sentOn', 10),
+    title: text('title', 300),
+    // One over the limit, so an over-long link is refused, not cut short.
+    url: text('url', 2049),
+  };
+}
+
+const TRACKING_PARAMETERS = new Set([
+  'fbclid',
+  'gclid',
+  'gh_src',
+  'lever-source',
+  'mc_cid',
+  'mc_eid',
+  'msclkid',
+  'refid',
+  'src',
+  'trackingid',
+  'trk',
+]);
+
+/**
+ * The same posting is often pasted with a different click identifier each
+ * time. Dropping the common ones keeps a second paste on the first record.
+ */
+function withoutTrackingParameters(value: string): string {
+  const url = new URL(value);
+  for (const key of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMETERS.has(key.toLowerCase())) {
+      url.searchParams.delete(key);
+    }
+  }
+  return url.toString();
+}
+
+/**
+ * Private notes for a sent application. The title and employer are kept as
+ * the owner typed them, because the opportunity row may be shared and keep
+ * its own. Pay is kept as typed text: no period is inferred.
+ */
+export function sentApplicationNotes(
+  values: SentApplicationFormValues,
+): string {
+  return [
+    [values.title, values.employer].filter(Boolean).join(' at ')
+      ? `Applied for: ${[values.title, values.employer].filter(Boolean).join(' at ')}`
+      : '',
+    values.salary ? `Pay as stated: ${values.salary}` : '',
+    values.notes,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * "Add one I already sent" (#454): records an application the owner sent on
+ * an employer's own site. No model call, no packet and nothing queued.
+ */
+export async function recordSentApplicationAction(
+  request: Request,
+  locals: OwnerPrincipalLocals,
+) {
+  const values = sentApplicationFormValues(await request.formData());
+  const subject = requireCandidateWorkspaceSubject(
+    workspaceSubjectFromLocals(locals),
+  );
+  const invalid = (message: string, field: keyof SentApplicationFormValues) =>
+    fail(400, { field, message, values });
+
+  let url = '';
+  let pastedUrl = '';
+  try {
+    pastedUrl = detectUrlIntake(values.url).url;
+    url = withoutTrackingParameters(pastedUrl);
+  } catch (cause) {
+    return invalid(
+      cause instanceof Error ? cause.message : 'Enter a valid HTTPS URL.',
+      'url',
+    );
+  }
+  if (!values.title) return invalid('Enter the job title.', 'title');
+  if (!values.employer) return invalid('Enter the employer.', 'employer');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(values.sentOn)) {
+    return invalid('Enter the date you sent it.', 'sentOn');
+  }
+  // Noon UTC keeps the typed calendar day in every time zone.
+  const sentAt = new Date(`${values.sentOn}T12:00:00.000Z`);
+  if (Number.isNaN(sentAt.getTime())) {
+    return invalid('Enter the date you sent it.', 'sentOn');
+  }
+  if (sentAt.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+    return invalid('The date sent cannot be in the future.', 'sentOn');
+  }
+
+  return await runOwnerMutation(
+    locals,
+    'recordSentApplication',
+    recordSentApplicationOperations,
+    async (user) => {
+      if (!user) error(401, 'Sign in to record an application.');
+      const { ensureOpportunityForSentApplication } = await import(
+        './job-search-webmcp.js'
+      );
+      const { opportunityId } = await ensureOpportunityForSentApplication(
+        { employer: values.employer, pastedUrl, title: values.title, url },
+        user,
+      );
+      return await recordSentApplication({
+        applicationUrl: url,
+        notes: sentApplicationNotes(values),
+        opportunityId,
+        sentAt,
+        subject,
+        user,
+      });
+    },
+  );
+}
+
+function acceptedApplicationId(result: unknown): string {
+  if (!result || typeof result !== 'object') return '';
+  const record = result as { applicationId?: unknown; task?: unknown };
+  if (typeof record.applicationId === 'string' && record.applicationId)
+    return record.applicationId;
+  const task = record.task as { applicationId?: unknown } | null | undefined;
+  return task && typeof task.applicationId === 'string'
+    ? task.applicationId
+    : '';
 }
 
 /**

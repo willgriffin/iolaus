@@ -3,7 +3,9 @@ import { resolveDatabase } from '@happyvertical/smrt-core';
 import { error } from '@sveltejs/kit';
 import { z } from 'zod';
 import {
+  type PublicProfileSnapshotV1,
   publicProfileSnapshotSchema,
+  publicProfileVisibilityFromSnapshot,
   publicProfileVisibilitySchema,
 } from '$lib/public-profile-contract.js';
 import { publicProfilesEnabled } from './app-config.js';
@@ -13,12 +15,16 @@ import {
   candidateProfileWhere,
   getPrivateRecord,
 } from './private-workspace.js';
+import { projectPublicProfilePdfSnapshot } from './public-profile-pdf-tailoring.js';
 import {
   projectPublicProfileSnapshot,
   renderPublicProfilePdf,
 } from './public-profile-render.js';
 import { createPublicProfileStore } from './public-profile-store.js';
-import { loadAdminResumeSource } from './resume-data.js';
+import {
+  getResumeTailoringConfig,
+  loadAdminResumeSource,
+} from './resume-data.js';
 import { getResumeFilesystem } from './resume-files.js';
 import { getCollection } from './smrt.js';
 import {
@@ -91,6 +97,8 @@ const prepareSchema = z
     handle: z.string().min(1).max(64),
     profileId: z.string().min(1).max(128),
     visibility: publicProfileVisibilitySchema,
+    /** Optional owned tailoring config that shapes this revision's PDF only. */
+    pdfTailoringId: z.string().min(1).max(128).optional(),
   })
   .strict();
 const publishSchema = z
@@ -126,6 +134,30 @@ export async function getPublicProfileManager(
           record.name || record.title || record.profileKey || 'Resume',
         ),
       }));
+    const profileIds = new Set(profiles.map((profile) => profile.id));
+    const tailoringConfigs = (
+      await (
+        await getCollection('ResumeTailoringConfig')
+      ).list({
+        where: { ...candidateProfileWhere(subject), active: true },
+        orderBy: 'name ASC',
+        limit: 1000,
+      })
+    )
+      .map((record) => record as unknown as Record<string, unknown>)
+      .filter(
+        (record) =>
+          record.tenantId === subject.tenantId &&
+          record.ownerUserId === subject.userId &&
+          record.active !== false &&
+          record.active !== 0 &&
+          profileIds.has(String(record.candidateProfileId)),
+      )
+      .map((record) => ({
+        id: String(record.id),
+        label: String(record.name || record.configSlug || 'Tailoring config'),
+        profileId: String(record.candidateProfileId),
+      }));
     const persistence = await store();
     const identity = await persistence.getOwner(subject);
     const revisions = identity ? await persistence.listRevisions(subject) : [];
@@ -134,6 +166,16 @@ export async function getPublicProfileManager(
         revision.status === 'prepared' &&
         revision.baseRevision === identity?.revision,
     );
+    // Only a version the owner can still act on seeds the form: the prepared
+    // preview awaiting review, else the published revision. Older or
+    // superseded revisions never do.
+    const reviewed =
+      pending ??
+      (identity?.currentRevisionId
+        ? revisions.find(
+            (revision) => revision.id === identity.currentRevisionId,
+          )
+        : undefined);
     return {
       identity: identity
         ? {
@@ -152,12 +194,16 @@ export async function getPublicProfileManager(
           }
         : null,
       profiles,
+      tailoringConfigs,
       prepared: pending
         ? {
             id: pending.id,
             snapshot: pending.snapshot,
             baseRevision: pending.baseRevision,
           }
+        : null,
+      previousVisibility: reviewed
+        ? publicProfileVisibilityFromSnapshot(reviewed.snapshot)
         : null,
       publicUrl: identity
         ? `/people/${encodeURIComponent(identity.handle)}`
@@ -184,6 +230,37 @@ export async function preparePublicProfile(
     );
     if (!source || !profile)
       error(400, 'Set up your resume before creating a public profile.');
+    // The config is read under the selected profile's own subject, so another
+    // profile's or another owner's config is indistinguishable from a missing
+    // one. No config means no tailoring call at all.
+    const tailoring = parsed.pdfTailoringId
+      ? await getResumeTailoringConfig(parsed.pdfTailoringId, selected)
+      : undefined;
+    if (
+      parsed.pdfTailoringId &&
+      (!tailoring || tailoring.active === false || tailoring.active === 0)
+    )
+      error(400, 'Choose one of this resume’s active tailoring configs.');
+    const contacts = {
+      email: String(profile.email || source.profile.email || ''),
+      phone: String(profile.phone || ''),
+      location: String(profile.location || ''),
+    };
+    let pdfSnapshot: PublicProfileSnapshotV1 | undefined;
+    if (tailoring) {
+      let projected: PublicProfileSnapshotV1;
+      try {
+        projected = projectPublicProfilePdfSnapshot({
+          source,
+          visibility: parsed.visibility,
+          contacts,
+          tailoring: tailoring.config ?? {},
+        });
+      } catch {
+        error(400, 'This tailoring config could not be applied to the PDF.');
+      }
+      pdfSnapshot = publicProfileSnapshotSchema.parse(projected);
+    }
     const identity = await (await store()).reserve(subject, parsed.handle);
     const recent = await (await store()).listRevisions(subject);
     if (
@@ -200,21 +277,23 @@ export async function preparePublicProfile(
       projectPublicProfileSnapshot({
         source,
         visibility: parsed.visibility,
-        contacts: {
-          email: String(profile.email || source.profile.email || ''),
-          phone: String(profile.phone || ''),
-          location: String(profile.location || ''),
-        },
+        contacts,
       }),
     );
-    return { subject, selected, identity, snapshot };
+    return { subject, selected, identity, snapshot, pdfSnapshot };
   });
   const id = randomUUID();
   const path = `public-profiles/${captured.identity.id}/${id}/resume.pdf`;
   const filesystem = await getResumeFilesystem();
   let attemptedWrite = false;
   try {
-    const body = await renderPublicProfilePdf(captured.snapshot);
+    // The stored snapshot is always the full visible record; a picked config
+    // changes only the document this revision's PDF is rendered from. The
+    // bytes are hashed and stored below, so the preview and the publication
+    // serve exactly this file.
+    const body = await renderPublicProfilePdf(
+      captured.pdfSnapshot ?? captured.snapshot,
+    );
     if (body.byteLength > 10 * 1024 * 1024)
       error(413, 'The resume PDF is too large.');
     // Re-enter native authorization after rendering and at the storage/DB fences.

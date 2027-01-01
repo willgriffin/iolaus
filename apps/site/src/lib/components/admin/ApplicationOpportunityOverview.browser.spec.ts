@@ -118,12 +118,7 @@ it('switches material review controls while keeping final approval explicit', ()
           questions: [],
           reusableAnswerCount: 0,
         },
-        autoSubmit: {
-          ats: '',
-          hasSchema: false,
-          requiredQuestions: [],
-          missingRequiredAnswers: [],
-        },
+        liveSubmissionAvailable: false,
         comments: [],
         company: { name: 'Acme' },
         opportunity: { title: 'Engineer' },

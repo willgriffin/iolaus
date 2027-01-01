@@ -124,6 +124,37 @@ describe('subject-scoped admin overview', () => {
     });
   });
 
+  it('names the job on an application task', async () => {
+    const owned = {
+      tenantId: subjectA.tenantId,
+      ownerUserId: subjectA.userId,
+      candidateProfileId: subjectA.profileId,
+    };
+    mocks.taskList.mockResolvedValue([
+      {
+        ...owned,
+        id: 'follow-up-task',
+        title: 'Follow up on submitted application: application-a',
+        status: 'open',
+        taskType: 'follow_up',
+        applicationId: 'application-a',
+      },
+    ]);
+    mocks.applicationList.mockResolvedValue([
+      {
+        ...owned,
+        id: 'application-a',
+        opportunityId: 'new',
+        status: 'submitted',
+      },
+    ]);
+
+    const tasks = (await loadAdminOverview(subjectA)).tasks;
+
+    expect(tasks.map((task) => task.id)).toEqual(['follow-up-task']);
+    expect(tasks[0].title).toBe('Follow up on submitted application: Engineer');
+  });
+
   it('labels an application packet task with its owned opportunity without modifying stored task text', async () => {
     const task = {
       id: 'packet-task',

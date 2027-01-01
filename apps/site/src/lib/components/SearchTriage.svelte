@@ -53,12 +53,15 @@ let {
   initialView?: 'triage' | 'list';
   workspace?: Awaited<ReturnType<typeof loadAdminShellData>> | null;
 } = $props();
+type PageRequest = 'next' | 'restart';
+
 let entries = $state<ShortlistEntry[]>([]),
   current = $state(0),
   loadingNext = $state(false),
   busy = $state(false),
   ready = $state(false),
   failure = $state(''),
+  pageFailure = $state<{ message: string; retry: PageRequest } | null>(null),
   warning = $state(''),
   items = $state(untrack(() => [...page.items])),
   nextCursor = $state(untrack(() => page.next_cursor)),
@@ -194,13 +197,19 @@ const filters = [
   ['employment_type', 'Employment type'],
   ['country', 'Country'],
 ] as const;
-$effect(() => {
+function resetDeck(next: PublicSearchResults) {
   deckGeneration += 1;
-  items = [...page.items];
-  nextCursor = page.next_cursor;
+  items = [...next.items];
+  nextCursor = next.next_cursor;
   current = 0;
   listOrigin = null;
   lastUndo = null;
+  loadingNext = false;
+  pageFailure = null;
+}
+
+$effect(() => {
+  resetDeck(page);
   failure = '';
   showFilters = false;
   facetRequest?.abort();
@@ -402,32 +411,55 @@ async function undo() {
 }
 async function getNext() {
   if (!nextCursor || loadingNext) return;
-  const generation = deckGeneration,
-    cursor = nextCursor;
+  const generation = deckGeneration;
+  const mode = pageFailure?.retry ?? 'next';
+  const cursor = mode === 'next' ? nextCursor : undefined;
   loadingNext = true;
-  failure = '';
+  pageFailure = null;
+  let retry = mode;
   try {
     const response = await fetch(
       `/opportunities/results?${entriesForInput({ ...input, cursor })}`,
       { headers: { accept: 'application/json' } },
     );
-    if (!response.ok)
+    if (!response.ok) {
+      // The results endpoint rejects invalidated cursors with HTTP 400.
+      if (response.status === 400) retry = 'restart';
       throw new Error(
-        `Could not load more opportunities (${response.status}).`,
+        mode === 'restart'
+          ? `Could not restart the search (${response.status}).`
+          : `Could not load more opportunities (${response.status}).`,
       );
+    }
+
     const next = publicSearchResultsSchema.parse(await response.json());
     if (generation !== deckGeneration) return;
+    if (mode === 'restart') {
+      resetDeck(next);
+      return;
+    }
+
     const known = new Set(items.map((item) => item.id));
-    items = [...items, ...next.items.filter((item) => !known.has(item.id))];
+    const appended = next.items.filter((item) => {
+      if (known.has(item.id)) return false;
+      known.add(item.id);
+      return true;
+    });
+    items = [...items, ...appended];
     nextCursor = next.next_cursor;
   } catch (error) {
     if (generation === deckGeneration)
-      failure =
-        error instanceof Error
-          ? error.message
-          : 'Could not load more opportunities.';
+      pageFailure = {
+        message:
+          error instanceof Error
+            ? error.message
+            : mode === 'restart'
+              ? 'Could not restart the search.'
+              : 'Could not load more opportunities.',
+        retry,
+      };
   } finally {
-    loadingNext = false;
+    if (generation === deckGeneration) loadingNext = false;
   }
 }
 function retry() {
@@ -455,7 +487,9 @@ function retryDetails() {
     {#if !visibleListItems.length}<p class="start">{items.length ? 'You have reviewed all opportunities in this list. Undo your last choice or load more results.' : 'No opportunities match this search. Try fewer filters or a different role or skill.'}</p>{/if}
     {#if nextCursor}<button class="load-more" type="button" onclick={getNext} disabled={loadingNext}>{loadingNext ? 'Loading more opportunities…' : 'Load more opportunities'}</button>{/if}
   {:else if card}<div class="card-wrap"><PublicOpportunityTriageCard opportunity={card} {detail} {detailState} selectedSkills={input.skills} busy={!ready || busy} onAction={(decision) => record({ decision })} onOriginalOpen={() => opened()} onRetry={retryDetails}/></div>{:else}<p class="start">{items.length ? 'You have reached the end of these results.' : 'No opportunities match this search.'} {#if !items.length}Try fewer filters or a different role or skill.{/if}</p>{#if nextCursor}<button type="button" onclick={getNext} disabled={loadingNext}>{loadingNext ? 'Loading next opportunity…' : 'Show next opportunity'}</button>{:else if items.length}<a href="/shortlist">Review your shortlist</a>{/if}{/if}
-  {#if lastUndo && (view !== 'triage' || !card)}<button class="undo" type="button" disabled={!ready || busy} onclick={undo}>Undo last choice</button>{/if}{#if failure}<p class="error" role="alert">{failure} <button type="button" onclick={retry}>Retry</button></p>{/if}{#if warning}<p class="notice" role="status">{warning}</p>{/if}
+  {#if lastUndo && (view !== 'triage' || !card)}<button class="undo" type="button" disabled={!ready || busy} onclick={undo}>Undo last choice</button>{/if}{#if failure}<p class="error" role="alert">{failure} <button type="button" onclick={retry}>Retry</button></p>{/if}
+  {#if pageFailure}<p class="error" role="alert">{pageFailure.message} <button type="button" onclick={getNext}>Retry</button></p>{/if}
+  {#if warning}<p class="notice" role="status">{warning}</p>{/if}
   </div>
 {/snippet}
 {#if workspace && signedIn && selectedView === 'list'}

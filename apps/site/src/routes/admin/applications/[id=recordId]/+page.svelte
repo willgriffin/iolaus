@@ -3,14 +3,28 @@ import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 import Archive from '@lucide/svelte/icons/archive';
 import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 import ExternalLink from '@lucide/svelte/icons/external-link';
-import MessageSquareText from '@lucide/svelte/icons/message-square-text';
 import Package from '@lucide/svelte/icons/package';
-import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 import Save from '@lucide/svelte/icons/save';
 import Send from '@lucide/svelte/icons/send';
+import type { SubmitFunction } from '@sveltejs/kit';
+import { tick } from 'svelte';
 import { enhance } from '$app/forms';
+import ApplicationAnswersEditor, {
+  type AnswersEditorQuestion,
+  answerFieldId,
+} from '$lib/components/admin/ApplicationAnswersEditor.svelte';
 import ApplicationOpportunityOverview from '$lib/components/admin/ApplicationOpportunityOverview.svelte';
 import { renderSafeMarkdown } from '$lib/markdown-preview';
+import {
+  applicationApprovalShouldInvalidate,
+  applicationMaterialsAreLockedOrLeased,
+  hasFinalApplicationApproval,
+} from '$lib/objects/application-approval-scope';
+import {
+  applicationOutcomeOptions,
+  applicationStatusDefinitions,
+  canTransitionApplicationStatus,
+} from '$lib/objects/lifecycle';
 
 type RecordLike = Record<string, unknown> & { id?: string };
 type ReviewMaterial = {
@@ -28,46 +42,29 @@ type ReviewMaterial = {
   title: string;
 };
 type WorkflowOption = { label: string; value: string };
-type AnswersEditorQuestion = {
-  id: string;
-  label: string;
-  labelKey: string;
-  required: boolean;
-  answered: boolean;
-  value: string;
-  source: 'application' | 'library' | 'profile' | 'missing';
-  inLibrary: boolean;
-  libraryValue: string;
-  savedForReuse: boolean;
-};
 type AnswersEditorState = {
   ats: string;
   hasSchema: boolean;
   questions: AnswersEditorQuestion[];
   reusableAnswerCount: number;
 };
-type AutoSubmitReviewSummary = {
-  ats: string;
-  hasSchema: boolean;
-  requiredQuestions: { id: string; label: string; answered: boolean }[];
-  missingRequiredAnswers: {
-    id: string;
-    label: string;
-    required: boolean;
-    type: string;
-  }[];
-};
-
 let { data } = $props<{
   data: {
     application: RecordLike;
     answersEditor: AnswersEditorState;
-    autoSubmit: AutoSubmitReviewSummary;
     comments: RecordLike[];
     company: RecordLike | null;
     finalApprovalMaterialsCurrent: boolean;
+    liveSubmissionAvailable: boolean;
+    answersLocked?: boolean;
     materials: ReviewMaterial[];
     opportunity: RecordLike | null;
+    outcomes?: {
+      label: string;
+      note: string;
+      occurredOn: string;
+      status: string;
+    }[];
     preflight: {
       requiresOverride: boolean;
     };
@@ -76,14 +73,9 @@ let { data } = $props<{
       roles: WorkflowOption[];
     };
     submissionTaskId: string;
+    user?: { id: string } | null;
   };
 }>();
-
-let savedReusableAnswers = $derived(
-  data.answersEditor.questions.filter(
-    (question: AnswersEditorQuestion) => question.inLibrary,
-  ),
-);
 
 function value(record: RecordLike | null | undefined, key: string): string {
   const raw = record?.[key];
@@ -91,6 +83,18 @@ function value(record: RecordLike | null | undefined, key: string): string {
   if (typeof raw === 'string') return raw;
   if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
   return JSON.stringify(raw);
+}
+
+/** A stored `YYYY-MM-DD` day, shown as that calendar day in any time zone. */
+function dayLabel(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat('en', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+    year: 'numeric',
+  }).format(date);
 }
 
 function dateValue(record: RecordLike, key: string): string {
@@ -115,13 +119,6 @@ function commentsFor(materialType: string): RecordLike[] {
 
 function renderedMaterialBody(material: ReviewMaterial): string {
   return renderSafeMarkdown(material.body);
-}
-
-function answerSourceLabel(source: AnswersEditorQuestion['source']): string {
-  if (source === 'profile') return 'From saved profile';
-  if (source === 'library') return 'Saved reusable answer';
-  if (source === 'application') return 'Application answer';
-  return 'Missing';
 }
 
 function normalizedLabel(value: string): string {
@@ -185,23 +182,82 @@ const resumeMaterial = $derived(
 const applicationStatus = $derived(
   value(data.application, 'status') || 'draft',
 );
-// Mirrors applicationMaterialsAreLocked: packets stay editable up to the
-// moment a submission is recorded.
 const canGeneratePacket = $derived(
-  [
-    'draft',
-    'application_drafting',
-    'awaiting_user',
-    'approved',
-    'submitting',
-    'manual_submission',
-  ].includes(applicationStatus),
+  !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application) &&
+    !applicationApprovalShouldInvalidate(applicationStatus),
+);
+// Once materials are locked (submitted or closed) there is nothing left to
+// review or send back: the server refuses a tweak request, and marking a
+// material reviewed no longer leads anywhere. Comments can still be saved.
+const canReopenMaterials = $derived(
+  !applicationMaterialsAreLockedOrLeased(applicationStatus, data.application),
 );
 const canRecordSubmission = $derived(
-  ['approved', 'submitting', 'manual_submission'].includes(applicationStatus) &&
-    value(data.application, 'finalApprovalKind') === 'final_submission' &&
-    Boolean(value(data.application, 'finalApprovedByUserId')) &&
-    data.finalApprovalMaterialsCurrent,
+  applicationApprovalShouldInvalidate(applicationStatus) &&
+    data.finalApprovalMaterialsCurrent &&
+    hasFinalApplicationApproval(data.application),
+);
+// Approval is offered only where the server accepts it: where the lifecycle
+// allows a move to approved (#461).
+const canApprove = $derived(
+  canTransitionApplicationStatus(applicationStatus, 'approved'),
+);
+const applicationStatusLabel = $derived(
+  applicationStatusDefinitions.find(
+    (definition) => definition.value === applicationStatus,
+  )?.label ?? applicationStatus,
+);
+// A submission was recorded: its record stays on the page in every later
+// status.
+const wasSubmitted = $derived(Boolean(value(data.application, 'submittedAt')));
+// What can be recorded next for an application that has been sent: the same
+// list the server checks.
+const outcomeOptions = $derived(applicationOutcomeOptions(applicationStatus));
+// Outcomes already recorded, newest first, with the day and note each was
+// given.
+const recordedOutcomes = $derived(data.outcomes ?? []);
+let chosenOutcome = $state('');
+let outcomeRefused = $state('');
+const chosenOutcomeOption = $derived(
+  outcomeOptions.find((option) => option.value === chosenOutcome),
+);
+function localToday(): string {
+  const now = new Date();
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+let outcomePending = $state(false);
+const recordingOutcome: SubmitFunction = ({ cancel }) => {
+  // One request at a time: a second would lose to the first and report a
+  // conflict over a change that was recorded.
+  if (outcomePending) {
+    cancel();
+    return;
+  }
+  outcomePending = true;
+  outcomeRefused = '';
+  return async ({ result, update }) => {
+    outcomePending = false;
+    if (result.type === 'error') {
+      // Keep the form and what was typed instead of an error page.
+      const status = result.status ?? 500;
+      outcomeRefused =
+        status >= 400 && status < 500 && result.error?.message
+          ? String(result.error.message)
+          : 'The outcome could not be recorded. Try again.';
+      return;
+    }
+    chosenOutcome = '';
+    // The form is rebuilt for the new status below, with today's date
+    // again; a plain reset would leave the date empty.
+    await update({ reset: false });
+  };
+};
+const finalApproverId = $derived(
+  value(data.application, 'finalApprovedByUserId'),
+);
+const finalApproverLabel = $derived(
+  finalApproverId === data.user?.id ? 'you' : finalApproverId,
 );
 const defaultSubmissionMethod = $derived.by(() => {
   const mapped = submissionMethodFromApplyMethod(
@@ -223,6 +279,51 @@ const applicationTitle = $derived(
     'Review packet',
 );
 
+// Required questions with no answer stored on this application.
+const missingRequiredQuestions = $derived(
+  data.answersEditor.questions.filter(
+    (question: AnswersEditorQuestion) =>
+      question.required && !question.answered,
+  ),
+);
+const applicationUrl = $derived(value(data.application, 'applicationUrl'));
+
+let answersEditor = $state<ReturnType<typeof ApplicationAnswersEditor>>();
+
+// A decision is taken on what is stored. Send any answer still being edited
+// first, and stop if one could not be saved.
+let unsavedAnswerNotice = $state(false);
+// Set when "Add one I already sent" opened an application the owner already
+// had. Read in the browser only: the page also renders without a location.
+let alreadyHadNotice = $state(false);
+$effect(() => {
+  alreadyHadNotice =
+    new URLSearchParams(window.location.search).get('already') === '1';
+});
+const afterPendingAnswers: SubmitFunction = async ({ action, cancel }) => {
+  unsavedAnswerNotice = false;
+  // Every decision waits for answers still being saved. Only approval is
+  // stopped by one that could not be saved: it is taken on the stored
+  // answers, while comments and tweak requests are not.
+  const saved = !answersEditor || (await answersEditor.flush());
+  if (!saved && action.search.includes('approveFinal')) {
+    unsavedAnswerNotice = true;
+    activeMaterialType = 'answers';
+    cancel();
+  }
+};
+
+async function showAnswer(questionId: string): Promise<void> {
+  activeMaterialType = 'answers';
+  await tick();
+  const target = document.getElementById(answerFieldId(questionId));
+  // A yes/no question's id is on its group: focus the first choice.
+  const field =
+    target?.querySelector<HTMLElement>('input[type="radio"]') ?? target;
+  field?.scrollIntoView({ block: 'center' });
+  field?.focus();
+}
+
 $effect(() => {
   if (
     activeMaterialType === 'opportunity' ||
@@ -241,6 +342,12 @@ $effect(() => {
   <header class="review-header">
     <div>
       <h1>{applicationTitle}</h1>
+      {#if alreadyHadNotice}
+        <p class="decision-explainer" role="status">
+          You already have this application for that posting, so nothing new
+          was saved. Its status is {applicationStatus.replaceAll('_', ' ')}.
+        </p>
+      {/if}
     </div>
     <div class="header-actions">
       {#if canGeneratePacket && !data.preflight.requiresOverride}
@@ -348,108 +455,15 @@ $effect(() => {
               </details>
             {/if}
           {:else if material.materialType === 'answers' && data.answersEditor.hasSchema}
-            <form use:enhance
-              method="POST"
-              action="?/provideAnswers"
-              class="answers-editor"
-              aria-label="Application answers editor"
-            >
-              <p class="answers-editor-hint">
-                Fields copied from your saved candidate profile are marked.
-                Role-specific questions stay empty until you answer them — never
-                invent values. Saving here updates this application only; tick
-                “save for reuse” to also keep an answer for future applications.
-                Clearing a field and saving removes that answer from this
-                application.
-              </p>
-              <ul class="answers-editor-fields">
-                {#each data.answersEditor.questions as question (question.id)}
-                  <li
-                    class:missing={question.source === 'missing'}
-                    class:unrequired={!question.required}
-                  >
-                    <div class="answers-field-head">
-                      <label for={`answers-editor-${question.id}`}>
-                        <span class="answer-marker" aria-hidden="true"
-                          >{question.answered ? '✓' : '•'}</span
-                        >
-                        <span class="answer-label"
-                          >{question.label || question.id}</span
-                        >
-                        {#if question.required}
-                          <span class="answer-required">Required</span>
-                        {/if}
-                      </label>
-                      <span
-                        class={`answer-source is-${question.source}`}
-                      >{answerSourceLabel(question.source)}</span>
-                    </div>
-                    <textarea
-                      id={`answers-editor-${question.id}`}
-                      name={`answer:${question.id}`}
-                      rows={question.value.length > 90 ? 3 : 2}
-                      placeholder={question.answered
-                        ? ''
-                        : 'Enter answer'}
-                    >{question.value}</textarea>
-                    {#if question.savedForReuse}
-                      <p class="answer-reuse-state">
-                        A reusable copy of this answer is in your saved
-                        library.
-                      </p>
-                    {:else if question.inLibrary}
-                      <p class="answer-reuse-state">
-                        Your saved library holds a different reusable answer
-                        for this question.
-                      </p>
-                    {/if}
-                    <label class="answer-reuse">
-                      <input type="checkbox" name={`reuse:${question.id}`} />
-                      <span
-                        >{question.inLibrary && !question.savedForReuse
-                          ? 'Replace the saved reusable copy with what you save here'
-                          : 'Save for reuse on future applications'}</span
-                      >
-                    </label>
-                  </li>
-                {/each}
-              </ul>
-              <div class="answers-editor-actions">
-                <button class="primary-button" type="submit">
-                  <Save size={16} strokeWidth={2.2} />
-                  <span>Save answers</span>
-                </button>
-              </div>
-            </form>
-            {#if savedReusableAnswers.length}
-              <section class="answers-library" aria-label="Saved reusable answers">
-                <h4>Saved reusable answers</h4>
-                <p class="answers-editor-hint">
-                  Removing a copy stops it from being offered on future
-                  applications. This works even after an application has been
-                  submitted.
-                </p>
-                {#each savedReusableAnswers as question (question.id)}
-                  <form use:enhance
-                    method="POST"
-                    action="?/revokeReusableAnswer"
-                    class="answers-library-row"
-                  >
-                    <input
-                      type="hidden"
-                      name="labelKey"
-                      value={question.labelKey}
-                    />
-                    <span class="answers-library-label"
-                      >{question.label} — {question.libraryValue}</span
-                    >
-                    <button class="secondary-button" type="submit">
-                      Remove
-                    </button>
-                  </form>
-                {/each}
-              </section>
-            {/if}
+            <!-- One editor per application: its saves are addressed to the
+                 page it was opened on. -->
+            {#key value(data.application, 'id')}
+              <ApplicationAnswersEditor
+                bind:this={answersEditor}
+                questions={data.answersEditor.questions}
+                locked={data.answersLocked ?? false}
+              />
+            {/key}
             <details class="material-source">
               <summary>Diagnostic: raw ATS schema and answers</summary>
               <pre>{value(data.application, 'requiredQuestionsJson') || 'No ATS schema stored.'}</pre>
@@ -496,7 +510,7 @@ $effect(() => {
   </div>
 
 	  <aside class="review-sidebar" aria-label="Review">
-	    <form use:enhance
+	    <form use:enhance={afterPendingAnswers}
 	      id="application-review-form"
 	      method="POST"
 	      action="?/addComments"
@@ -504,43 +518,115 @@ $effect(() => {
 	      aria-label="Review decision"
 	    >
 	      <h2>Decision</h2>
-	      <div class="decision-actions">
-	        <button
-	          class="primary-button"
-	          type="submit"
-	          formaction="?/approveFinal"
-	          name="finalSubmissionIntent"
-	          value="final_submission"
-	        >
-	          <CheckCircle2 size={16} strokeWidth={2.2} />
-	          <span>Approve final submission</span>
-	        </button>
+        <div
+          class="decision-status"
+          class:empty={!canRecordSubmission}
+          role="status"
+        >
+          {#if canRecordSubmission}
+            <p class="decision-note">
+              <CheckCircle2 size={14} strokeWidth={2.2} />
+              <span>
+                Approved for submission at
+                <time datetime={value(data.application, 'finalApprovalAt')}>
+                  {dateValue(data.application, 'finalApprovalAt')}
+                </time>
+                by {finalApproverLabel}.
+              </span>
+            </p>
+          {/if}
+        </div>
+        {#if !canApprove && !canRecordSubmission}
+          <!-- The server would refuse an approval here, so none is offered. -->
+          <p class="decision-explainer">
+            {#if applicationStatus === 'submitted'}
+              This application has been submitted. Its record is below.
+            {:else if wasSubmitted}
+              This application is {applicationStatusLabel.toLowerCase()}. Its
+              submission record is below.
+            {:else}
+              Approval is not available while this application is
+              {applicationStatusLabel.toLowerCase()}.
+            {/if}
+          </p>
+        {:else if !canRecordSubmission}
+          {#if missingRequiredQuestions.length > 0}
+            <div class="decision-missing" id="decision-missing-answers" role="group" aria-label="Required answers missing">
+              <p>Answer these before approving:</p>
+              <ul>
+                {#each missingRequiredQuestions as question (question.id)}
+                  <li>
+                    <button
+                      type="button"
+                      class="link-button"
+                      onclick={() => showAnswer(question.id)}
+                    >
+                      {question.label || question.id}
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+          <p class="decision-explainer">
+            {#if data.liveSubmissionAvailable}
+              Approving authorizes sending this application to the employer.
+            {:else}
+              Approving records that these materials are ready. Nothing is
+              sent for you: you submit on the employer's site, then record it
+              here.
+            {/if}
+            {#if !data.liveSubmissionAvailable && applicationUrl}
+              <a href={applicationUrl} target="_blank" rel="noreferrer noopener"
+                >Open the employer's application page</a
+              >
+            {/if}
+          </p>
+          <button
+            class="primary-button"
+            type="submit"
+            formaction="?/approveFinal"
+            name="finalSubmissionIntent"
+            value="final_submission"
+            disabled={missingRequiredQuestions.length > 0}
+            aria-describedby={missingRequiredQuestions.length > 0
+              ? 'decision-missing-answers'
+              : undefined}
+          >
+            <CheckCircle2 size={16} strokeWidth={2.2} />
+            <span>Approve application</span>
+          </button>
+          <label>
+            <span>Approval notes</span>
+            <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
+          </label>
+        {/if}
+        {#if unsavedAnswerNotice}
+          <p class="decision-missing" role="alert">
+            An answer could not be saved, so the approval was not recorded. Check the
+            answers marked "Not saved" and try again.
+          </p>
+        {/if}
+	      <div class="decision-secondary">
 	        {#if activeMaterialType !== 'opportunity'}
 	        <input name="materialType" type="hidden" value={activeMaterialType} />
+        {/if}
+	        {#if activeMaterialType !== 'opportunity' && canReopenMaterials}
 	        <button class="secondary-button" type="submit" formaction="?/reviewMaterial">
-	          <CheckCircle2 size={16} strokeWidth={2.2} />
 	          <span>Mark material reviewed</span>
 	        </button>
         {/if}
-	        <button class="secondary-button warning" type="submit" formaction="?/requestTweaks">
-	          <RefreshCw size={16} strokeWidth={2.2} />
+        {#if canReopenMaterials}
+	        <button class="secondary-button" type="submit" formaction="?/requestTweaks">
 	          <span>Request tweaks</span>
 	        </button>
+        {/if}
         {#if activeMaterialType !== 'opportunity'}
 	        <button class="secondary-button" type="submit" formaction="?/addComments">
-	          <Save size={16} strokeWidth={2.2} />
 	          <span>Save comments</span>
 	        </button>
         {/if}
 	      </div>
-	      <label>
-	        <span>Final approval notes</span>
-	        <textarea name="approvalNotes" rows="2" placeholder="Notes to keep with this approval"></textarea>
-	      </label>
-	      <p class="decision-note">
-	        <MessageSquareText size={14} strokeWidth={2.2} />
-	        <span>Material review and comments stay scoped to the selected artifact. Only final submission approval authorizes submission.</span>
-	      </p>
 	    </form>
 
       {#if canGeneratePacket && data.preflight.requiresOverride}
@@ -592,35 +678,16 @@ $effect(() => {
           <dt>Resume</dt>
           <dd>{resumeMaterial?.title || 'None selected'}</dd>
         </div>
+        {#if value(data.application, 'notes')}
+          <!-- The application's own notes, such as those typed in "Add one
+               I already sent". Shown in every status. Plain text; line
+               breaks are kept. -->
+          <div>
+            <dt>Notes</dt>
+            <dd class="own-notes">{value(data.application, 'notes')}</dd>
+          </div>
+        {/if}
       </dl>
-
-          {#if data.autoSubmit.hasSchema}
-        <section class="auto-submit-summary" aria-label="Auto-submit readiness">
-          <h3>Auto-submit ({data.autoSubmit.ats})</h3>
-          {#if data.autoSubmit.missingRequiredAnswers.length > 0}
-            <p class="auto-submit-state is-missing">
-              {data.autoSubmit.missingRequiredAnswers.length} required answer(s)
-              missing — submission pauses to collect them before sending.
-            </p>
-          {:else}
-            <p class="auto-submit-state is-ready">
-              All required answers present.
-            </p>
-          {/if}
-          {#if data.autoSubmit.requiredQuestions.length > 0}
-            <div class="auto-submit-actions">
-              <button
-                class="secondary-button"
-                type="button"
-                onclick={() => (activeMaterialType = 'answers')}
-              >
-                <MessageSquareText size={15} strokeWidth={2.2} />
-                <span>Open answer editor</span>
-              </button>
-            </div>
-          {/if}
-        </section>
-      {/if}
 
       <details class="detail-disclosure">
         <summary>Details</summary>
@@ -671,12 +738,12 @@ $effect(() => {
           <span>Record submission</span>
         </h2>
         <p>
-          Submit on the employer portal yourself, then record the outcome here.
-          Submission is never sent for you.
+          Submit on the employer's site yourself, then record the outcome
+          here. Nothing is sent for you.
         </p>
         {#if value(data.application, 'applicationUrl')}
           <p>
-            Authorized destination:
+            Employer's application page:
             <a
               href={value(data.application, 'applicationUrl')}
               target="_blank"
@@ -764,7 +831,75 @@ $effect(() => {
     </section>
   {/if}
 
-  {#if applicationStatus === 'submitted'}
+  {#if outcomeOptions.length > 0}
+    <section class="submission-row" aria-label="Outcome">
+      {#key applicationStatus}
+      <form
+        use:enhance={recordingOutcome}
+        method="POST"
+        action="?/recordOutcome"
+        class="submission-panel"
+      >
+        <h2>
+          <CheckCircle2 size={16} strokeWidth={2.2} />
+          <span>Record outcome</span>
+        </h2>
+        <p>
+          Record what happened after you applied. Only the status changes;
+          the submission record is kept.
+        </p>
+        <fieldset class="outcome-choices">
+          <legend>What happened</legend>
+          {#each outcomeOptions as option (option.value)}
+            <label>
+              <input
+                type="radio"
+                name="outcome"
+                value={option.value}
+                bind:group={chosenOutcome}
+                required
+              />
+              <span>{option.choiceLabel}</span>
+            </label>
+          {/each}
+        </fieldset>
+        <div class="submission-fields">
+          <label>
+            <span>Date</span>
+            <input name="outcomeDate" type="date" value={localToday()} max={localToday()} />
+          </label>
+          <label class="wide">
+            <span>Note (optional)</span>
+            <textarea name="outcomeNote" rows="2" maxlength="500" placeholder="Kept with the record of this change"></textarea>
+          </label>
+        </div>
+        {#if chosenOutcomeOption?.closes}
+          <!-- Rejected and withdrawn end the application: one explicit
+               confirmation before it is recorded. -->
+          <label class="outcome-confirm">
+            <input name="confirmOutcome" type="checkbox" required />
+            <span>
+              This ends the application. Its open follow-up tasks are closed
+              and it cannot be reopened from here.
+            </span>
+          </label>
+        {/if}
+        {#if outcomeRefused}
+          <p class="outcome-refused" role="alert">{outcomeRefused}</p>
+        {/if}
+        <button class="primary-button" type="submit" disabled={outcomePending}>
+          <span>
+            {chosenOutcomeOption
+              ? `Record as ${chosenOutcomeOption.label.toLowerCase()}`
+              : 'Record outcome'}
+          </span>
+        </button>
+      </form>
+      {/key}
+    </section>
+  {/if}
+
+  {#if wasSubmitted}
     <section class="submission-summary" aria-label="Submission record">
       <h2>
         <CheckCircle2 size={16} strokeWidth={2.2} />
@@ -802,6 +937,27 @@ $effect(() => {
           </div>
         {/if}
       </dl>
+    </section>
+  {/if}
+
+  {#if recordedOutcomes.length > 0}
+    <section class="submission-summary" aria-label="Recorded outcomes">
+      <h2><span>What happened next</span></h2>
+      <ol class="outcome-history">
+        {#each recordedOutcomes as outcome (outcome.status)}
+          <li>
+            <p>
+              <strong>{outcome.label}</strong>
+              {#if outcome.occurredOn}
+                <time datetime={outcome.occurredOn}>{dayLabel(outcome.occurredOn)}</time>
+              {/if}
+            </p>
+            {#if outcome.note}
+              <p class="outcome-note">{outcome.note}</p>
+            {/if}
+          </li>
+        {/each}
+      </ol>
     </section>
   {/if}
   </aside>
@@ -917,154 +1073,6 @@ $effect(() => {
     overflow-wrap: anywhere;
   }
 
-  .auto-submit-summary {
-    margin-top: 8px;
-    border-top: 1px solid var(--smrt-color-outline-variant);
-    padding-top: 8px;
-  }
-
-  .auto-submit-summary h3 {
-    margin: 0 0 4px;
-    font: 800 11px/1.4 var(--smrt-font-family-mono, monospace);
-    text-transform: uppercase;
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .auto-submit-state {
-    margin: 0 0 6px;
-    font: var(--smrt-typography-body-small-font);
-  }
-
-  .auto-submit-state.is-missing {
-    color: var(--smrt-color-error);
-  }
-
-  .auto-submit-state.is-ready {
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .auto-submit-hint {
-    margin: 0 0 8px;
-    font: var(--smrt-typography-body-small-font);
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .answers-editor {
-    display: grid;
-    gap: 10px;
-  }
-
-  .answers-editor-hint {
-    margin: 0;
-    font: var(--smrt-typography-body-small-font);
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .answers-editor-fields {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: grid;
-    gap: 12px;
-  }
-
-  .answers-editor-fields li {
-    display: grid;
-    gap: 6px;
-    font: var(--smrt-typography-body-small-font);
-  }
-
-  .answers-editor-fields li.unrequired {
-    opacity: 0.85;
-  }
-
-  .answers-field-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .answers-field-head label {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    color: var(--smrt-color-error);
-  }
-
-  .answers-editor-fields li.unrequired .answers-field-head label {
-    color: var(--smrt-color-on-surface);
-  }
-
-  .answer-label {
-    flex: 1;
-  }
-
-  .answer-required {
-    font: 700 10px/1.4 var(--smrt-font-family-mono, monospace);
-    text-transform: uppercase;
-    color: var(--smrt-color-error);
-  }
-
-  .answer-source {
-    font: 700 10px/1.4 var(--smrt-font-family-mono, monospace);
-    text-transform: uppercase;
-    border: 1px solid var(--smrt-color-outline-variant);
-    border-radius: 999px;
-    padding: 2px 8px;
-    color: var(--smrt-color-on-surface-variant);
-    white-space: nowrap;
-  }
-
-  .answer-source.is-profile,
-  .answer-source.is-library {
-    color: var(--smrt-color-primary, #1d76db);
-    border-color: currentColor;
-  }
-
-  .answer-source.is-missing {
-    color: var(--smrt-color-error);
-    border-color: currentColor;
-  }
-
-  .answers-editor textarea {
-    width: 100%;
-    box-sizing: border-box;
-    resize: vertical;
-    padding: 6px 8px;
-    border: 1px solid var(--smrt-color-outline-variant);
-    border-radius: 6px;
-    background: var(--smrt-color-surface);
-    color: var(--smrt-color-on-surface);
-    font: var(--smrt-typography-body-small-font);
-  }
-
-  .answer-reuse-state {
-    margin: 0;
-    font: var(--smrt-typography-body-small-font);
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .answer-reuse {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font: var(--smrt-typography-body-small-font);
-    color: var(--smrt-color-on-surface-variant);
-  }
-
-  .answers-editor-actions {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .auto-submit-actions {
-    margin-top: 8px;
-    display: flex;
-    justify-content: flex-end;
-  }
-
   .detail-disclosure {
     margin-top: 8px;
     border-top: 1px solid var(--smrt-color-outline-variant);
@@ -1153,6 +1161,10 @@ $effect(() => {
     font: var(--smrt-typography-title-medium-font);
   }
 
+  .decision-status.empty {
+    position: absolute;
+  }
+
   .review-decision label {
     display: grid;
     gap: 5px;
@@ -1167,9 +1179,71 @@ $effect(() => {
     text-transform: uppercase;
   }
 
-  .decision-actions {
-    display: grid;
+  .decision-secondary {
+    display: flex;
+    flex-wrap: wrap;
     gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--smrt-color-outline-variant);
+  }
+
+  .decision-secondary .secondary-button {
+    flex: 1 1 auto;
+    min-height: 40px;
+    padding: 0 12px;
+    font-weight: 600;
+  }
+
+  .review-decision > .primary-button {
+    min-height: 44px;
+  }
+
+  .review-decision > .primary-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .decision-explainer {
+    margin: 0;
+    color: var(--smrt-color-on-surface-variant);
+    font: var(--smrt-typography-body-small-font);
+  }
+
+  .decision-explainer a {
+    display: block;
+    margin-top: 4px;
+    font-weight: 700;
+  }
+
+  .decision-missing {
+    padding: 10px 12px;
+    border: 1px solid var(--smrt-color-error);
+    border-radius: 6px;
+    font: var(--smrt-typography-body-small-font);
+  }
+
+  .decision-missing p {
+    margin: 0 0 4px;
+    font-weight: 700;
+  }
+
+  .decision-missing ul {
+    margin: 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+  }
+
+  .link-button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--smrt-color-primary);
+    font: inherit;
+    text-align: left;
+    text-decoration: underline;
+    cursor: pointer;
+    overflow-wrap: anywhere;
   }
 
   .review-decision .decision-note {
@@ -1534,6 +1608,48 @@ $effect(() => {
     background: var(--smrt-color-surface-container-low);
   }
 
+  .outcome-choices {
+    border: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 0;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .outcome-choices legend {
+    color: var(--smrt-color-on-surface-variant);
+    font: 800 11px/1.2 var(--smrt-font-family-mono, monospace);
+    margin-bottom: 6px;
+    padding: 0;
+    text-transform: uppercase;
+  }
+
+  .outcome-choices label,
+  .outcome-confirm {
+    align-items: center;
+    display: flex;
+    gap: 8px;
+    min-height: 44px;
+  }
+
+  .outcome-confirm {
+    align-items: flex-start;
+    font-size: 13px;
+    line-height: 1.4;
+    min-height: 0;
+  }
+
+  .outcome-confirm input {
+    margin-top: 3px;
+  }
+
+  .submission-panel > p.outcome-refused {
+    color: var(--smrt-color-error);
+    font-size: 13px;
+  }
+
   .submission-panel.blocker {
     border-color: var(--smrt-color-warning);
   }
@@ -1618,6 +1734,33 @@ $effect(() => {
 
   .submission-summary dl div.wide {
     grid-column: 1 / -1;
+  }
+
+  .review-facts dd.own-notes {
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
+  .outcome-history {
+    display: grid;
+    gap: 0.6rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .outcome-history p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .outcome-history time {
+    color: var(--smrt-color-on-surface-variant);
+    margin-left: 0.4rem;
+  }
+
+  .outcome-history .outcome-note {
+    white-space: pre-line;
   }
 
   .submission-summary dt {

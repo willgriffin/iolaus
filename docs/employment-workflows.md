@@ -26,6 +26,32 @@ The app enforces this in application status transitions and task copy:
 - `submitted` requires submission method, timestamp, actor, evidence, and final
   application approval. Recording a completed submission never creates approval;
   it must already have been recorded by the dedicated final-approval action.
+- An application the owner already sent on an employer's own site is the one
+  exception to the final-approval rule. "Add one I already sent" on the
+  Applications list (`/admin/applications/sent`) takes the posting link, job
+  title, employer and date sent, with optional pay and notes. It finds or
+  creates the opportunity and leaves one application in `submitted`, dated as
+  typed, with the owner as actor and the posting link as evidence. It records
+  no final approval, so it grants no authority to send anything. It makes no
+  model call, prepares no packet and queues nothing; a posting that cannot be
+  read is saved from what was typed. If the owner already has an application
+  for the posting, that one opens instead. The typed title, employer and pay
+  are kept in the application's private notes. Final approval still gates
+  every move into `submitted` from another status.
+- What happens after an application is sent is recorded with "Record outcome"
+  on its page: interviewing, offer, rejected or withdrawn, and only the next
+  statuses the lifecycle allows from the current one. It changes only the
+  status; submission and approval fields and materials stay as they are. An
+  audit record is written first, with an optional note and day, and the task
+  sync then closes the follow-up work the new status no longer needs.
+  Declining an offer is recorded as withdrawn; rejected means the employer
+  ended it, and the control's labels say so.
+  Rejected and withdrawn end the application and need a confirmation. The
+  general edit form, the REST update and the update tool refuse these moves.
+  The submission record stays on the page in every later status. The page
+  lists the outcomes recorded so far, newest first, with the day and note
+  given, read from the audit records; it shows only outcomes that lead to
+  the application's current status.
 - Submission blocker tasks route CAPTCHA, 2FA, credential, missing answer, and
   judgment-call blockers back to Will.
 
@@ -143,6 +169,10 @@ or source jobs:
   schema fields are applied with `pnpm --filter @willgriffin/iolaus-site db:migrate`;
   existing approval records without the dedicated marker intentionally fail
   closed until reviewed again.
+- The application review page shows the approver and approval time as soon as
+  final approval succeeds. With current approval, it offers submission recording
+  and hides approval and packet-regeneration controls. Material changes that
+  invalidate the approval return the application to review.
 - Final approval, background status changes, and completed-submission recording
   use the same optimistic-concurrency fence over application-scoped materials
   and approval fields. A stale writer cannot restore cleared approval or move a
@@ -199,6 +229,16 @@ These are explicit operations an agent or Will can request:
   tailoring config/overrides as resume generator input, and writes generated
   Markdown, text, HTML, and PDF paths back to the variant. The generated variant
   remains preparation material; it does not approve or submit the application.
+- Unless the tailoring config or variant sets its own `emphasizeTags`, the
+  posting's required and preferred skills are matched against the candidate's
+  existing tags and used as the emphasis. Emphasis orders achievements and
+  skills, and when `maxProjectsPerPosition` leaves room for only some of a
+  role's projects it keeps the projects that carry the most emphasized tags
+  (project, duty, and rendered achievement tags) instead of the first by sort
+  order. A project holding a pinned achievement keeps its slot first, a project
+  with no rendered bullets never displaces one with content, and excluded tags
+  earn nothing. Kept projects still render in authored order, and a resume with
+  no emphasis is unchanged. This selection is deterministic and uses no model.
 - Local resume PDF generation uses an installed Chrome or Chromium. For a
   custom browser location, set `PUPPETEER_EXECUTABLE_PATH` to its executable
   path and restart Iolaus.
@@ -648,8 +688,10 @@ owner-principal tools, present on the legacy `/api/mcp/call` catalog (so
 1. `public_profile_status` — identity (handle, status, revision), the owned
    candidate profiles that can be published, the pending prepared preview and
    the public URL.
-2. `public_profile_prepare` `{ profileId, handle, visibility }` — captures the
-   current résumé facts, renders the PDF and stores a prepared revision;
+2. `public_profile_prepare` `{ profileId, handle, visibility, pdfTailoringId? }`
+   — captures the current résumé facts, renders the PDF (shaped by the optional
+   tailoring config; the snapshot stays the full record) and stores a prepared
+   revision;
    returns `revisionId`, `baseRevision`, `pdfBytes`, the snapshot and the
    admin `previewUrl`. At most 20 previews per 48 hours.
 3. `public_profile_publish` `{ revisionId, expectedRevision }` — publishes the

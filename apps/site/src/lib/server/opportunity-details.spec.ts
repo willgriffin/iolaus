@@ -1387,10 +1387,47 @@ Benefits
       externalId: '2118920',
       provider: 'generic',
       requiredSkills: 'TypeScript, Vector Databases, RAG',
-      salaryMax: 1000,
-      salaryMin: 500,
+      // A per-project amount is not a yearly salary or an hourly rate: it
+      // stays in the notes and the yearly bounds are explicitly empty (#434).
+      compNotes: 'Compensation: 500 - 1000 USD / project',
+      salaryMax: null,
+      salaryMin: null,
       status: 'resolved',
       title: 'Senior AI Engineer Needed',
+    });
+
+    // A row stored before #434 holds this amount in its yearly bounds. Read
+    // again unchanged, it keeps exactly that content and the same hash.
+    if (result.status !== 'resolved') throw new Error('Expected a result.');
+    const { sourceContentForCandidate } = await import(
+      './opportunity-source-crawler.js'
+    );
+    const { fingerprintOpportunitySourceContent } = await import(
+      './opportunity-source-content.js'
+    );
+    const candidate = {
+      postingUrl: result.canonicalUrl,
+      title: 'Senior AI Engineer Needed',
+    };
+    const stored = {
+      ...sourceContentForCandidate(candidate, {
+        ...result,
+        earlierPay: undefined,
+      }),
+      compNotes: 'Compensation: 500 - 1000 USD / project',
+      hourlyMax: null,
+      hourlyMin: null,
+      salaryMax: 1000,
+      salaryMin: 500,
+    };
+    const again = sourceContentForCandidate(candidate, result, stored);
+    expect(again).toEqual(stored);
+    expect(fingerprintOpportunitySourceContent(again)).toBe(
+      fingerprintOpportunitySourceContent(stored),
+    );
+    expect(sourceContentForCandidate(candidate, result)).toMatchObject({
+      salaryMax: null,
+      salaryMin: null,
     });
   });
 
@@ -1541,8 +1578,9 @@ Benefits
       externalId: '40545720',
       provider: 'freelancer',
       requiredSkills: 'Machine Learning (ML), Android, SQLite',
-      salaryMax: 12500,
-      salaryMin: 1500,
+      // A project budget is a price for the job, not a pay period (#434).
+      salaryMax: null,
+      salaryMin: null,
       status: 'resolved',
       title: 'Native AI Customer Support App',
       workMode: 'remote',

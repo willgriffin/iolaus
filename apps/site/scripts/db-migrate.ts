@@ -175,7 +175,9 @@ const {
   await ensureSeedSkillVocabulary();
   await ensureOpportunityAnalysisMaintenanceSchema(migration.db);
   await ensurePublicSearchSchema(migration.db, 'postgres');
-  await ensureOpportunityListQueryIndexes(migration.db);
+  await ensureOpportunityListQueryIndexes(migration.db, (line) =>
+    console.log(`Query index ${line}`),
+  );
   const backfillAlreadyApplied = await isSmrtNativeBackfillApplied(migration.db);
   const backfill = backfillAlreadyApplied ? null : await backfillSmrtNative();
   if (backfill) await recordSmrtNativeBackfillApplied(migration.db);

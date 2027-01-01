@@ -104,12 +104,16 @@ When a required ATS question has no answer:
 - **Ashby (dry-run landed):** Ashby has **no** unauthenticated public form-schema
   API — the public posting API carries metadata only, and the documented
   `jobPosting.info` form definition requires the employer's API key. The
-  required-question schema is instead read from the hosted posting page's
-  embedded SSR payload (`GET jobs.ashbyhq.com/{board}/{jobId}` →
-  `window.__appData.posting.applicationForm.formDefinition`), the same
-  unauthenticated board data their frontend hydrates from. The board's internal
-  `non-user-graphql` endpoint is deliberately avoided: its `applicationForm`
-  field is a `FormRender` type that does not expose the form definition. Payload
+  required-question schema is instead read from the hosted board, the same
+  unauthenticated data their frontend renders the form from: first the posting
+  page's embedded SSR payload (`GET jobs.ashbyhq.com/{board}/{jobId}` →
+  `window.__appData.posting.applicationForm.formDefinition`), and, because
+  Ashby stopped embedding the form there in late 2026, otherwise the query the
+  board page sends itself (`POST jobs.ashbyhq.com/api/non-user-graphql`,
+  `ApiJobPosting` → `jobPosting.applicationForm.sections[].fieldEntries[]`)
+  with the smallest selection that yields each visible field's path, title,
+  type and required flag. That endpoint is undocumented, so any failure
+  degrades to an application without a question schema. Payload
   shape mirrors Greenhouse; `submit()` is a guarded stub (live endpoint + wire
   format unpinned — a live-blocker).
 - **Lever (dry-run landed):** like Ashby, Lever's public postings API
@@ -196,7 +200,8 @@ explicitly.
 The candidate profile stores verified contact/identity facts (legal name
 components, email, phone, location, canonical LinkedIn/GitHub URLs, and a
 work-authorization preference) and a private `CandidateAnswer` library holds
-answers the user explicitly marked "save for reuse".
+answers the user chose to keep, or short answers the editor remembers by
+default (see "What is remembered" below).
 
 - **Seeding happens when the schema is fetched**, during packet generation:
   known profile facts and reusable answers fill the application's missing
@@ -206,7 +211,9 @@ answers the user explicitly marked "save for reuse".
   email, phone, location, work authorization, LinkedIn, GitHub); library
   answers match by the exact normalized label saved with them. Label
   normalization percent-encodes all punctuation, including suffixes, so labels
-  that differ in any symbol never collide. No fuzzy matching, no inference: unknown or
+  that differ in any symbol never collide. A blank LinkedIn or GitHub profile
+  field falls back to the profile's link records (the links the résumé header
+  shows), and only to a link whose host is that provider's. No fuzzy matching, no inference: unknown or
   role-specific questions stay unanswered and become the only collection
   prompts.
   Legacy rows stay compatible by deriving the same canonical key from their
@@ -216,27 +223,84 @@ answers the user explicitly marked "save for reuse".
   value seeds nothing. The library is scoped to the same profile whose facts
   seed applications (the `isDefault` profile, else profileKey `default`),
   so facts and reusable answers can never come from different profiles.
+- **Eligibility questions across wordings.** A saved answer to a standard
+  eligibility question is also offered to other known wordings of the same
+  question, from a fixed table in `candidate-answer-eligibility.ts`
+  (authorized to work in a named country, currently authorized, eligible to
+  work, sponsorship now, sponsorship now or
+  in the future, at least 18, over 18, country of residence, country of
+  citizenship, passport country). Matching is by whole label, with no keywords
+  and no model call. Opposite questions, other countries, other ages and
+  other time frames are separate entries, and a question that names no
+  country is not in the table. An answer saved under the question's own label
+  wins. When two saved wordings of one question disagree, other wordings get
+  nothing, and a saved answer to a yes/no question that does not read as a
+  plain yes or no counts as a disagreement. Sponsorship wordings with no time
+  frame are not in the table. Nothing is offered unless the stored schema
+  says what the question takes: a yes/no question takes only a yes or no, a
+  choice takes only a value that is one of its recorded options, a text
+  field takes the saved value (a yes/no answer as `Yes` or `No`), and a
+  question whose input kind is unknown (a Lever question with no recorded
+  control, a choice with no recorded options) takes nothing. The Q&A tab
+  names the saved question the value came from. A match from another wording
+  is only a suggestion: packet generation does not write it to
+  `requiredAnswersJson`, the question counts as missing until the user
+  accepts the value on that form ("Use this answer" or "Use them all"), and
+  accepting it unchanged creates no library row for the new wording.
 - **Database identity.** The library's natural key is `(profile_key,
   label_key)`, rather than the framework's generated slug. This preserves
   punctuation-distinct questions such as `C++` and `C#`, while allowing each
   candidate profile to retain its own answer for the same question.
-- **Clearing is deletion.** The review editor prefills every field with the
-  stored answer, so a submitted blank means the user cleared that answer: the
-  stored key is removed and approval re-approval follows like any other
-  answer change. Fields that are not submitted at all are ignored.
+- **Clearing is deletion.** The review editor sends only the fields the user
+  edited, so a submitted blank means the user cleared that answer: the
+  stored key is removed and re-approval follows like any other answer
+  change. Fields that are not submitted at all are ignored, so nothing is
+  deleted because a field was not shown or not touched.
 - **Revocation.** Saved reusable copies stay removable for their whole life
-  ("Remove" in the saved-reusable-answers list), including after every
+  ("Stop reusing" in the saved-answers list on the setup page), including after every
   matching application has been submitted — the revoke action is a
   profile-library decision with no application status gate and never writes
   an application.
 - **Per-application copies are the audit trail.** Seeding writes the copied
   values onto the specific application's `requiredAnswersJson`; later profile
   or library edits never retroactively mutate an existing application.
-- **Reuse is explicit.** The review page's Answers tab is the primary human
-  editor: labeled fields with source state (profile-prefilled, saved reusable
-  answer, application-specific, missing), a save action, and a per-answer
-  "save for reuse" checkbox that upserts the private library. The raw ATS
-  schema stays available only as collapsed diagnostic detail.
+- **Controls follow the stored question.** The review page's Q&A tab is the
+  primary human editor. Each question is edited with the control its stored
+  schema describes: yes/no, a single choice from the form's recorded options,
+  an email field, one line of text, or several lines. Adapters record a
+  single-choice question's options when the form is fetched (Greenhouse from
+  the field's `values`, Lever from the page's radios or select); a choice
+  without recorded options, and any type not recognised, is edited as text.
+  Ashby option lists are not recorded yet. Yes and no are stored as `Yes` and
+  `No`; a choice is stored as the form's own option label. Older free-text
+  values are read into that form for display and rewritten only when the user
+  next saves the field; a stored value the control cannot show keeps the
+  question on text so it stays visible.
+- **Answers save per field.** There is no save button: a field is sent when
+  the user leaves it or picks a choice, one request at a time, and shows
+  saving, saved or not saved. A profile or library suggestion shown on an
+  unanswered question is not an answer until the user accepts it. A field
+  changed again while its save is on its way is compared with the value
+  being saved, so it is sent again when it ends on something else. Saves go
+  to the application the editor was opened on; leaving the page waits for
+  them and stays when one failed. A locked application shows only its
+  recorded answers, never suggestions.
+- **What is remembered.** When the editor sends `rememberShort:<questionId>` for a field it showed as remembered by default, a
+  short answer (one line of text, email, yes/no) the user changed is saved
+  to the private library without being asked, unless a profile fact answers
+  that question: a library copy would outrank the profile from then on. The
+  same holds for a short answer sent again unchanged, which the editor does
+  only after a failed request, when the answer may be stored and its library
+  copy not.
+  Long text and choices are remembered only when the user asks on that
+  field. Callers that do not send that field save to the library only on an
+  explicit `reuse:` request, as before. The raw ATS schema stays available
+  only as collapsed diagnostic detail.
+- **Approval needs every required answer.** The decision panel names the
+  required questions still unanswered, links to each, and withholds
+  approval; the approval action refuses for the same reason. Where an
+  application cannot be sent from here (every form today), the panel says
+  the user submits on the employer's site and records it afterwards.
 - **Approval semantics are unchanged.** Answers (seeded or typed) are
   approval-scoped material; changing them still clears final approval and the
   user re-approves before submission. The reusable library itself is not

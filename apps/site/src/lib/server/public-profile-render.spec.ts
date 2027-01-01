@@ -322,10 +322,10 @@ describe('public profile projection and rendering', () => {
     }
     expect(html).toContain('https://projects.example/telemetry');
     expect(body).toContain(
-      '<span class="dash" aria-hidden="true">—</span> Modernized regional monitoring.<ul><li>Alerting: Cut false alarms with tuned thresholds.: 40%</li></ul></li>',
+      '<span class="dash" aria-hidden="true">—</span> Modernized regional monitoring.</div><ul><li>Alerting: Cut false alarms with tuned thresholds.: 40%</li></ul></li>',
     );
     expect(body).toContain(
-      '<li><strong>Field tablets</strong> <span class="dash" aria-hidden="true">—</span> Replaced paper checklists.</li></ul>',
+      '<li><div class="keep"><strong>Field tablets</strong> <span class="dash" aria-hidden="true">—</span> Replaced paper checklists.</div></li></ul>',
     );
   });
 
@@ -400,8 +400,24 @@ describe('public profile projection and rendering', () => {
       /<div class="keep"><h3>.*<\/h3><p>Coordinates field reliability and customer operations\.<\/p><\/div>\s*<ul><li>/u,
     );
     // Projects are a compact list: name, summary on the same line, sub-bullets.
+    // The name and summary sit in one keep block so they never split across
+    // pages; the sub-bullets stay outside it and may flow.
     expect(body).toContain(
-      '<ul class="projects"><li><strong><a href="https://projects.example/telemetry" rel="noopener noreferrer">Grid telemetry</a></strong> <span class="dash" aria-hidden="true">—</span> Modernized regional monitoring.<ul><li>Alerting: Cut false alarms with tuned thresholds.: 40%</li></ul></li><li><strong>Field tablets</strong> <span class="dash" aria-hidden="true">—</span> Replaced paper checklists.</li></ul>',
+      '<ul class="projects"><li><div class="keep"><strong><a href="https://projects.example/telemetry" rel="noopener noreferrer">Grid telemetry</a></strong> <span class="dash" aria-hidden="true">—</span> Modernized regional monitoring.</div><ul><li>Alerting: Cut false alarms with tuned thresholds.: 40%</li></ul></li><li><div class="keep"><strong>Field tablets</strong> <span class="dash" aria-hidden="true">—</span> Replaced paper checklists.</div></li></ul>',
+    );
+    const styles = renderPublicProfileHtml(snapshot);
+    expect(styles).toContain('.keep { break-inside:avoid; }');
+    // The first sub-bullet stays with the kept block above it.
+    expect(styles).toContain('ul.projects > li > ul { break-before:avoid; }');
+    // The side rule belongs to each project, never to the list: a list that
+    // continues on the next page would carry it through blank space to the
+    // page foot. Items touch so the rule has no gaps between projects.
+    expect(styles).toContain('ul.projects { margin-top:3pt; }');
+    expect(styles).toContain(
+      'ul.projects > li { margin-bottom:0; padding:0 0 2pt 1.1em; border-left:1px solid var(--profile-rule); break-inside:auto; }',
+    );
+    expect(styles).toContain(
+      'ul.projects > li:last-child { padding-bottom:0; margin-bottom:2pt; }',
     );
     const order = [
       '<h2>Profile</h2>',

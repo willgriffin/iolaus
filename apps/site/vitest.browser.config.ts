@@ -22,6 +22,7 @@ export default defineConfig({
       'src/lib/components/admin/AdminResourcePageHeader.browser.spec.ts',
       'src/lib/components/admin/AdminRecordViewPageHeader.browser.spec.ts',
       'src/lib/components/admin/ResumeImport.browser.spec.ts',
+      'src/routes/admin/applications/*/application-review-page.browser.spec.ts',
     ],
   },
 });

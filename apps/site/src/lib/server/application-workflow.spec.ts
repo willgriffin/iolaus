@@ -13,9 +13,11 @@ import {
   processRecommendationTask,
   recordAgentAudit,
   recordApplicationFormAnswers,
+  recordApplicationOutcome,
   recordApplicationSubmission,
   recordApplicationSubmissionBlocker,
   recordExplicitOpportunityDecision,
+  recordSentApplication,
   revokeReusableAnswerByLabelKey,
   routeApplicationToAnswerCollection,
   runWithFreshPostingPreflight,
@@ -3068,6 +3070,195 @@ describe('recordApplicationFormAnswers', () => {
     expect(JSON.parse(String(application?.requiredAnswersJson))).toEqual({});
   });
 
+  it('remembers a changed short answer by default, and nothing else', async () => {
+    setupApplication(JSON.stringify({ q_start: 'Fictional old' }), {
+      requiredQuestionsJson: JSON.stringify({
+        ...JSON.parse(schemaJson),
+        questions: [
+          ...JSON.parse(schemaJson).questions,
+          {
+            id: 'q_email',
+            label: 'Email',
+            required: false,
+            type: 'input_text',
+          },
+          {
+            id: 'q_choice',
+            label: 'Fictional choice',
+            options: [
+              { label: 'Fictional one', value: '1' },
+              { label: 'Fictional two', value: '2' },
+            ],
+            required: false,
+            type: 'multi_value_single_select',
+          },
+          {
+            id: 'q_same',
+            label: 'Fictional unchanged',
+            required: false,
+            type: 'input_text',
+          },
+        ],
+      }),
+      requiredAnswersJson: JSON.stringify({
+        q_same: 'Fictional same',
+        q_start: 'Fictional old',
+      }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_choice': 'fictional TWO',
+        'answer:q_cover': 'Fictional long answer.',
+        'answer:q_email': 'fictional@example.invalid',
+        'answer:q_start': 'Fictional new',
+        'rememberShort:q_choice': 'on',
+        'rememberShort:q_cover': 'on',
+        'rememberShort:q_email': 'on',
+        // No answer sent for this one: only the request to remember.
+        'rememberShort:q_same': 'on',
+        'rememberShort:q_start': 'on',
+      }),
+      subject,
+    );
+
+    // Only the changed short text is remembered: not the long text, not the
+    // choice, not the question a profile fact answers, not the unchanged one.
+    expect(result).toMatchObject({ saved: 4, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Start date?', value: 'Fictional new' },
+    ]);
+    const application = mocks.collections.get('Application')?.records[0];
+    // The choice is stored under the form's own label.
+    expect(JSON.parse(String(application?.requiredAnswersJson)).q_choice).toBe(
+      'Fictional two',
+    );
+  });
+
+  it('remembers a short answer sent again unchanged, as after a failed save', async () => {
+    // The answer was stored and its library copy was not: the editor sends
+    // the same value again.
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({ q_start: 'Fictional stored' }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_start': 'Fictional stored',
+        'rememberShort:q_start': 'on',
+      }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Start date?', value: 'Fictional stored' },
+    ]);
+  });
+
+  it('does not remember by default an answer its short control cannot show', async () => {
+    const question = (id: string, type: string) => ({
+      id,
+      label: `Fictional ${id}`,
+      required: false,
+      type,
+    });
+    setupApplication('{}', {
+      requiredAnswersJson: JSON.stringify({
+        plain: 'yes',
+        prose: 'Fictional yes, with a condition',
+      }),
+      requiredQuestionsJson: JSON.stringify({
+        ...JSON.parse(schemaJson),
+        ats: 'ashby',
+        questions: [
+          question('prose', 'Boolean'),
+          question('plain', 'Boolean'),
+          question('lines', 'String'),
+        ],
+      }),
+    });
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:lines': 'Fictional first\nFictional second',
+        'answer:plain': 'no',
+        'answer:prose': 'Fictional yes, with another condition',
+        'rememberShort:lines': 'on',
+        'rememberShort:plain': 'on',
+        'rememberShort:prose': 'on',
+      }),
+      subject,
+    );
+
+    // The editor shows the prose and the two-line answer as long text, where
+    // remembering is the user's choice. Only the plain yes/no is remembered.
+    expect(result).toMatchObject({ saved: 3, savedForReuse: 1 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toMatchObject([
+      { label: 'Fictional plain', value: 'No' },
+    ]);
+  });
+
+  it('remembers on request without rewriting an unchanged answer', async () => {
+    setupApplication(JSON.stringify({ q_cover: 'Fictional kept.' }));
+    mocks.collections.set('CandidateAnswer', collection());
+    const before = String(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    );
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({ 'reuse:q_cover': 'on' }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 0, savedForReuse: 1 });
+    expect(
+      mocks.collections.get('Application')?.records[0]?.requiredAnswersJson,
+    ).toBe(before);
+  });
+
+  it('remembers nothing by default unless the editor asks for that question', async () => {
+    setupApplication('{}');
+    mocks.collections.set('CandidateAnswer', collection());
+
+    const result = await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({
+        'answer:q_start': 'Fictional new',
+        // A request for another question does not cover this one.
+        'rememberShort:q_cover': 'on',
+      }),
+      subject,
+    );
+
+    expect(result).toMatchObject({ saved: 1, savedForReuse: 0 });
+    expect(mocks.collections.get('CandidateAnswer')?.records).toHaveLength(0);
+  });
+
+  it('leaves answers that were not sent exactly as stored', async () => {
+    setupApplication(
+      JSON.stringify({ q_cover: 'Fictional kept.', q_start: 'Fictional old' }),
+    );
+
+    await recordApplicationFormAnswers(
+      'app-1',
+      formRequest({ 'answer:q_start': '' }),
+      subject,
+    );
+
+    const application = mocks.collections.get('Application')?.records[0];
+    expect(JSON.parse(String(application?.requiredAnswersJson))).toEqual({
+      q_cover: 'Fictional kept.',
+    });
+  });
+
   it('saves a reusable library copy when the reuse flag is set', async () => {
     setupApplication('{}');
     mocks.collections.set('CandidateAnswer', collection());
@@ -3555,5 +3746,569 @@ describe('closeReviewTasksForArchivedOpportunities', () => {
     });
     expect(closed).toBe(0);
     expect(database.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('editing an application that is already submitted', () => {
+  const sentElsewhere = {
+    status: 'submitted',
+    submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+    submissionMethod: 'company_site',
+    submittedAt: new Date('2026-06-02T12:00:00.000Z'),
+    submittedByRole: 'owner',
+    submittedByUserId: 'user-1',
+  };
+
+  it('refuses to add or strip an approval on it', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: sentElsewhere,
+        payload: { finalApprovalKind: '' },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+  });
+
+  it('keeps its other fields editable without a final approval', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: sentElsewhere,
+        payload: { notes: 'Heard back.' },
+        user: { id: 'user-1' },
+      }),
+    ).toBeNull();
+  });
+
+  it('still requires final approval to move a record into submitted', () => {
+    expect(
+      validateSubmittedApplicationPayload({
+        currentRecord: { ...sentElsewhere, status: 'approved' },
+        payload: { status: 'submitted' },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+    expect(
+      validateSubmittedApplicationPayload({
+        payload: { ...sentElsewhere },
+        user: { id: 'user-1' },
+      }),
+    ).toBe('Submitted applications require final application approval.');
+  });
+});
+
+describe('recordSentApplication', () => {
+  const sentAt = new Date('2026-06-02T12:00:00.000Z');
+  const input = {
+    applicationUrl: 'https://careers.example.com/jobs/1',
+    notes: 'Applied for: Synthetic role at Example Co',
+    opportunityId: 'opp-1',
+    sentAt,
+    subject,
+    user: { id: 'user-1' },
+  };
+
+  beforeEach(() => {
+    mocks.collections.clear();
+    mocks.processOpportunityIntelligence.mockClear();
+    mocks.requireFreshPostingPreflight.mockClear();
+    mocks.collections.set('Application', collection());
+    mocks.collections.set('Decision', collection());
+    mocks.collections.set('AgentRun', collection());
+    mocks.collections.set(
+      'Task',
+      collection([
+        record({
+          id: 'review-1',
+          opportunityId: 'opp-1',
+          status: 'open',
+          taskType: 'review_recommendation',
+        }),
+      ]),
+    );
+    mocks.collections.set(
+      'Opportunity',
+      collection([record({ id: 'opp-1', status: 'found' })]),
+    );
+  });
+
+  it('leaves one submitted application dated when the owner sent it', async () => {
+    const result = await recordSentApplication(input);
+
+    const applications = mocks.collections.get('Application')?.records ?? [];
+    expect(applications).toHaveLength(1);
+    expect(result).toEqual({
+      applicationId: applications[0].id,
+      existing: false,
+    });
+    expect(applications[0]).toMatchObject({
+      ...applicationOwnership,
+      applicationUrl: input.applicationUrl,
+      approvedByUserId: 'user-1',
+      notes: input.notes,
+      opportunityId: 'opp-1',
+      status: 'submitted',
+      submissionEvidenceUrl: input.applicationUrl,
+      submissionMethod: 'company_site',
+      submittedAt: sentAt,
+      submittedByRole: 'owner',
+      submittedByUserId: 'user-1',
+    });
+    // Recording a past submission never grants authority to send anything.
+    expect(applications[0].finalApprovalKind ?? '').toBe('');
+    expect(applications[0].finalApprovalAt ?? null).toBeNull();
+
+    expect(mocks.collections.get('Decision')?.records).toEqual([
+      expect.objectContaining({
+        ...applicationOwnership,
+        decision: 'accept_to_apply',
+        opportunityId: 'opp-1',
+      }),
+    ]);
+    expect(mocks.collections.get('AgentRun')?.records).toEqual([
+      expect.objectContaining({
+        runType: 'application_submission',
+        status: 'succeeded',
+      }),
+    ]);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    expect(tasks.find((task) => task.id === 'review-1')).toMatchObject({
+      status: 'done',
+    });
+    // Nothing to prepare, review or send: only the after-submission tasks.
+    expect(
+      tasks.filter((task) => task.id !== 'review-1').map((t) => t.taskType),
+    ).toEqual(expect.arrayContaining(['follow_up', 'check_status']));
+    expect(
+      tasks.filter(
+        (task) =>
+          task.id !== 'review-1' &&
+          !['follow_up', 'check_status'].includes(String(task.taskType)),
+      ),
+    ).toEqual([]);
+    expect(
+      new Date(
+        String(tasks.find((task) => task.taskType === 'follow_up')?.dueAt),
+      ).toISOString(),
+    ).toBe('2026-06-09T12:00:00.000Z');
+  });
+
+  it('stays submitted when the posting is already closed or archived', async () => {
+    mocks.collections.set(
+      'Opportunity',
+      collection([
+        record({
+          archivedAt: new Date('2026-06-01T00:00:00.000Z'),
+          freshness: 'closed',
+          id: 'opp-1',
+          status: 'archived',
+        }),
+      ]),
+    );
+
+    await recordSentApplication(input);
+
+    const [application] = mocks.collections.get('Application')?.records ?? [];
+    expect(application).toMatchObject({ status: 'submitted' });
+    expect(application.archivedAt ?? null).toBeNull();
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    expect(
+      tasks
+        .filter((task) => task.applicationId === application.id)
+        .map((task) => task.status),
+    ).toEqual(['open', 'open']);
+  });
+
+  it('runs no posting check, analysis or planning', async () => {
+    await recordSentApplication(input);
+
+    expect(mocks.requireFreshPostingPreflight).not.toHaveBeenCalled();
+    expect(mocks.processOpportunityIntelligence).not.toHaveBeenCalled();
+  });
+
+  it('returns the application the owner already has, unchanged', async () => {
+    const existing = record({
+      id: 'app-existing',
+      opportunityId: 'opp-1',
+      status: 'draft',
+    });
+    mocks.collections.set('Application', collection([existing]));
+
+    const result = await recordSentApplication(input);
+
+    expect(result).toEqual({ applicationId: 'app-existing', existing: true });
+    expect(mocks.collections.get('Application')?.records).toHaveLength(1);
+    expect(existing).toMatchObject({ status: 'draft' });
+    expect(existing.save).not.toHaveBeenCalled();
+    expect(mocks.collections.get('Decision')?.records).toEqual([]);
+    expect(mocks.collections.get('AgentRun')?.records).toEqual([]);
+    // A draft the owner already had gets no tasks from this action.
+    expect(mocks.collections.get('Task')?.records).toHaveLength(1);
+  });
+
+  it('creates the after-submission tasks on a retry when the first attempt lost them', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    tasks.splice(
+      0,
+      tasks.length,
+      ...tasks.filter((task) => task.applicationId !== first.applicationId),
+    );
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks
+        .filter((task) => task.applicationId === first.applicationId)
+        .map((task) => task.taskType)
+        .sort(),
+    ).toEqual(['check_status', 'follow_up']);
+  });
+
+  it('does not bring back an after-submission task the owner finished', async () => {
+    const first = await recordSentApplication(input);
+    const tasks = mocks.collections.get('Task')?.records ?? [];
+    const own = tasks.filter(
+      (task) => task.applicationId === first.applicationId,
+    );
+    for (const task of own) task.status = 'done';
+
+    await recordSentApplication(input);
+
+    expect(
+      tasks.filter((task) => task.applicationId === first.applicationId),
+    ).toHaveLength(own.length);
+  });
+
+  it('records a second request for the same posting only once', async () => {
+    const first = await recordSentApplication(input);
+    const second = await recordSentApplication(input);
+
+    expect(second).toEqual({
+      applicationId: first.applicationId,
+      existing: true,
+    });
+    expect(mocks.collections.get('Application')?.records).toHaveLength(1);
+  });
+
+  it("does not reuse another owner's application for the posting", async () => {
+    mocks.collections.set(
+      'Application',
+      collection([
+        record({
+          candidateProfileId: 'profile-2',
+          id: 'app-other',
+          opportunityId: 'opp-1',
+          ownerUserId: 'user-2',
+          status: 'submitted',
+        }),
+      ]),
+    );
+
+    const result = await recordSentApplication(input);
+
+    expect(result.existing).toBe(false);
+    expect(result.applicationId).not.toBe('app-other');
+  });
+
+  it('writes nothing when the audit record cannot be saved', async () => {
+    mocks.collections
+      .get('AgentRun')
+      ?.create.mockRejectedValueOnce(new Error('Audit storage unavailable.'));
+
+    await expect(recordSentApplication(input)).rejects.toThrow(
+      'Audit storage unavailable.',
+    );
+    expect(mocks.collections.get('Application')?.records).toEqual([]);
+    expect(mocks.collections.get('Decision')?.records).toEqual([]);
+  });
+
+  it('rejects a future date, a missing posting and a foreign actor', async () => {
+    await expectHttpError(
+      () =>
+        recordSentApplication({
+          ...input,
+          sentAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+        }),
+      'The date sent cannot be in the future.',
+    );
+    await expectHttpError(
+      () => recordSentApplication({ ...input, opportunityId: 'opp-missing' }),
+      'Opportunity not found.',
+      404,
+    );
+    await expectHttpError(
+      () => recordSentApplication({ ...input, user: { id: 'user-2' } }),
+      'Decision actor is outside the verified workspace.',
+      403,
+    );
+    expect(mocks.collections.get('Application')?.records).toEqual([]);
+  });
+});
+
+describe('recordApplicationOutcome', () => {
+  const submittedAt = new Date('2026-06-02T12:00:00.000Z');
+  function seed(status = 'submitted', overrides: Record<string, unknown> = {}) {
+    mocks.collections.clear();
+    mocks.databaseUpdate.mockReset();
+    mocks.databaseUpdate.mockResolvedValue({ affected: 1 });
+    mocks.collections.set(
+      'Application',
+      collection([
+        record({
+          ...applicationOwnership,
+          accountStatus: 'none_needed',
+          approvedByUserId: 'user-1',
+          id: 'app-1',
+          opportunityId: 'opp-1',
+          status,
+          submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+          submissionMethod: 'company_site',
+          submittedAt,
+          submittedByRole: 'owner',
+          submittedByUserId: 'user-1',
+          ...overrides,
+        }),
+      ]),
+    );
+    mocks.collections.set(
+      'Opportunity',
+      collection([record({ id: 'opp-1', status: 'applied' })]),
+    );
+    mocks.collections.set('AgentRun', collection());
+    mocks.collections.set(
+      'Task',
+      collection(
+        ['follow_up', 'check_status'].map((taskType) =>
+          record({
+            ...applicationOwnership,
+            applicationId: 'app-1',
+            id: `task-${taskType}`,
+            kanbanColumn: 'submitted',
+            status: 'open',
+            taskType,
+          }),
+        ),
+      ),
+    );
+  }
+  const application = () => mocks.collections.get('Application')?.records[0];
+  const tasks = () => mocks.collections.get('Task')?.records ?? [];
+  const audits = () => mocks.collections.get('AgentRun')?.records ?? [];
+  const call = (options: Record<string, unknown>) =>
+    recordApplicationOutcome({
+      applicationId: 'app-1',
+      outcome: 'interviewing',
+      subject,
+      user: { id: 'user-1' },
+      ...options,
+    });
+
+  it('records an interview: status only, audited, with the follow-up work closed', async () => {
+    seed();
+    const result = await call({
+      note: 'Fictional note.',
+      occurredOn: '2026-06-10',
+    });
+
+    expect(result).toMatchObject({ status: 'interviewing' });
+    // Only the status is written; submission and approval fields are not.
+    expect(mocks.databaseUpdate).toHaveBeenCalledTimes(1);
+    const written = mocks.databaseUpdate.mock.calls[0] as unknown as [
+      string,
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    expect(written[0]).toBe('applications');
+    expect(Object.keys(written[2]).sort()).toEqual(['status', 'updated_at']);
+    expect(written[2].status).toBe('interviewing');
+    expect(application()).toMatchObject({
+      approvedByUserId: 'user-1',
+      submissionMethod: 'company_site',
+      submittedAt,
+    });
+    expect(audits()).toHaveLength(1);
+    expect(audits()[0]).toMatchObject({
+      applicationId: 'app-1',
+      runType: 'application_outcome',
+      status: 'succeeded',
+    });
+    expect(JSON.stringify(audits()[0])).toContain('Fictional note.');
+    expect(JSON.stringify(audits()[0])).toContain('2026-06-10');
+    for (const type of ['follow_up', 'check_status']) {
+      expect(tasks().find((task) => task.id === `task-${type}`)).toMatchObject({
+        status: 'done',
+      });
+    }
+    expect(tasks()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: 'open', taskType: 'interview_prep' }),
+      ]),
+    );
+  });
+
+  it.each([
+    'rejected',
+    'withdrawn',
+  ])('asks for a confirmation before recording %s, then ends the open work', async (outcome) => {
+    seed();
+    await expect(call({ outcome })).rejects.toMatchObject({ status: 400 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    expect(audits()).toHaveLength(0);
+    expect(mocks.databaseUpdate).not.toHaveBeenCalled();
+
+    await call({ confirmed: true, outcome });
+    expect(application()).toMatchObject({ status: outcome });
+    expect(tasks().filter((task) => task.status === 'open')).toEqual([]);
+    expect(tasks().filter((task) => task.status === 'canceled')).toHaveLength(
+      2,
+    );
+  });
+
+  it('records a declined offer as withdrawn (#469)', async () => {
+    seed('offer');
+    await expect(call({ outcome: 'withdrawn' })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(application()).toMatchObject({ status: 'offer' });
+
+    await call({ confirmed: true, outcome: 'withdrawn' });
+    expect(application()).toMatchObject({ status: 'withdrawn' });
+    expect(tasks().filter((task) => task.status === 'open')).toEqual([]);
+    expect(audits()).toHaveLength(1);
+  });
+
+  it.each([
+    ['draft', 'interviewing'],
+    ['approved', 'rejected'],
+    ['offer', 'interviewing'],
+    ['rejected', 'offer'],
+    ['submitted', 'archived'],
+    ['submitted', 'submitted'],
+    ['submitted', ''],
+  ])('refuses %s to %s, which the lifecycle does not offer as an outcome', async (status, outcome) => {
+    seed(status);
+    await expect(call({ confirmed: true, outcome })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(application()).toMatchObject({ status });
+    expect(audits()).toHaveLength(0);
+    expect(mocks.databaseUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'rejected',
+    'withdrawn',
+  ])('leaves no account task open when recorded as %s (#463)', async (outcome) => {
+    seed('submitted', { accountStatus: 'needs_login' });
+    mocks.collections.get('Task')?.records.push(
+      record({
+        ...applicationOwnership,
+        applicationId: 'app-1',
+        externalTaskId: 'application-account:app-1:needs_login',
+        id: 'task-account',
+        kanbanColumn: 'needs_account_credentials',
+        status: 'open',
+        taskType: 'account_setup',
+      }),
+    );
+
+    await call({ confirmed: true, occurredOn: '2026-06-10', outcome });
+
+    const accountTasks = tasks().filter(
+      (task) => task.taskType === 'account_setup',
+    );
+    // Canceled, not done, and no replacement was created.
+    expect(accountTasks).toHaveLength(1);
+    expect(accountTasks[0]).toMatchObject({
+      kanbanColumn: 'rejected_archived',
+      status: 'canceled',
+    });
+  });
+
+  it('creates no account task for an application that is already closed (#463)', async () => {
+    seed('rejected', { accountStatus: 'needs_2fa' });
+    mocks.collections.get('Task')?.records.splice(0);
+
+    await syncApplicationWorkflowTasks(application() ?? {}, subject);
+
+    expect(tasks()).toEqual([]);
+  });
+
+  it('keeps the account task while the application is still open', async () => {
+    seed('submitted', { accountStatus: 'needs_login' });
+
+    await call({ occurredOn: '2026-06-10' });
+
+    expect(
+      tasks().filter(
+        (task) => task.taskType === 'account_setup' && task.status === 'open',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('counts a line break in the note as one character, as the form does', async () => {
+    seed();
+    // 500 characters as the form counts them, 501 as the browser sends them.
+    const line = 'x'.repeat(249);
+    await call({ note: `x${line}\r\n${line}`, occurredOn: '2026-06-10' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
+  it('accepts the day the application was sent', async () => {
+    seed();
+    await call({ occurredOn: '2026-06-02' });
+    expect(application()).toMatchObject({ status: 'interviewing' });
+  });
+
+  it('follows the lifecycle from interviewing and offer', async () => {
+    seed('interviewing');
+    await call({ outcome: 'offer' });
+    expect(application()).toMatchObject({ status: 'offer' });
+    seed('offer');
+    await call({ confirmed: true, outcome: 'rejected' });
+    expect(application()).toMatchObject({ status: 'rejected' });
+  });
+
+  it.each([
+    [{ occurredOn: '10/06/2026' }],
+    [{ occurredOn: '2026-02-31' }],
+    [{ occurredOn: '2999-01-01' }],
+    // Before the application was sent.
+    [{ occurredOn: '2026-05-20' }],
+    [{ note: 'x'.repeat(501) }],
+  ])('refuses %j before anything is written', async (options) => {
+    seed();
+    await expect(call(options)).rejects.toMatchObject({ status: 400 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    expect(audits()).toHaveLength(0);
+  });
+
+  it('records nothing as done when the guarded write loses a race', async () => {
+    seed();
+    mocks.databaseUpdate.mockResolvedValueOnce({ affected: 0 });
+    await expect(call({})).rejects.toMatchObject({ status: 409 });
+    expect(application()).toMatchObject({ status: 'submitted' });
+    // The attempt was audited before the write, as for a submission; the
+    // row after it says the write did not happen.
+    expect(audits().map((audit) => [audit.runType, audit.status])).toEqual([
+      ['application_outcome', 'succeeded'],
+      ['application_outcome_blocked', 'failed'],
+    ]);
+    // The refusal names the attempt it belongs to.
+    expect(String(audits()[0]?.id ?? '')).not.toBe('');
+    expect(JSON.parse(String(audits()[1]?.inputJson))).toMatchObject({
+      attemptAuditId: audits()[0]?.id,
+    });
+    expect(tasks().filter((task) => task.status === 'open')).toHaveLength(2);
+  });
+
+  it("does not find another owner's application or accept another actor", async () => {
+    seed('submitted', { ownerUserId: 'user-2' });
+    await expect(call({})).rejects.toMatchObject({ status: 404 });
+    seed();
+    await expect(call({ user: { id: 'user-2' } })).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(application()).toMatchObject({ status: 'submitted' });
   });
 });

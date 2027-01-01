@@ -1,3 +1,4 @@
+import { ObjectRegistry } from '@happyvertical/smrt-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AdminResource, getAdminResource } from '$lib/admin/resources';
 import {
@@ -6,6 +7,7 @@ import {
   createAdminRecord,
   deleteAdminRecord,
   getAdminRecord,
+  listAdminFormOptions,
   listAdminRecords,
   listComboOptions,
   listPageReferenceOptions,
@@ -84,6 +86,7 @@ function mockCollection(initialRecords: Array<Record<string, unknown>> = []) {
   return collection;
 }
 
+const requestScopedOptions = vi.hoisted(() => ({ db: { marker: 'request' } }));
 const smrtMock = vi.hoisted(() => ({
   collections: new Map<string, ReturnType<typeof mockCollection>>(),
 }));
@@ -166,6 +169,7 @@ vi.mock('./smrt.js', () => ({
       throw new Error(`Missing mock collection for ${className}`);
     return collection;
   }),
+  getRequestScopedSmrtOptions: () => requestScopedOptions,
 }));
 
 vi.mock('./source-schedules.js', () => ({
@@ -229,6 +233,98 @@ beforeEach(() => {
   );
   resumeRefreshMock.invalidatePublishedResumeCache.mockClear();
   resumeRefreshMock.queuePublishedCanonicalRefresh.mockClear();
+  // Option reads go through SMRT's bounded read plan, which resolves its
+  // collections from the registry rather than through `getCollection`.
+  vi.spyOn(ObjectRegistry, 'getCollection').mockImplementation((async (
+    className: string,
+  ) => {
+    const collection = smrtMock.collections.get(className);
+    if (!collection)
+      throw new Error(`Missing mock collection for ${className}`);
+    return collection;
+  }) as unknown as typeof ObjectRegistry.getCollection);
+});
+
+/**
+ * Collections whose reads stay open until the next turn of the event loop and
+ * record how many were open at once: a stand-in for a pool that only has so
+ * many connections to hand out.
+ */
+function trackConcurrentReads(classNames: readonly string[]) {
+  const reads = { inFlight: 0, peak: 0, total: 0 };
+  for (const className of classNames) {
+    const collection = mockCollection([
+      { id: `${className}-1`, experienceKey: 'synthetic', name: 'Synthetic' },
+    ]);
+    const list = collection.list.getMockImplementation();
+    collection.list.mockImplementation(async (options) => {
+      reads.inFlight += 1;
+      reads.total += 1;
+      reads.peak = Math.max(reads.peak, reads.inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return (await list?.(options)) ?? [];
+      } finally {
+        reads.inFlight -= 1;
+      }
+    });
+    smrtMock.collections.set(className, collection);
+  }
+  return reads;
+}
+
+describe('admin form option reads', () => {
+  it('keeps a record form within two option reads at a time', async () => {
+    const reads = trackConcurrentReads(['Experience', 'Project']);
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    const [options] = await listAdminFormOptions([achievements]);
+
+    // Two combo lists and two reference lists: four reads, never more than
+    // two open together. Fired at once they took four of a pool's five
+    // connections, with the record read taking the fifth.
+    expect(reads.total).toBe(4);
+    expect(reads.peak).toBe(2);
+    expect(Object.keys(options.comboOptions).sort()).toEqual([
+      'experienceId',
+      'projectId',
+    ]);
+    expect(options.referenceOptions.experienceId).toEqual([
+      expect.objectContaining({ value: 'Experience-1' }),
+    ]);
+  });
+
+  it('reads once what two editors on a page share, still two at a time', async () => {
+    const reads = trackConcurrentReads(['Experience', 'Project']);
+    const projects = getAdminResource('projects') as AdminResource;
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    const separately =
+      (await listAdminFormOptions([projects])).length +
+      (await listAdminFormOptions([achievements])).length;
+    const readsSeparately = reads.total;
+    reads.total = 0;
+    reads.peak = 0;
+    const together = await listAdminFormOptions([projects, achievements]);
+
+    expect(separately).toBe(2);
+    expect(together).toHaveLength(2);
+    expect(reads.total).toBeLessThan(readsSeparately);
+    expect(reads.peak).toBe(2);
+  });
+
+  it('reads through the request-scoped collection options', async () => {
+    trackConcurrentReads(['Experience', 'Project']);
+    const achievements = getAdminResource('achievements') as AdminResource;
+
+    await listAdminFormOptions([achievements]);
+
+    // The plan resolves collections itself, so it has to be handed the
+    // request's own options or it would leave the request's database context.
+    for (const [, options] of vi.mocked(ObjectRegistry.getCollection).mock
+      .calls)
+      expect(options).toBe(requestScopedOptions);
+  });
 });
 
 const resource: AdminResource = {
@@ -609,6 +705,159 @@ describe('createAdminRecord combo fields', () => {
     expect(tags.create).not.toHaveBeenCalled();
   });
 
+  it('tells apart tags whose context, name and slug all read the same', async () => {
+    const resource: AdminResource = {
+      className: 'AchievementTag',
+      description: '',
+      fields: [
+        {
+          combo: {
+            allowCreate: false,
+            className: 'Tag',
+            displayKeys: ['context', 'name', 'slug'],
+            labelKey: 'name',
+            valueKey: 'id',
+          },
+          key: 'tagId',
+          kind: 'combo',
+          label: 'Tag',
+        },
+      ],
+      icon: 'tag',
+      label: 'Achievement tags',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'achievement tag',
+      slug: 'achievement-tags',
+      tableColumns: ['tagId'],
+    };
+    const tags = mockCollection([
+      { context: 'skill', id: 'aaaaaaaa-1111', name: 'Vue.js', slug: 'vue' },
+      { context: 'skill', id: 'bbbbbbbb-2222', name: 'vue.js', slug: 'vue' },
+      { context: 'skill', id: 'cccccccc-3333', name: 'Svelte', slug: 'svelte' },
+    ]);
+    const joins = mockCollection();
+    smrtMock.collections.set('Tag', tags);
+    smrtMock.collections.set('AchievementTag', joins);
+
+    const options = (await listComboOptions(resource)).tagId;
+    expect(options.map((option) => option.label)).toEqual([
+      'skill · Vue.js · vue · #aaaaaaaa',
+      'skill · vue.js · vue · #bbbbbbbb',
+      'skill · Svelte · svelte',
+    ]);
+    expect(new Set(options.map((option) => option.label)).size).toBe(3);
+
+    // Picking the second look-alike attaches the second tag, not the first.
+    const form = new FormData();
+    form.set('tagId', 'skill · vue.js · vue · #bbbbbbbb');
+    await createAdminRecord(resource, form);
+    expect(joins.created[0]).toMatchObject({ tagId: 'bbbbbbbb-2222' });
+
+    // A stored id still resolves to itself, as on an unchanged edit form.
+    const byId = new FormData();
+    byId.set('tagId', 'bbbbbbbb-2222');
+    await createAdminRecord(resource, byId);
+    expect(joins.created[1]).toMatchObject({ tagId: 'bbbbbbbb-2222' });
+    expect(tags.create).not.toHaveBeenCalled();
+  });
+
+  it('lists tags in the form select by context, name and slug', async () => {
+    const tags = mockCollection([
+      { context: 'skill', id: 'aaaaaaaa-1111', name: 'Vue.js', slug: 'vue' },
+      {
+        context: 'domain',
+        id: 'bbbbbbbb-2222',
+        name: 'Vue.js',
+        slug: 'vue-js',
+      },
+      {
+        context: 'domain',
+        id: 'cccccccc-3333',
+        name: 'Vue.js',
+        slug: 'vue-js',
+      },
+    ]);
+    smrtMock.collections.set('Tag', tags);
+
+    const options = await listReferenceOptions({
+      className: 'AchievementTag',
+      description: '',
+      fields: [
+        {
+          combo: {
+            allowCreate: false,
+            className: 'Tag',
+            displayKeys: ['context', 'name', 'slug'],
+            labelKey: 'name',
+            valueKey: 'id',
+          },
+          key: 'tagId',
+          kind: 'combo',
+          label: 'Tag',
+        },
+      ],
+      icon: 'tag',
+      label: 'Achievement tags',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'achievement tag',
+      slug: 'achievement-tags',
+      tableColumns: ['tagId'],
+    });
+
+    expect(options.tagId.map((option) => [option.label, option.value])).toEqual(
+      [
+        ['domain · Vue.js · vue-js · #bbbbbbbb', 'bbbbbbbb-2222'],
+        ['domain · Vue.js · vue-js · #cccccccc', 'cccccccc-3333'],
+        ['skill · Vue.js · vue', 'aaaaaaaa-1111'],
+      ],
+    );
+  });
+
+  it('never creates a record named after a stale look-alike label', async () => {
+    const resource: AdminResource = {
+      className: 'Opportunity',
+      description: '',
+      fields: [
+        {
+          combo: { className: 'Company', labelKey: 'name' },
+          key: 'companyId',
+          kind: 'combo',
+          label: 'Company',
+        },
+      ],
+      icon: 'briefcase',
+      label: 'Opportunities',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'Opportunity',
+      slug: 'opportunities',
+      tableColumns: ['companyId'],
+    };
+    // The form offered "Acme · #aaaaaaaa" while two companies were named
+    // Acme; the other one has since been renamed.
+    const companies = mockCollection([
+      { id: 'aaaaaaaa-1111', name: 'Acme' },
+      { id: 'bbbbbbbb-2222', name: 'Acme Holdings' },
+    ]);
+    const opportunities = mockCollection();
+    smrtMock.collections.set('Company', companies);
+    smrtMock.collections.set('Opportunity', opportunities);
+
+    const survivor = new FormData();
+    survivor.set('companyId', 'Acme · #aaaaaaaa');
+    await createAdminRecord(resource, survivor);
+    expect(opportunities.created[0]).toMatchObject({
+      companyId: 'aaaaaaaa-1111',
+    });
+
+    const gone = new FormData();
+    gone.set('companyId', 'Acme · #cccccccc');
+    await expect(createAdminRecord(resource, gone)).rejects.toMatchObject({
+      body: { message: 'Company not found: Acme · #cccccccc' },
+      status: 400,
+    });
+    expect(companies.create).not.toHaveBeenCalled();
+  });
+
   it('loads reference labels and canonical hrefs for resource fields', async () => {
     const sources = mockCollection([{ id: 'source-1', name: 'Greenhouse' }]);
     smrtMock.collections.set('Source', sources);
@@ -739,6 +988,81 @@ describe('createAdminRecord combo fields', () => {
       notes: 'Current review state',
       status: 'approved',
     });
+  });
+
+  it('saves a generic candidate profile edit whose protected fields are unchanged', async () => {
+    const profiles = mockCollection([
+      {
+        active: true,
+        email: 'owner@example.test',
+        id: 'profile-1',
+        isDefault: true,
+        name: 'Owner',
+        profileKey: 'default',
+        summary: 'Old summary',
+        title: 'Old title',
+      },
+    ]);
+    smrtMock.collections.set('CandidateProfile', profiles);
+    const resource = getAdminResource('candidate-profiles');
+    if (!resource) throw new Error('candidate-profiles resource missing');
+    // The generic form posts every configured field, including the profile
+    // key and the active/default flags the write allow-list protects.
+    const form = new FormData();
+    form.set('id', 'profile-1');
+    form.set('profileKey', 'default');
+    form.set('name', 'Owner');
+    form.set('title', 'New title');
+    form.set('email', 'owner@example.test');
+    form.set('summary', 'New summary');
+    form.set('active', 'on');
+    form.set('isDefault', 'on');
+
+    await updateAdminRecord(resource, form);
+
+    const saved = await profiles.get('profile-1');
+    expect(saved).toMatchObject({
+      active: true,
+      isDefault: true,
+      profileKey: 'default',
+      summary: 'New summary',
+      title: 'New title',
+    });
+    expect(saved?.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects a generic candidate profile edit that changes a protected field', async () => {
+    const profiles = mockCollection([
+      {
+        active: true,
+        email: 'owner@example.test',
+        id: 'profile-1',
+        isDefault: true,
+        name: 'Owner',
+        profileKey: 'default',
+        summary: 'Summary',
+        title: 'Title',
+      },
+    ]);
+    smrtMock.collections.set('CandidateProfile', profiles);
+    const resource = getAdminResource('candidate-profiles');
+    if (!resource) throw new Error('candidate-profiles resource missing');
+    const form = new FormData();
+    form.set('id', 'profile-1');
+    form.set('profileKey', 'other');
+    form.set('name', 'Owner');
+    form.set('title', 'Title');
+    form.set('email', 'owner@example.test');
+    form.set('summary', 'Summary');
+    form.set('active', 'on');
+
+    await expect(updateAdminRecord(resource, form)).rejects.toMatchObject({
+      body: {
+        message: expect.stringContaining('rejected: isDefault, profileKey'),
+      },
+      status: 400,
+    });
+    expect((await profiles.get('profile-1'))?.save).not.toHaveBeenCalled();
   });
 
   it('rejects generic admin creation or ownership transfer of application materials', async () => {
@@ -1496,6 +1820,47 @@ describe('assertAdminWorkflowPayload', () => {
         { id: 'user-1' },
       ),
     ).not.toThrow();
+  });
+
+  it('lets the owner edit the notes of an application recorded as sent elsewhere, and nothing about its submission', () => {
+    const sentElsewhere = {
+      approvedByUserId: 'user-1',
+      id: 'app-1',
+      status: 'submitted',
+      submissionEvidenceUrl: 'https://careers.example.com/jobs/1',
+      submissionMethod: 'company_site',
+      submittedAt: new Date('2026-06-02T12:00:00.000Z'),
+      submittedByRole: 'owner',
+      submittedByUserId: 'user-1',
+    };
+    expect(() =>
+      assertAdminWorkflowPayload(
+        applicationResource,
+        { notes: 'Heard back.' },
+        { id: 'user-1' },
+        sentElsewhere,
+      ),
+    ).not.toThrow();
+    expectHttpError(
+      () =>
+        assertAdminWorkflowPayload(
+          applicationResource,
+          { submittedAt: new Date('2026-01-01T00:00:00.000Z') },
+          { id: 'user-1' },
+          sentElsewhere,
+        ),
+      'Application submission must be recorded from the application review page.',
+    );
+    expectHttpError(
+      () =>
+        assertAdminWorkflowPayload(
+          applicationResource,
+          { finalApprovalKind: 'final_submission' },
+          { id: 'user-1' },
+          sentElsewhere,
+        ),
+      'Final submission approval must be recorded from the application review page.',
+    );
   });
 
   it('rejects invalid application statuses and unsafe status jumps', () => {

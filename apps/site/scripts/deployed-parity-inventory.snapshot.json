@@ -1,7 +1,7 @@
 {
   "schema": "iolaus-deployed-parity-inventory:v1",
   "dependencies": {
-    "lockfileSha256": "92845bf6180bf090d8484cdaffe3d9c02af24b8a34a1f761e34b751b9196ae8c",
+    "lockfileSha256": "ff2cc22574cbf57c153056b275936cfe2a5fdb4c013efd451f9c6057f83bf28b",
     "smrt": {
       "@happyvertical/smrt-agents": "0.62.1",
       "@happyvertical/smrt-app-cli": "0.62.1",
@@ -1889,5 +1889,5 @@
       }
     ]
   },
-  "inventorySha256": "ba139e5cdbc1a33a5cf169086fb6ac8316f682b613bc536815a074df539fcb81"
+  "inventorySha256": "7f93e02785a13b08b727c6c82c1c9f6e77922b00880ba760833055f3f4fd6852"
 }

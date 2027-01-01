@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { questionScreeningFixture } from '../question-screening-projection.test-support.js';
 
+const taskPresentationMock = vi.hoisted(() => ({
+  withTaskTitles: vi.fn(async (records: unknown[]) => records),
+}));
+vi.mock('./task-presentation.js', () => taskPresentationMock);
+
 const mocks = vi.hoisted(() => {
   const collections = new Map<
     string,
@@ -34,6 +39,7 @@ const mocks = vi.hoisted(() => {
       async (ids: string[]) =>
         new Map(ids.map((id) => [id, { score: 85, reasons: [] }])),
     ),
+    listAdminFormOptions: vi.fn(),
     listComboOptions: vi.fn(),
     listOpportunityFilterOptions: vi.fn(),
     listOpportunityPageIds: vi.fn(),
@@ -43,6 +49,12 @@ const mocks = vi.hoisted(() => {
     processRecommendationTask: vi.fn(),
     requireAdminResource: vi.fn(),
     acceptOpportunityForApplication: vi.fn(),
+    ensureOpportunityForSentApplication: vi.fn(),
+    getPrivateRecord: vi.fn(),
+    recordApplicationOutcome: vi.fn(),
+    recordApplicationSubmission: vi.fn(),
+    recordApplicationSubmissionBlocker: vi.fn(),
+    recordSentApplication: vi.fn(),
     bulkUpdateOpportunityReviews: vi.fn(),
     ensureCompanyResearch: vi.fn(),
     updateOpportunityReview: vi.fn(),
@@ -68,6 +80,10 @@ const mocks = vi.hoisted(() => {
     loadOpportunityScreeningProjectionPages: vi.fn(async () => new Map()),
     loadCurrentOpportunityVideoRequirementsProjections: vi.fn(
       async () => new Map(),
+    ),
+    loadCurrentSourceEligibilityProjections: vi.fn(async () => new Map()),
+    loadCurrentOpportunityResumeFitReviewProjections: vi.fn(async () =>
+      Object.assign(new Map(), { completeReviewStatuses: new Map() }),
     ),
     latestPostingPreflightStatus: vi.fn(async (id: string) => ({
       checkedAt: '2026-09-01T00:00:00.000Z',
@@ -98,6 +114,7 @@ vi.mock('./admin-data', () => ({
   deleteAdminRecord: mocks.deleteAdminRecord,
   getAdminRecord: mocks.getAdminRecord,
   listAdminRecords: mocks.listAdminRecords,
+  listAdminFormOptions: mocks.listAdminFormOptions,
   listComboOptions: mocks.listComboOptions,
   listPageReferenceOptions: mocks.listPageReferenceOptions,
   listReferenceOptions: mocks.listReferenceOptions,
@@ -114,6 +131,7 @@ vi.mock('./opportunity-intelligence-job', () => ({
 }));
 
 vi.mock('./private-workspace', () => ({
+  getPrivateRecord: mocks.getPrivateRecord,
   listPrivateRecords: mocks.listPrivateRecords,
 }));
 
@@ -138,6 +156,16 @@ vi.mock('./opportunity-review-overlay', () => ({
     mocks.loadCurrentOpportunityReviewOverlays,
 }));
 
+vi.mock('./opportunity-source-eligibility-projection.js', () => ({
+  loadCurrentSourceEligibilityProjections:
+    mocks.loadCurrentSourceEligibilityProjections,
+}));
+
+vi.mock('./opportunity-resume-fit-review-projection.js', () => ({
+  loadCurrentOpportunityResumeFitReviewProjections:
+    mocks.loadCurrentOpportunityResumeFitReviewProjections,
+}));
+
 vi.mock('./opportunity-video-requirements-projection', () => ({
   loadCurrentOpportunityVideoRequirementsProjections:
     mocks.loadCurrentOpportunityVideoRequirementsProjections,
@@ -145,10 +173,19 @@ vi.mock('./opportunity-video-requirements-projection', () => ({
 
 vi.mock('./application-workflow', () => ({
   acceptOpportunityForApplication: mocks.acceptOpportunityForApplication,
+  recordApplicationOutcome: mocks.recordApplicationOutcome,
+  recordApplicationSubmission: mocks.recordApplicationSubmission,
+  recordApplicationSubmissionBlocker: mocks.recordApplicationSubmissionBlocker,
+  recordSentApplication: mocks.recordSentApplication,
   ensureCompanyResearch: mocks.ensureCompanyResearch,
   processRecommendationTask: mocks.processRecommendationTask,
   syncRecommendedOpportunityDecisionTasks:
     mocks.syncRecommendedOpportunityDecisionTasks,
+}));
+
+vi.mock('./job-search-webmcp.js', () => ({
+  ensureOpportunityForSentApplication:
+    mocks.ensureOpportunityForSentApplication,
 }));
 
 vi.mock('./fact-workflow', () => ({
@@ -259,9 +296,13 @@ const ownerPermissions = [
     (collection) =>
       ['create', 'delete', 'read'].map((action) => `${collection}.${action}`),
   ),
+  'companies.create',
+  'opportunities.create',
+  'opportunities.update',
   'workflow.application.prepare',
   'workflow.application.review',
   'workflow.assessment.execute',
+  'workflow.audit.record',
   'workflow.profile.manage',
   'workflow.task.sync',
 ];
@@ -383,6 +424,11 @@ describe('admin-resource-route', () => {
       new Map(),
     );
     mocks.listAdminRecords.mockReset();
+    mocks.listAdminFormOptions.mockReset();
+    mocks.listAdminFormOptions.mockImplementation(
+      async (resources: readonly unknown[]) =>
+        resources.map(() => ({ comboOptions: {}, referenceOptions: {} })),
+    );
     mocks.listComboOptions.mockReset();
     mocks.listOpportunityFilterOptions.mockReset();
     mocks.listOpportunityFilterOptions.mockResolvedValue({
@@ -1062,7 +1108,11 @@ describe('admin-resource-route', () => {
       ownerLocals(),
     );
 
-    expect(result).toEqual({ applicationId: 'app-1', status: 'accepted' });
+    expect(result).toEqual({
+      applicationId: 'app-1',
+      message: 'Application started.',
+      status: 'accepted',
+    });
     expect(mocks.acceptOpportunityForApplication).toHaveBeenCalledWith({
       opportunityId: 'opp-1',
       preflightOverrideReason: 'Posting verified by hand',
@@ -1078,6 +1128,284 @@ describe('admin-resource-route', () => {
     // idle machine, but past the 5s default under a loaded CI pool. Give it
     // headroom rather than letting a slow runner read as a failure.
   }, 30_000);
+
+  it('records an application already sent, owner-scoped, from the typed fields', async () => {
+    mocks.ensureOpportunityForSentApplication.mockReset();
+    mocks.ensureOpportunityForSentApplication.mockResolvedValue({
+      created: true,
+      fetched: false,
+      opportunityId: 'opp-9',
+    });
+    mocks.recordSentApplication.mockReset();
+    mocks.recordSentApplication.mockResolvedValue({
+      applicationId: 'app-9',
+      existing: false,
+    });
+    const { recordSentApplicationAction } = await import(
+      './admin-resource-route'
+    );
+    const fields = {
+      employer: ' Example Co ',
+      notes: 'A note.',
+      salary: '10 to 20',
+      sentOn: '2026-06-02',
+      title: 'Synthetic role',
+      url: 'https://careers.example.com/jobs/1?utm_source=feed&trackingId=abc&gclid=1#apply',
+    };
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+      'opportunities.create',
+      'opportunities.update',
+      'companies.create',
+    ]) {
+      await expect(
+        recordSentApplicationAction(
+          postForm('/admin/applications/sent', fields),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({ body: { message: 'Forbidden' }, status: 403 });
+    }
+    expect(mocks.ensureOpportunityForSentApplication).not.toHaveBeenCalled();
+    expect(mocks.recordSentApplication).not.toHaveBeenCalled();
+
+    const result = await recordSentApplicationAction(
+      postForm('/admin/applications/sent', fields),
+      ownerLocals(),
+    );
+
+    expect(result).toEqual({ applicationId: 'app-9', existing: false });
+    expect(mocks.ensureOpportunityForSentApplication).toHaveBeenCalledWith(
+      {
+        employer: 'Example Co',
+        pastedUrl: 'https://careers.example.com/jobs/1?trackingId=abc&gclid=1',
+        title: 'Synthetic role',
+        url: 'https://careers.example.com/jobs/1',
+      },
+      { id: 'user-1' },
+    );
+    expect(mocks.recordSentApplication).toHaveBeenCalledWith({
+      applicationUrl: 'https://careers.example.com/jobs/1',
+      notes:
+        'Applied for: Synthetic role at Example Co\nPay as stated: 10 to 20\nA note.',
+      opportunityId: 'opp-9',
+      sentAt: new Date('2026-06-02T12:00:00.000Z'),
+      subject: workspaceSubject,
+      user: { id: 'user-1' },
+    });
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: 'admin.recordSentApplication' }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it.each([
+    {
+      action: 'recordApplicationSubmissionAction',
+      audit: 'admin.recordApplicationSubmission',
+      expected: {
+        applicationId: 'app-9',
+        evidenceUrl: 'https://careers.example.com/confirmation/1',
+        notes: 'A note.',
+        submissionMethod: 'manual',
+        subject: workspaceSubject,
+        submittedByRole: 'owner',
+        taskId: 'task-1',
+        user: { id: 'user-1' },
+      },
+      fields: {
+        submissionEvidenceUrl: 'https://careers.example.com/confirmation/1',
+        submissionMethod: 'manual',
+        submissionNotes: 'A note.',
+        submittedByRole: 'owner',
+        taskId: 'task-1',
+      },
+      result: { status: 'submission_recorded' },
+      service: 'recordApplicationSubmission',
+    },
+    {
+      action: 'reportApplicationSubmissionBlockerAction',
+      audit: 'admin.reportApplicationSubmissionBlocker',
+      expected: {
+        applicationId: 'app-9',
+        blockerOwnerRole: 'owner',
+        blockerReason: 'A reason.',
+        blockerType: 'other',
+        notes: 'A note.',
+        subject: workspaceSubject,
+        taskId: 'task-1',
+        user: { id: 'user-1' },
+      },
+      fields: {
+        blockerNotes: 'A note.',
+        blockerOwnerRole: 'owner',
+        blockerReason: 'A reason.',
+        blockerType: 'other',
+        taskId: 'task-1',
+      },
+      result: { status: 'submission_blocked' },
+      service: 'recordApplicationSubmissionBlocker',
+    },
+  ] as const)("$action runs only with the workflow rights, for the owner's own application", async ({
+    action,
+    audit,
+    expected,
+    fields,
+    result,
+    service,
+  }) => {
+    const serviceMock = mocks[service];
+    const form = Object.fromEntries(Object.entries(fields)) as Record<
+      string,
+      string
+    >;
+    serviceMock.mockReset();
+    mocks.getPrivateRecord.mockReset();
+    mocks.getPrivateRecord.mockResolvedValue({ id: 'app-9' });
+    const route = await import('./admin-resource-route');
+    const run = route[action];
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+    ]) {
+      await expect(
+        run(
+          'app-9',
+          postForm('/admin/applications/app-9', form),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({
+        body: { message: 'Forbidden' },
+        status: 403,
+      });
+    }
+    expect(mocks.getPrivateRecord).not.toHaveBeenCalled();
+    expect(serviceMock).not.toHaveBeenCalled();
+
+    // Another owner's application is not found, and nothing is recorded.
+    mocks.getPrivateRecord.mockResolvedValueOnce(null);
+    await expect(
+      run('app-9', postForm('/admin/applications/app-9', form), ownerLocals()),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(serviceMock).not.toHaveBeenCalled();
+
+    await expect(
+      run('app-9', postForm('/admin/applications/app-9', form), ownerLocals()),
+    ).resolves.toEqual(result);
+    expect(mocks.getPrivateRecord).toHaveBeenLastCalledWith(
+      'Application',
+      'app-9',
+      workspaceSubject,
+    );
+    expect(serviceMock).toHaveBeenCalledWith(expected);
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: audit }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it('records an outcome only with the workflow rights, as the signed-in owner', async () => {
+    mocks.recordApplicationOutcome.mockReset();
+    mocks.recordApplicationOutcome.mockResolvedValue({
+      id: 'app-9',
+      status: 'rejected',
+    });
+    const { recordApplicationOutcomeAction } = await import(
+      './admin-resource-route'
+    );
+    const fields = {
+      confirmOutcome: 'on',
+      outcome: 'rejected',
+      outcomeDate: '2026-06-10',
+      outcomeNote: 'A note.',
+    };
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    for (const denied of [
+      'workflow.application.review',
+      'workflow.task.sync',
+      'workflow.audit.record',
+    ]) {
+      await expect(
+        recordApplicationOutcomeAction(
+          'app-9',
+          postForm('/admin/applications/app-9', fields),
+          ownerLocals(without(denied)),
+        ),
+        denied,
+      ).rejects.toMatchObject({ body: { message: 'Forbidden' }, status: 403 });
+    }
+    expect(mocks.recordApplicationOutcome).not.toHaveBeenCalled();
+
+    const result = await recordApplicationOutcomeAction(
+      'app-9',
+      postForm('/admin/applications/app-9', fields),
+      ownerLocals(),
+    );
+
+    expect(result).toEqual({ outcome: 'rejected', status: 'outcome_recorded' });
+    expect(mocks.recordApplicationOutcome).toHaveBeenCalledWith({
+      applicationId: 'app-9',
+      confirmed: true,
+      note: 'A note.',
+      occurredOn: '2026-06-10',
+      outcome: 'rejected',
+      subject: workspaceSubject,
+      user: { id: 'user-1' },
+    });
+    expect(auditEntries(info)).toContainEqual(
+      expect.objectContaining({ action: 'admin.recordApplicationOutcome' }),
+    );
+    info.mockRestore();
+  }, 30_000);
+
+  it('returns the typed values with the field to fix, and writes nothing', async () => {
+    mocks.ensureOpportunityForSentApplication.mockReset();
+    mocks.recordSentApplication.mockReset();
+    const { recordSentApplicationAction } = await import(
+      './admin-resource-route'
+    );
+    const valid = {
+      employer: 'Example Co',
+      sentOn: '2026-06-02',
+      title: 'Synthetic role',
+      url: 'https://careers.example.com/jobs/1',
+    };
+
+    for (const [fields, field] of [
+      [{ ...valid, url: 'http://careers.example.com/jobs/1' }, 'url'],
+      [{ ...valid, url: 'https://localhost/jobs/1' }, 'url'],
+      [{ ...valid, url: 'https://careers.example.com/?token=abc' }, 'url'],
+      [
+        { ...valid, url: `https://careers.example.com/${'a'.repeat(2048)}` },
+        'url',
+      ],
+      [{ ...valid, title: ' ' }, 'title'],
+      [{ ...valid, employer: '' }, 'employer'],
+      [{ ...valid, sentOn: '02/06/2026' }, 'sentOn'],
+      [{ ...valid, sentOn: '2026-13-40' }, 'sentOn'],
+      [{ ...valid, sentOn: '2999-01-01' }, 'sentOn'],
+    ] as const) {
+      const result = await recordSentApplicationAction(
+        postForm('/admin/applications/sent', fields),
+        ownerLocals(),
+      );
+      expect(result, JSON.stringify(fields)).toMatchObject({
+        data: { field, values: { employer: fields.employer.trim() } },
+        status: 400,
+      });
+    }
+    expect(mocks.ensureOpportunityForSentApplication).not.toHaveBeenCalled();
+    expect(mocks.recordSentApplication).not.toHaveBeenCalled();
+  });
 
   it('refuses relation deletion before any lookup when the caller lacks read or delete authority', async () => {
     mocks.requireAdminResource.mockReturnValue({
@@ -1378,6 +1706,108 @@ describe('admin-resource-route', () => {
     expect(unfiltered.pagination.totalRecords).toBe(2);
   });
 
+  it('keeps the opportunity context within its read budget and returns the same context however the reads finish', async () => {
+    const reads = { inFlight: 0, peak: 0, total: 0 };
+    // Each stand-in counts for the database reads the real loader can have
+    // open at once, and stays open for some turns of the event loop.
+    const tracked =
+      <T>(weight: number, value: T, turns = 1) =>
+      async (): Promise<T> => {
+        reads.inFlight += weight;
+        reads.total += 1;
+        reads.peak = Math.max(reads.peak, reads.inFlight);
+        try {
+          for (let turn = 0; turn < turns; turn += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+          return value;
+        } finally {
+          reads.inFlight -= weight;
+        }
+      };
+    const opportunity = {
+      companyId: 'company-1',
+      id: 'opp-1',
+      title: 'Synthetic role',
+    };
+    const overlay = { humanReviewStatus: 'apply' };
+    const screening = { mode: 'coarse_screen', status: 'clear_mismatch' };
+    const video = { status: 'required' };
+    const questions = () =>
+      Object.assign(new Map([['opp-1', { status: 'current' }]]), {
+        questionScreeningEnabled: true,
+        questionScreeningStatuses: new Map([['opp-1', 'current']]),
+      });
+    const arrange = (slow: boolean) => {
+      const turns = (n: number) => (slow ? n : 1);
+      mocks.listPrivateRecords.mockImplementation(tracked(1, [], turns(2)));
+      mocks.loadCurrentOpportunityReviewOverlays.mockImplementation(
+        tracked(1, new Map([['opp-1', overlay]]), turns(7)),
+      );
+      mocks.loadOpportunityScreeningProjectionPages.mockImplementation(
+        tracked(1, new Map([['opp-1', screening]]), turns(5)),
+      );
+      mocks.loadCurrentPartialOpportunityAssessmentProjections.mockImplementation(
+        tracked(2, new Map(), turns(3)),
+      );
+      mocks.loadCurrentOpportunityAssessmentProjections.mockImplementation(
+        tracked(3, new Map(), turns(4)),
+      );
+      mocks.loadCurrentOpportunityVideoRequirementsProjections.mockImplementation(
+        tracked(4, new Map([['opp-1', video]]), turns(1)),
+      );
+      mocks.loadCurrentScreeningQuestionAssessmentProjections.mockImplementation(
+        tracked(4, questions(), turns(6)),
+      );
+      mocks.loadCurrentSourceEligibilityProjections.mockImplementation(
+        tracked(4, new Map(), turns(2)),
+      );
+      // Two reviews at a time, each two reads wide: its widest here.
+      mocks.loadCurrentOpportunityResumeFitReviewProjections.mockImplementation(
+        tracked(
+          4,
+          Object.assign(new Map(), { completeReviewStatuses: new Map() }),
+          turns(8),
+        ),
+      );
+    };
+    const { attachOpportunityContext, OPPORTUNITY_CONTEXT_READ_CAPACITY } =
+      await import('./admin-resource-route');
+
+    arrange(false);
+    const [plain] = await attachOpportunityContext([opportunity], {
+      workspaceSubject,
+    });
+    arrange(true);
+    reads.peak = 0;
+    reads.total = 0;
+    const [staggered] = await attachOpportunityContext([opportunity], {
+      workspaceSubject,
+    });
+
+    expect(OPPORTUNITY_CONTEXT_READ_CAPACITY).toBe(4);
+    expect(reads.total).toBeGreaterThanOrEqual(11);
+    expect(reads.peak).toBeLessThanOrEqual(OPPORTUNITY_CONTEXT_READ_CAPACITY);
+    expect(staggered).toEqual(plain);
+    expect(staggered?.reviewOverlay).toEqual(overlay);
+    expect(staggered?.screeningProjection).toEqual(screening);
+    expect(staggered?.videoRequirements).toEqual(video);
+    // The loaders that run their own workers are told to stay inside the
+    // same budget.
+    expect(
+      mocks.loadCurrentOpportunityVideoRequirementsProjections,
+    ).toHaveBeenLastCalledWith([opportunity], { concurrency: 4 });
+    expect(
+      mocks.loadCurrentScreeningQuestionAssessmentProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
+    expect(
+      mocks.loadCurrentSourceEligibilityProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 4 }));
+    expect(
+      mocks.loadCurrentOpportunityResumeFitReviewProjections,
+    ).toHaveBeenLastCalledWith(expect.objectContaining({ concurrency: 2 }));
+  });
+
   it('attaches cited coarse screening separately from assessment and human decisions', async () => {
     const opportunity = {
       id: 'opp-1',
@@ -1423,6 +1853,188 @@ describe('admin-resource-route', () => {
     );
     expect(staleRecord?.screeningProjection).toBeNull();
     expect(staleRecord?.reviewOverlay).toEqual(humanReview);
+  });
+
+  it('shows the signed-in user’s own review on the record, and the stored row without a subject', async () => {
+    const row = {
+      humanRating: 2,
+      humanReviewNotes: 'Shared row note.',
+      humanReviewStatus: 'reject',
+      id: 'opp-1',
+      reviewedByUserId: 'user-2',
+    };
+    const own = {
+      humanRating: 8,
+      humanReviewNotes: 'Mine.',
+      humanReviewStatus: 'maybe',
+      reviewedAt: '2026-01-02T03:04:05.000Z',
+      reviewedByProfileId: 'profile-1',
+      reviewedByUserId: 'user-1',
+    };
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+      new Map([['opp-1', own]]),
+    );
+    const { attachOpportunityContext } = await import('./admin-resource-route');
+
+    const [reviewed] = await attachOpportunityContext([row], {
+      workspaceSubject,
+    });
+    expect(reviewed).toMatchObject(own);
+
+    // No decision of the user's own: unreviewed, never the row's columns.
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(new Map());
+    const [unreviewed] = await attachOpportunityContext([row], {
+      workspaceSubject,
+    });
+    expect(unreviewed).toMatchObject({
+      humanRating: null,
+      humanReviewNotes: '',
+      humanReviewStatus: 'needs_input',
+      reviewedByUserId: '',
+    });
+
+    // The edit form loads without a subject and saves what it shows, so it
+    // must keep the stored row.
+    mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+      new Map([['opp-1', own]]),
+    );
+    const [stored] = await attachOpportunityContext([row]);
+    expect(stored).toMatchObject(row);
+  });
+
+  it('gives the application a confirmation when Apply resolves a recommendation task', async () => {
+    mocks.acceptOpportunityForApplication.mockResolvedValue({
+      decision: { id: 'decision-1' },
+      task: { applicationId: 'app-2', id: 'task-1' },
+    });
+    const { acceptOpportunityAction } = await import('./admin-resource-route');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    const result = await acceptOpportunityAction(
+      postForm('/admin/opportunities', { opportunityId: 'opp-1' }),
+      ownerLocals(),
+    );
+
+    expect(result).toMatchObject({
+      applicationId: 'app-2',
+      message: 'Application started.',
+      task: { applicationId: 'app-2', id: 'task-1' },
+    });
+    info.mockRestore();
+  });
+
+  describe('Save review on the record page', () => {
+    const existing = {
+      humanRating: 8,
+      humanReviewNotes: 'Worth a closer look.',
+      humanReviewStatus: 'maybe',
+      reviewedAt: '2026-01-02T03:04:05.000Z',
+      reviewedByProfileId: 'profile-1',
+      reviewedByUserId: 'user-1',
+    };
+    const seededFromDecision = {
+      baseHumanRating: '8',
+      baseHumanReviewNotes: 'Worth a closer look.',
+      baseHumanReviewStatus: 'maybe',
+      humanRating: '8',
+      humanReviewNotes: 'Worth a closer look.',
+      humanReviewStatus: 'maybe',
+      opportunityId: 'opp-1',
+    };
+    const seededFromNothing = {
+      baseHumanRating: '',
+      baseHumanReviewNotes: '',
+      baseHumanReviewStatus: 'needs_input',
+      humanRating: '',
+      humanReviewNotes: '',
+      humanReviewStatus: 'needs_input',
+      opportunityId: 'opp-1',
+    };
+    const save = async (fields: Record<string, string>) => {
+      const { reviewOpportunityAction } = await import(
+        './admin-resource-route'
+      );
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        return await reviewOpportunityAction(
+          postForm('/admin/opportunities/opp-1', fields),
+          ownerLocals(),
+        );
+      } finally {
+        info.mockRestore();
+      }
+    };
+
+    beforeEach(() => {
+      mocks.loadCurrentOpportunityReviewOverlays.mockResolvedValue(
+        new Map([['opp-1', existing]]),
+      );
+      mocks.updateOpportunityReview.mockResolvedValue({ id: 'decision-2' });
+    });
+
+    it('leaves an existing decision unchanged when the form is untouched', async () => {
+      const result = await save(seededFromDecision);
+
+      expect(mocks.updateOpportunityReview).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        humanRating: 8,
+        humanReviewNotes: 'Worth a closer look.',
+        humanReviewStatus: 'maybe',
+        unchanged: true,
+      });
+      expect(mocks.loadCurrentOpportunityReviewOverlays).toHaveBeenCalledWith({
+        opportunityIds: ['opp-1'],
+        subject: workspaceSubject,
+      });
+    });
+
+    it('leaves an existing decision unchanged when an untouched form was seeded before it existed', async () => {
+      const result = await save(seededFromNothing);
+
+      expect(mocks.updateOpportunityReview).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        humanReviewStatus: 'maybe',
+        unchanged: true,
+      });
+    });
+
+    it('writes only what the user changed over the current decision', async () => {
+      await save({ ...seededFromNothing, humanRating: '5' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith({
+        humanRating: 5,
+        humanReviewNotes: 'Worth a closer look.',
+        humanReviewStatus: 'maybe',
+        opportunityId: 'opp-1',
+        subject: workspaceSubject,
+        user: { id: 'user-1' },
+      });
+    });
+
+    it('clears the decision when the user chose needs input', async () => {
+      await save({ ...seededFromDecision, humanReviewStatus: 'needs_input' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          humanRating: 8,
+          humanReviewNotes: 'Worth a closer look.',
+          humanReviewStatus: 'needs_input',
+        }),
+      );
+    });
+
+    it('still writes a decision a caller states without a baseline', async () => {
+      await save({ humanReviewStatus: 'reject', opportunityId: 'opp-1' });
+
+      expect(mocks.updateOpportunityReview).toHaveBeenCalledWith({
+        humanRating: '',
+        humanReviewNotes: '',
+        humanReviewStatus: 'reject',
+        opportunityId: 'opp-1',
+        subject: workspaceSubject,
+        user: { id: 'user-1' },
+      });
+    });
   });
 
   it('attaches only the verified workspace assessment projection', async () => {
@@ -1489,7 +2101,7 @@ describe('admin-resource-route', () => {
     });
     expect(
       mocks.loadCurrentOpportunityVideoRequirementsProjections,
-    ).toHaveBeenCalledWith([opportunity]);
+    ).toHaveBeenCalledWith([opportunity], { concurrency: 4 });
     expect(persisted?.videoRequirements).toEqual(required);
 
     const [unknown] = await attachOpportunityContext([opportunity], {
@@ -1601,6 +2213,7 @@ describe('admin-resource-route', () => {
     expect(
       mocks.loadCurrentScreeningQuestionAssessmentProjections,
     ).toHaveBeenCalledWith({
+      concurrency: 4,
       opportunities: [opportunity],
       subject: workspaceSubject,
     });
@@ -2035,6 +2648,77 @@ describe('admin-resource-route', () => {
     );
   });
 
+  it('lists open work by default, with counts from the same filter, and names the job', async () => {
+    const subject = {
+      profileId: 'profile-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    };
+    const stored = [{ id: 'task-1', status: 'open', title: 'Stored title' }];
+    mocks.countAdminResourceRecords.mockResolvedValue(1);
+    mocks.listAdminRecords.mockResolvedValue(stored);
+    mocks.listComboOptions.mockResolvedValue({});
+    mocks.requireAdminResource.mockReturnValue({
+      className: 'Task',
+      description: '',
+      fields: [],
+      icon: 'check-square',
+      label: 'Tasks',
+      orderBy: 'updated_at DESC',
+      singularLabel: 'Task',
+      slug: 'tasks',
+      tableColumns: ['title'],
+    });
+    taskPresentationMock.withTaskTitles.mockClear();
+    taskPresentationMock.withTaskTitles.mockResolvedValueOnce([
+      { ...stored[0], displayTitle: 'Named title' },
+    ]);
+    const { loadAdminResourcePageData } = await import(
+      './admin-resource-route'
+    );
+    const whereOf = (mock: { mock: { calls: unknown[][] } }) =>
+      (mock.mock.calls.at(-1)?.[1] as { where?: unknown })?.where;
+    const openWork = { 'status in': ['open', 'in_progress', 'blocked'] };
+
+    // No status chosen: open work only.
+    const byDefault = await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks'),
+      subject,
+    );
+    expect(byDefault.activeTaskStatusFilter).toBe('active');
+    expect(whereOf(mocks.listAdminRecords)).toEqual(openWork);
+    expect(whereOf(mocks.countAdminResourceRecords)).toEqual(openWork);
+    expect(byDefault.records).toEqual([
+      { ...stored[0], displayTitle: 'Named title' },
+    ]);
+    expect(taskPresentationMock.withTaskTitles).toHaveBeenLastCalledWith(
+      stored,
+      subject,
+    );
+
+    // "All" lists finished tasks too.
+    const all = await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks?status=all'),
+      subject,
+    );
+    expect(all.activeTaskStatusFilter).toBe('all');
+    expect(whereOf(mocks.listAdminRecords)).toBeUndefined();
+    expect(whereOf(mocks.countAdminResourceRecords)).toBeUndefined();
+
+    // One status.
+    await loadAdminResourcePageData(
+      'tasks',
+      new URL('http://localhost/admin/tasks?status=done'),
+      subject,
+    );
+    expect(whereOf(mocks.listAdminRecords)).toEqual({ status: 'done' });
+    expect(whereOf(mocks.countAdminResourceRecords)).toEqual({
+      status: 'done',
+    });
+  });
+
   it('loads latest evaluation scores in one batch for deliberate review history', async () => {
     const records = [
       {
@@ -2333,6 +3017,15 @@ describe('admin-resource-route', () => {
       returnTo: 'https://example.test/admin/experience',
     });
 
+    // One bounded option plan for the record's own form, one for both
+    // related editors; none of the per-kind loaders that used to be fired
+    // side by side.
+    expect(mocks.listAdminFormOptions.mock.calls).toEqual([
+      [[experienceResource]],
+      [[projectResource, achievementResource]],
+    ]);
+    expect(mocks.listComboOptions).not.toHaveBeenCalled();
+    expect(mocks.listReferenceOptions).not.toHaveBeenCalled();
     expect(projectList).toHaveBeenCalledWith({
       orderBy: 'sortOrder ASC',
       where: { experienceId: 'experience-1' },

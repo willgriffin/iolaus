@@ -668,10 +668,15 @@ const PDF_STYLES = `
     font: 500 7.5pt/1.15 var(--font-mono);
     white-space: nowrap;
   }
+  /* Kept whole and with the first entry after it, so a page never ends on
+     part of a project's summary or on a summary with nothing under it. */
   .project-summary {
     margin: 0 0 3pt;
     color: var(--ink-2);
     font-size: 8.5pt;
+    break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
   }
 
   .achievements { display: grid; gap: 3.5pt; }

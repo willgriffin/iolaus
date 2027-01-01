@@ -2,6 +2,7 @@
 import HostedLanding from '$lib/components/HostedLanding.svelte';
 import ResumeHome from '$lib/components/ResumeHome.svelte';
 import SearchLanding from '$lib/components/SearchLanding.svelte';
+import ShareMeta from '$lib/components/ShareMeta.svelte';
 import type { HostedLandingData } from '$lib/public-links';
 import type { Experience, Profile, Skills } from '$lib/types';
 
@@ -25,6 +26,7 @@ const landing = $derived(
 
 {#if landing}
   {#if landing.publicCatalogEnabled}
+    <ShareMeta title="{landing.appName} opportunity search" description="Find public job opportunities and compare your skills with posted requirements."/>
     <SearchLanding appName={landing.appName} signedIn={landing.signedIn}/>
   {:else}
     <HostedLanding appName={landing.appName} links={landing.links} signedIn={landing.signedIn}/>

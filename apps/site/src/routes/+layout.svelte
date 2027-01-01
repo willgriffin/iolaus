@@ -5,13 +5,18 @@ import { ThemeProvider } from '@happyvertical/smrt-ui/themes';
 import { webMcpToolDefinitions } from '@happyvertical/smrt-virt-web';
 import { browser } from '$app/environment';
 import { navigating, page } from '$app/state';
+import type { Brand } from '$lib/brand';
 import {
   commandCenterWebMcpConfig,
   jobSearchWebMcpToolDefinitions,
 } from '$lib/webmcp';
 import '../lib/styles.css';
 
-let { children, data } = $props();
+let { children } = $props();
+
+const brand = $derived(
+  (page.data as { shell?: { brand?: Brand | null } }).shell?.brand ?? null,
+);
 
 // The studio ThemeProvider persists the user's scheme to localStorage, but its
 // prop-sync effect re-asserts the `colorScheme` prop on every mount — so a
@@ -60,14 +65,8 @@ const webmcp = $derived(
 </script>
 
 <svelte:head>
-  {#if data.externalFontsEnabled}
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
-  {/if}
+  <link rel="icon" href={brand?.favicon ?? '/favicon.svg'} type="image/svg+xml" />
+  {#if brand?.stylesheet}<link rel="stylesheet" href={brand.stylesheet} />{/if}
 </svelte:head>
 
 {#if isNavigating}

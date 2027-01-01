@@ -43,11 +43,29 @@ pending attempt. If the worker disappears after the
 Opportunity commit but before terminal accounting, the watchdog resolves those
 identities under the parent lock and restores the intended outcome only when
 the attributed Opportunity id committed. A later crawl's same-identity record
-cannot be credited to the interrupted attempt. Multiple matching Opportunities,
-or a match without an
-explicit intent, fail closed and leave the crawl retryable instead of inventing
-an outcome. `failed_persistence` is used only when no durable Opportunity can be
-resolved.
+cannot be credited to the interrupted attempt. An attempt with a recorded
+intent that matches multiple Opportunities, or whose recorded intent is not one
+recovery understands, fails closed and leaves the crawl retryable instead of
+inventing an outcome.
+
+For a posting that already exists, the resolved identities and the intent are
+one write: recovery never sees an intent without the identities it matches on.
+A within-crawl duplicate records no persistence intent, so it stores its
+resolved identities in a write of their own first, as before. A created
+posting stores them in the transaction that creates it. Until the intent
+commits, an attempt keeps the identities the listing gave it; if the worker
+disappears in that window the attempt ends as `failed_persistence` with those
+identities, and is credited nothing either way.
+
+A pending attempt that recorded no intent never reached persistence: the
+crawler commits an intent before it updates an existing Opportunity, and a
+created Opportunity commits in one transaction with its intent and terminal
+outcome. Any Opportunity matching such an attempt was therefore persisted by an
+earlier crawl, which is the normal case when a board is crawled again. Recovery
+credits it nothing and leaves it pending, and the path that ends the crawl
+records it as `failed_persistence`. `failed_persistence` therefore means no
+durable Opportunity is attributable to the attempt, not that none exists for
+the posting. Any new write path must keep recording its intent first.
 
 `skipped` and within-crawl `duplicate` decisions also persist their exact
 intended outcome and status before the terminal write. An uncertain write or
@@ -75,6 +93,27 @@ terminalCount = created + reused + relisted + duplicate + skipped + failedPersis
 the other outcomes have dedicated fields. A crawl may be declared terminal
 only after reconciliation succeeds with `pendingCount=0`.
 
+The counters on a crawl row are rebuilt from its attempt rows, which is a scan
+of every attempt of that crawl. A running crawl does that on its first posting
+and then at most once every three seconds
+(`SOURCE_CRAWL_RECOUNT_INTERVAL_MS`), not on every posting. The recount rides
+on a posting's terminal write, so what a running crawl shows lags its rows by a
+few seconds while postings keep finishing, and by as long as one posting takes
+when a posting is slow or the worker is lost, until the path that ends the
+crawl recounts. The terminal outcome of each
+attempt is still written under the parent lock, per posting. The counters are
+rebuilt at once when a posting fails, when a posting is created, at the end of
+the crawl, and by every path that fails, times out or recovers a crawl, so a
+crawl that has ended always shows exact counters.
+
+Database migration also builds a plain index on the crawl column
+(`idx_source_crawl_items_source_crawl_id`) for the statements that select a
+crawl's attempts without an attempt key: the read of pending attempts when a
+crawl is re-entered, the terminal updates of a failed, timed-out or reaped
+crawl, and the operator repairs. The partial attempt index cannot serve them. `db:migrate` prints one
+`Query index <name>: built | rebuilt | already valid` line for each
+supplemental index it checks.
+
 Database migration installs a partial unique attempt index so legacy rows with
 empty attempt keys remain readable, plus validated outcome vocabulary and
 outcome/opportunity-reference constraints. Check both guards with:
@@ -82,6 +121,14 @@ outcome/opportunity-reference constraints. Check both guards with:
 ```bash
 pnpm --filter @willgriffin/iolaus-site db:status
 ```
+
+That index is the only one on a crawl's attempts, and PostgreSQL uses a partial
+index only when a statement's own conditions imply the index's. Every
+statement that finds an attempt by crawl and attempt key therefore repeats the
+index condition (`NULLIF(BTRIM(attempt_key), '') IS NOT NULL`); without it the
+statement reads the whole table. A statement added later that looks an attempt
+up the same way must carry it too. The opt-in PostgreSQL accounting spec
+checks the plan of each one.
 
 ## Board reconciliation and posting freshness
 
@@ -165,7 +212,9 @@ IDs as text for the change feed on both databases.
 ## Quarantining one ambiguous pending item
 
 An operator may quarantine one explicitly selected pending item when recovery
-cannot prove a terminal persistence intent. Inspection is read-only by default
+cannot prove a terminal persistence intent. An attempt that recorded no intent
+no longer needs this: recovery leaves it uncredited and the crawl ends on its
+own (see above). Inspection is read-only by default
 and returns only bounded identifiers, status, eligibility, and the SHA-256 of
 the complete crawl/item before state:
 
@@ -214,7 +263,9 @@ When every item is already terminal, the job failed (or the referenced job was
 removed), and the parent was left `running`, the normal watchdog deliberately
 fails closed because it cannot prove a positive attempt owner. Do not weaken
 the watchdog ownership predicates to clear this state. Inspect the one exact
-parent with the dedicated operator command instead:
+parent with the dedicated operator command instead. (A crawl that does carry a
+positive attempt and whose job row has since been removed is not this case:
+see [Crawls whose job row is gone](#crawls-whose-job-row-is-gone).)
 
 ```bash
 pnpm --filter @willgriffin/iolaus-site db:recover-source-crawl-parent -- \
@@ -264,3 +315,196 @@ reconciliation proves `pendingCount=0` does it set the parent to `timed_out`
 with an operator reason and finish timestamp. It never changes item outcomes,
 assigns an Opportunity, attributes success, or mutates the job. An exact retry
 returns the recorded repair result without another mutation.
+
+## Crawls whose job row is gone
+
+Job retention removes finished jobs after its retention window. A job-bound
+crawl that was left `running` when its job ended therefore loses the only row
+that could vouch for it, and nothing will ever finish it. The watchdog treats
+that crawl as orphaned: when it has an exact nonblank `job_id` and `source_id`,
+a positive `job_attempt`, no `_smrt_jobs` row with that id, and is older than
+the application timeout, the watchdog ends it as `timed_out` like any other
+stale crawl, failing its pending attempts and reconciling its counts.
+
+Nothing changes while the job row exists: such a crawl must still match its
+job exactly (source, attempt, queue, object type and method), and a pending
+job is never matched. The stale deadline applies to every case, so a crawl that
+has only just started is never ended for want of a job row. Operator parent
+recovery is unchanged and still covers only the blank-or-zero attempt case
+above.
+
+## Crawl timing
+
+Every crawl measures where its time goes. The phases are exclusive: time in a
+phase that runs inside another is counted once, in the inner one, so the phases
+plus `otherMs` add up to `totalMs`.
+
+| Phase | What it covers |
+| --- | --- |
+| `listing` | Fetching and parsing the board's listing. |
+| `resolve` | Resolving a posting's root URL and detail. |
+| `accounting` | Crawl-item accounting writes. |
+| `identityLookup` | Looking a posting up among stored opportunities: one equality query on `canonical_url` and one on `posting_url` per distinct URL the posting carries, and one on `source_id` and `external_id` per external id. `db:migrate` builds a hash index for each of the three columns (`ensureOpportunityListQueryIndexes`). |
+| `identityLocks` | Taking and releasing the per-posting identity locks. |
+| `lockSession` | Opening the pinned connection those locks are taken on. |
+| `companyDiscovery` | Fetching public pages for a company's website and careers URL. |
+| `companyRecord` | Reading and writing the company record. |
+| `opportunityWrite` | Writing the opportunity. |
+| `analysis` | Ensuring the posting's analysis record and job. |
+| `followUp` | Per-posting follow-up after the terminal write. |
+| `reconcile` | End-of-crawl board reconciliation. |
+
+Alongside the phases: `listed` (postings the board returned, known before the
+first is processed), `processed` (postings the crawl started on), `fetches` and
+`fetchMs` (per-posting requests and the summed time to their response headers;
+requests can overlap and run inside phases, so this is not a share of the
+total), and `counts` of company discoveries.
+
+`accounting` breaks the accounting phase into its steps, for crawls that write
+through SQL. Each step is one kind of transaction:
+
+| Step | Transaction |
+| --- | --- |
+| `create` | Creating the pending attempt. |
+| `prepare` | Storing resolved identities on their own, before a within-crawl duplicate. |
+| `intent` | Recording the intended outcome with the resolved identities. |
+| `terminalIntent` | Recording a duplicate or skipped decision. |
+| `finalize` | The terminal write alone. |
+| `finalizeRecount` | The terminal write with a recount of the crawl's rows. |
+| `created` | A created opportunity with its intent, terminal write and recount. |
+| `recover` | Recovering one uncertain attempt after an error. |
+| `reconcile` | The recount at the end of the crawl. |
+
+Each step gives `transactions`, `statements` (run inside them), `statementMs`
+(time inside those statements) and `ms` (wall time of the transactions). A
+transaction costs its statements plus a BEGIN and a COMMIT, so round trips are
+`statements + 2 × transactions`, and `ms − statementMs` is what taking a
+connection, BEGIN and COMMIT cost. An unchanged posting is three transactions
+and six statements: `create`, `intent` and `finalize`. The `created` step counts the
+accounting statements only, not the opportunity insert that runs in the same
+transaction.
+
+The timing holds counts and durations only. It is returned on the crawl summary
+and written to the crawl's `notes` as `timing {…}` when the crawl ends, whether
+it completed, failed or was cut off at its time limit. The note is a
+measurement: it is written only when `notes` is empty, and a failure to write it
+never changes the crawl's outcome. The due-source run prints the same timing
+per crawl; see
+[self-hosted deployment](self-hosted-deployment.md).
+
+To read the timing of recent crawls of one source:
+
+```sql
+SELECT started_at, status, attempt_count, notes
+FROM source_crawls
+WHERE source_id = '<source id>' AND notes LIKE 'timing %'
+ORDER BY started_at DESC
+LIMIT 10;
+```
+
+## Company discovery within a crawl
+
+When a posting names a company, the crawl may fetch public pages to find that
+company's website and careers URL. It does so at most once per company per
+crawl:
+
+- A stored company that already has both URLs gets no discovery. Its LinkedIn
+  URL is still filled from the posting when missing, and its careers source is
+  still ensured from the stored URLs.
+- Otherwise the first posting of a company runs discovery, and later postings
+  of the same company reuse the result. A company is the one the lookup
+  resolves (by company key, then LinkedIn URL, then name) together with the
+  company hints the posting carries, so two companies on one board never share
+  a result.
+- A discovery that came back incomplete, for example because a page did not
+  load, is not final: later postings may try again, up to three discoveries per
+  company (and set of posting hints) per crawl. After that the crawl reuses
+  what it has, even if a later posting's own pages would have answered; the
+  next crawl tries again.
+- Once a posting has resolved a company and left it complete (both URLs
+  stored, its careers source ensured), later postings of the same company in
+  that crawl take the company id the crawl already has. They skip the stored
+  company lookup, the re-read inside the write fence and the careers-source
+  ensure, none of which had anything left to change. The same company means the
+  same company key, name and posting hints. A company that is not complete, or
+  one the lookup reached by LinkedIn URL or name under a different key, keeps
+  the full path for every posting. If the record is changed or removed from
+  outside the crawl, later postings in that crawl still use the id.
+- Nothing is remembered between crawls. The next crawl starts again, so a
+  company that stayed incomplete is retried then.
+
+The timing `counts` say how often each case happened in a crawl:
+`companyDiscoveries` (ran and fetched), `companyDiscoveriesReused`,
+`companyDiscoveriesSkipped` (the stored company already had both URLs) and
+`companyRecordsReused` (the posting took a complete company's id from earlier
+in the crawl). Dividing the `companyRecord` phase by the postings that reached
+it shows the effect.
+
+### Identity locks within one crawl
+
+Each posting is written while the crawl holds an advisory lock for every one of
+its identities. Advisory locks belong to a database session, so they are taken
+on a pinned connection, and releasing a pinned session destroys its
+connection. A session per posting therefore cost a new connection per posting,
+paid by whichever query ran first under the locks.
+
+A crawl on PostgreSQL now opens one lock session, on its first posting that
+needs locks, and takes and releases each posting's locks on it:
+
+- Only the lock statements run on that connection: the statement timeout that
+  bounds a lock wait, one `pg_advisory_lock` per identity, one
+  `pg_advisory_unlock` per identity, and the timeout reset. The posting's own
+  reads and writes use the pool as before.
+- A session is reused only while its lock state is known. If a lock statement
+  fails, an unlock fails, or an unlock does not report the lock released, the
+  session is discarded: destroying the connection drops every lock it held.
+  The posting's own result, or its own error, stands; the discard is counted
+  in `lockSessionsReplaced`. The next posting opens a fresh session.
+- A connection that was lost between postings is replaced before use when the
+  driver has seen the loss. When it has not, the first statement fails before
+  any lock is asked for, and the posting is tried once more on a fresh
+  session. A connection that hangs without an error is not detected here; the
+  crawl stalls until its caller's time limit.
+- The session is held between postings, not across a stall between them.
+  After `CRAWL_LOCK_SESSION_IDLE_MS` (five seconds) without a posting taking
+  its locks it is released, and the next posting that needs locks opens
+  another. A crawl stuck between postings, in a detail fetch or a run of
+  skipped postings, therefore keeps no connection, whether or not it ever
+  returns to its caller. A crawl stuck inside a posting's locked section
+  keeps the session and the locks, as it did before.
+- A crawl that ends drops the session at once: a normal end, an error, an
+  abort and a time limit it stops for.
+- A held session takes one pool connection while the crawl works on others.
+  Only as many crawls in one process hold a session as the pool can serve two
+  connections each (`crawlLockSessionCapacity`: two with the default pool of
+  five, none with a pool under three). A crawl beyond that takes a session
+  per posting, as before.
+- A dry run, SQLite, and an adapter without pinned sessions are unchanged.
+
+The timing counts `lockSessionsOpened` and `lockSessionsReplaced`, and the
+`lockSession` phase holds the time spent taking those sessions from the pool.
+A crawl whose postings follow each other within the idle allowance opens one;
+a slow board opens more, at most one per posting. Where the pool has no idle connection to
+hand over, that time is the cost of opening a connection.
+
+## Deployment monitor
+
+`apps/site/scripts/deployment-monitor.ts` reports aggregate crawl counts and
+exits non-zero when its status is `degraded`. It is degraded when any crawl is
+stale running, or when a crawl that started in the last 24 hours timed out
+(`timedOutRecent`). `timedOut` is the total of timed-out crawls kept for audit;
+it is informational and does not change the status, because recovering a
+backlog marks each stale crawl timed out and no later crawl can clear those
+rows.
+
+A timeout is dated by the crawl's start time, falling back to its finish time
+when no start was recorded. The watchdog stamps the finish time as it reaps, so
+a crawl recovered from an old backlog is not a new fault. Three writers set
+`timed_out`: the watchdog and operator parent recovery, for a crawl that was
+abandoned while running, and the crawler itself, for a crawl that was stopped
+at a time limit by its caller (the operator due-source run). The last is a
+fresh timeout and does degrade the monitor for 24 hours: a source whose board
+needs longer than the limit keeps reporting until it is given more time or
+crawled in parts. A crawl that fails for any other reason is `failed` and does
+not affect the monitor. The query reads only `status`, `started_at` and
+`finished_at`, the columns granted to the monitor role.

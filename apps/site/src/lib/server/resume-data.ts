@@ -41,6 +41,7 @@ import {
 import {
   isCanonicalEducationEntry,
   isCanonicalOtherRoleEntry,
+  roleAtCompanyKey,
 } from './resume-canonical-membership.js';
 import {
   LEGACY_RESUME_READ_PLAN,
@@ -685,8 +686,44 @@ export function assembleResumeSourceFromRecords(
     })
     .filter((position) => position.id && position.role && position.company);
 
+  // An experience and an other-experience entry are separate records with
+  // separate switches. When the owner switches an experience off, an entry for
+  // the same role at the same company would keep that role on the resume, so
+  // it is left out too, unless the role is also shown as a position.
+  const shownRoleKeys = new Set(
+    positions.map((position) =>
+      roleAtCompanyKey(position.role, position.company),
+    ),
+  );
+  const switchedOffRoleKeys = new Set(
+    records.experiences
+      .filter((record) => !booleanValue(record.useOnResume, true))
+      .map((record) => {
+        const experienceId = stringValue(record.id);
+        const companyJoin = [
+          ...(companiesByExperience.get(experienceId) ?? []),
+        ].sort(bySortOrder)[0];
+        const roleJoin = [...(rolesByExperience.get(experienceId) ?? [])].sort(
+          bySortOrder,
+        )[0];
+        return roleAtCompanyKey(
+          stringValue(roleJoin?.titleSnapshot) ||
+            stringValue(rolesById.get(stringValue(roleJoin?.roleId))?.label),
+          stringValue(companyJoin?.companyNameSnapshot) ||
+            stringValue(
+              companiesById.get(stringValue(companyJoin?.companyId))?.name,
+            ),
+        );
+      })
+      .filter((key) => key && !shownRoleKeys.has(key)),
+  );
+
   const other: OtherRole[] = records.otherRoles
     .filter((record) => booleanValue(record.useOnResume, true))
+    .filter(
+      (record) =>
+        !switchedOffRoleKeys.has(roleAtCompanyKey(record.role, record.company)),
+    )
     .sort(bySortOrder)
     .map((record) => ({
       role: stringValue(record.role),
@@ -843,8 +880,8 @@ async function listRecords(
   orderBy = 'updated_at ASC',
   subject?: WorkspaceSubject,
 ): Promise<ResumeRecord[]> {
-  const collection = await getCollection(className);
   const scopedSubject = privateReadSubject(subject);
+  const collection = await getCollection(className);
   const records = await collection.list({
     limit: 1000,
     orderBy,
@@ -950,24 +987,30 @@ export async function loadAdminResumeSource(
 
 /**
  * The published resume for the active default profile, or for one explicit
- * profile key. Callers selecting by key must validate it against
- * `listPublishedResumeProfiles()` first: an unknown key assembles nothing and
- * would otherwise fall through to the bundled legacy resume.
+ * profile key. A candidate-scoped read uses only database records. Anonymous
+ * reads in local and private mode can fall back to the bundled resume.
  */
 export async function loadPublishedResumeSource(
   selection?: ResumeProfileSelection,
+  subject?: WorkspaceSubject,
 ): Promise<ResumeSource> {
+  if (subject) {
+    return (
+      (await loadAdminResumeSource(selection, subject)) ??
+      emptyPublishedResumeSource()
+    );
+  }
   if (isSharedHosted()) return emptyPublishedResumeSource();
   return (await loadAdminResumeSource(selection)) ?? loadLegacyResumeSource();
 }
 
 /** The selectable candidate profiles, without contact facts. */
-export async function listPublishedResumeProfiles(): Promise<
-  ResumeProfileSummary[]
-> {
-  if (isSharedHosted()) return [];
+export async function listPublishedResumeProfiles(
+  subject?: WorkspaceSubject,
+): Promise<ResumeProfileSummary[]> {
+  if (isSharedHosted() && !subject) return [];
   return resumeProfileSummaries(
-    await listRecords('CandidateProfile', 'profileKey ASC'),
+    await listRecords('CandidateProfile', 'profileKey ASC', subject),
   );
 }
 

@@ -15,6 +15,7 @@ import {
   publicSearchPageSchema,
   publicSearchResultsSchema,
 } from '$lib/public-opportunity-contract.js';
+import { shownPayPeriod } from '../../pay-period.js';
 import {
   canonicalSkillSlug,
   SKILL_CANONICAL_ALIASES,
@@ -61,10 +62,17 @@ const listColumns = [
   'compensation_json',
   'countries_json',
 ].join(',');
+/** Which limit refused a request; named in the refusal log line only. */
+export type PublicCatalogLimit =
+  | 'location_lookup'
+  | 'request_guard'
+  | 'shared_budget';
+
 export class PublicSearchError extends Error {
   constructor(
     public status: number,
     message: string,
+    public limit?: PublicCatalogLimit,
   ) {
     super(message);
   }
@@ -155,7 +163,12 @@ export function projectPublicOpportunity(row: Row, detail = false) {
             currency: text(salary.currency),
             min: typeof salary.min === 'number' ? salary.min : null,
             max: typeof salary.max === 'number' ? salary.max : null,
-            period: text(salary.period),
+            // Every public page and public tool result reads pay from here.
+            period: shownPayPeriod({
+              max: typeof salary.max === 'number' ? salary.max : null,
+              min: typeof salary.min === 'number' ? salary.min : null,
+              period: text(salary.period),
+            }),
             equity: typeof salary.equity === 'boolean' ? salary.equity : null,
             source: 'posted',
           }
@@ -824,6 +837,7 @@ export async function consumePublicSearchBudget(cost = 1) {
     throw new PublicSearchError(
       429,
       'Public query budget exceeded. Retry in one minute.',
+      'shared_budget',
     );
   return remaining - 1;
 }

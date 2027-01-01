@@ -16,6 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { resolveLocalRuntimePaths } from '@happyvertical/smrt-app-runtime';
 import { chromium, request } from '@playwright/test';
 import { resolveApplicationStateRoot } from '../../../scripts/smrt-runtime-identity.mjs';
+import {
+  assertServerKeepsIdleConnections,
+  serverKeepAliveEnvironment,
+} from './server-keep-alive.js';
 import { startSourceCoverageProvider } from './source-coverage-provider.js';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -61,6 +65,7 @@ export default async function setup() {
     IOLAUS_E2E_FOREIGN_AUTH: join(root, 'foreign-auth.json'),
     HOST: '127.0.0.1',
     PORT: String(port),
+    ...serverKeepAliveEnvironment,
     ORIGIN: origin,
     TURBO_FORCE: 'true',
     CI: 'true',
@@ -161,14 +166,18 @@ export default async function setup() {
     while (Date.now() < deadline) {
       if (server.exitCode !== null || server.signalCode !== null)
         throw new Error(`E2E server exited; see ${logPath}`);
+      let response: Response | undefined;
       try {
-        const response = await fetch(origin, {
+        response = await fetch(origin, {
           redirect: 'manual',
           signal: AbortSignal.timeout(1_000),
         });
-        if (response.status < 500) return;
       } catch {
         /* Wait for the owned server to bind. */
+      }
+      if (response && response.status < 500) {
+        assertServerKeepsIdleConnections(response);
+        return;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }

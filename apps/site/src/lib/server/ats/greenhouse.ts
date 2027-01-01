@@ -14,6 +14,7 @@
 import type {
   AtsBuildPayloadInput,
   AtsFetchSchemaInput,
+  AtsFormOption,
   AtsFormQuestion,
   AtsFormSchema,
   AtsSubmissionPayload,
@@ -34,6 +35,30 @@ export function isGreenhouseFileQuestion(type: string): boolean {
 interface GreenhouseQuestionField {
   name?: unknown;
   type?: unknown;
+  /** Choices of a select field: `[{ value: 1, label: 'Yes' }]`. */
+  values?: unknown;
+}
+
+// A single-choice field's options, or undefined when it lists none.
+function fieldOptions(
+  fieldDef: GreenhouseQuestionField,
+): AtsFormOption[] | undefined {
+  if (
+    stringValue(fieldDef.type) !== 'multi_value_single_select' ||
+    !Array.isArray(fieldDef.values)
+  ) {
+    return undefined;
+  }
+  const options: AtsFormOption[] = [];
+  for (const entry of fieldDef.values as Record<string, unknown>[]) {
+    const label = stringValue(entry?.label);
+    const raw = entry?.value;
+    if (!label || (typeof raw !== 'string' && typeof raw !== 'number')) {
+      continue;
+    }
+    options.push({ label, value: String(raw) });
+  }
+  return options.length > 0 ? options : undefined;
 }
 
 interface GreenhouseQuestion {
@@ -111,11 +136,13 @@ function mapQuestions(detail: GreenhouseJobDetail): AtsFormQuestion[] {
     for (const fieldDef of question.fields ?? []) {
       const id = stringValue(fieldDef.name);
       if (!id) continue;
+      const options = fieldOptions(fieldDef);
       questions.push({
         id,
         label,
         required,
         type: stringValue(fieldDef.type) || 'input_text',
+        ...(options ? { options } : {}),
       });
     }
   }
@@ -203,6 +230,7 @@ function matchesUrl(schema: AtsFormSchema, applyUrl: string): boolean {
 
 export const greenhouseSubmitter: AtsSubmitter = {
   ats: 'greenhouse',
+  liveSubmission: false,
   supports(detectionType: string): boolean {
     return stringValue(detectionType).toLowerCase() === 'greenhouse';
   },

@@ -10,6 +10,7 @@ import type {
 import {
   isCanonicalEducationEntry,
   isCanonicalOtherRoleEntry,
+  roleAtCompanyKey,
 } from './resume-canonical-membership';
 
 type Row = Record<string, unknown>;
@@ -19,6 +20,8 @@ export interface CareerRecordPresentation {
   preview: string;
   inResume: boolean | null;
   manuallyExcluded?: boolean;
+  /** Hidden only because its experience or project is switched off. */
+  hiddenWithParent?: boolean;
   hiddenReason?: string;
   parentExperienceId?: string;
   parentProjectId?: string;
@@ -35,8 +38,19 @@ export interface CareerSkillExclusion {
 const text = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
 const identity = (row: Row, key: string) => text(row[key]) || text(row.id);
+/** The owner turned this record off; that is a known state, not a loading gap. */
+const hiddenByChoice = (row: Row | undefined) => row?.useOnResume === false;
+const HIDDEN_WITH_EXPERIENCE =
+  'Hidden because its experience is not shown on the resume.';
+const HIDDEN_WITH_SWITCHED_OFF_ROLE =
+  'Left out because the same role at this company is switched off under Experience. Show that experience, or change this entry, to bring it back.';
+const HIDDEN_WITH_PROJECT =
+  'Hidden because its project is not shown on the resume.';
 const short = (value: string) =>
   value.length > 160 ? `${value.slice(0, 157)}…` : value;
+
+/** Skill memberships are the admin `skills` resource. */
+export const CAREER_SKILL_MEMBERSHIP_HREF = '/admin/skills';
 
 /** Presentation only: canonical assembly and record ownership remain in their existing services. */
 export function buildCareerPresentation(
@@ -81,6 +95,12 @@ export function buildCareerPresentation(
       .map((item) => item.id)
       .filter(Boolean),
   );
+  const renderedOtherRoles = new Set(
+    source.experience.other.map((entry) =>
+      roleAtCompanyKey(entry.role, entry.company),
+    ),
+  );
+  const anyExperienceSwitchedOff = rows.experiences.some(hiddenByChoice);
   const categories = new Set(source.skills.groups.map((group) => group.id));
   const groups = new Set(source.skills.skillGroups.map((group) => group.id));
   const byId = (key: CareerSectionKey, id: unknown) =>
@@ -118,7 +138,7 @@ export function buildCareerPresentation(
       ? null
       : position
         ? true
-        : complete && (!role || !company)
+        : hiddenByChoice(row) || (complete && (!role || !company))
           ? false
           : null;
     metadata.set(`experiences:${row.id}`, {
@@ -145,25 +165,33 @@ export function buildCareerPresentation(
     const parentMeta = parent
       ? metadata.get(`experiences:${parent.id}`)
       : undefined;
+    const hiddenWithExperience =
+      hiddenByChoice(parent) && parentMeta?.inResume === false;
     const inResume = !unique('projects', 'projectKey', row)
       ? null
       : project
         ? true
-        : !complete || parentMeta?.inResume === null
-          ? null
-          : false;
+        : hiddenWithExperience || hiddenByChoice(row)
+          ? false
+          : !complete || parentMeta?.inResume === null
+            ? null
+            : false;
     metadata.set(`projects:${row.id}`, {
       title: text(row.name) || 'Untitled project',
       context: parentMeta?.title || 'No linked experience',
       preview: short(text(row.summary)),
       kind: 'Project',
       inResume,
+      hiddenWithParent:
+        (inResume === false && hiddenWithExperience) || undefined,
       parentExperienceId: parent ? text(parent.id) : undefined,
       hiddenReason:
         inResume === false
-          ? parent
-            ? 'This project is not rendered under its linked experience.'
-            : 'Link this project to an experience in detailed records.'
+          ? hiddenWithExperience
+            ? HIDDEN_WITH_EXPERIENCE
+            : parent
+              ? 'This project is not rendered under its linked experience.'
+              : 'Link this project to an experience in detailed records.'
           : inResume === null
             ? 'Canonical membership is unavailable for the loaded data.'
             : undefined,
@@ -190,13 +218,19 @@ export function buildCareerPresentation(
       const rendered = (key === 'achievements' ? achievements : duties).has(
         text(row.id),
       );
+      const hiddenWithExperience =
+        hiddenByChoice(experience) && parentMeta?.inResume === false;
+      const hiddenWithProject =
+        hiddenByChoice(project) && projectMeta?.inResume === false;
       const inResume = rendered
         ? true
-        : !complete ||
-            parentMeta?.inResume === null ||
-            projectMeta?.inResume === null
-          ? null
-          : false;
+        : hiddenWithExperience || hiddenWithProject
+          ? false
+          : !complete ||
+              parentMeta?.inResume === null ||
+              projectMeta?.inResume === null
+            ? null
+            : false;
       metadata.set(`${key}:${row.id}`, {
         title:
           text(row.title) ||
@@ -206,13 +240,20 @@ export function buildCareerPresentation(
         preview: short(text(row.body)),
         kind: key === 'achievements' ? 'Achievement' : 'Responsibility',
         inResume,
+        hiddenWithParent:
+          (inResume === false && (hiddenWithExperience || hiddenWithProject)) ||
+          undefined,
         parentExperienceId: experience ? text(experience.id) : undefined,
         parentProjectId: project ? text(project.id) : undefined,
         dutySectionTitle:
           key === 'duties' ? text(row.title) || undefined : undefined,
         hiddenReason:
           inResume === false
-            ? 'Not rendered at its current placement or relationship. Manage placement in detailed records.'
+            ? hiddenWithExperience
+              ? HIDDEN_WITH_EXPERIENCE
+              : hiddenWithProject
+                ? HIDDEN_WITH_PROJECT
+                : 'Not rendered at its current placement or relationship. Manage placement in detailed records.'
             : inResume === null
               ? 'Canonical membership is unavailable for the loaded data.'
               : undefined,
@@ -226,16 +267,38 @@ export function buildCareerPresentation(
       if (!presentation) {
         let inResume: boolean | null = true;
         let hiddenReason: string | undefined;
-        if (section.key === 'other')
-          inResume = isCanonicalOtherRoleEntry({
+        // The resume leaves out an entry for a role that is switched off as
+        // an experience. The entry's own switch is still on, so say why. The
+        // switch stays available: this section has no other place to hide an
+        // entry for good.
+        const roleKey =
+          section.key === 'other'
+            ? roleAtCompanyKey(row.role, row.company)
+            : '';
+        const hiddenWithSwitchedOffRole =
+          section.key === 'other' &&
+          complete &&
+          anyExperienceSwitchedOff &&
+          row.useOnResume !== false &&
+          Boolean(roleKey) &&
+          !renderedOtherRoles.has(roleKey) &&
+          isCanonicalOtherRoleEntry({
             role: text(row.role),
             company: text(row.company),
             period: text(row.period),
-          })
-            ? complete
-              ? true
-              : null
-            : false;
+          });
+        if (section.key === 'other')
+          inResume = hiddenWithSwitchedOffRole
+            ? false
+            : isCanonicalOtherRoleEntry({
+                  role: text(row.role),
+                  company: text(row.company),
+                  period: text(row.period),
+                })
+              ? complete
+                ? true
+                : null
+              : false;
         if (section.key === 'education')
           inResume = isCanonicalEducationEntry({
             title: text(row.title),
@@ -268,9 +331,11 @@ export function buildCareerPresentation(
           hiddenReason =
             section.key === 'education'
               ? 'Add a title and detail to render this education entry.'
-              : section.key === 'other'
-                ? 'Add a role, company and period to render this entry.'
-                : 'This entry is not rendered by the canonical resume. Manage its details below.';
+              : hiddenWithSwitchedOffRole
+                ? HIDDEN_WITH_SWITCHED_OFF_ROLE
+                : section.key === 'other'
+                  ? 'Add a role, company and period to render this entry.'
+                  : 'This entry is not rendered by the canonical resume. Manage its details below.';
         if (inResume === null)
           hiddenReason =
             'Canonical membership is unavailable for the loaded data.';
@@ -357,7 +422,7 @@ export function buildCareerPresentation(
       context:
         text(byId('skillCategories', member.categoryId)?.label) ||
         'Skill category',
-      href: '/admin/skill-category-members',
+      href: CAREER_SKILL_MEMBERSHIP_HREF,
     }));
   return { sections: enriched, skillExclusions, loadedComplete: complete };
 }

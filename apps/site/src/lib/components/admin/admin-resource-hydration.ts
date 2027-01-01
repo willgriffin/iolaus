@@ -17,6 +17,7 @@ import type {
   AdminResource,
   ReferenceOptionsByField,
 } from '$lib/admin/resources';
+import { openWorkTaskStatusFilter } from '$lib/objects/workflow';
 import {
   EMPTY_OPPORTUNITY_FILTER_OPTIONS,
   type OpportunityFilterOptions,
@@ -171,7 +172,10 @@ export async function readAdminResourceListPayload(
   const normalized: AdminResourceListPayload = {
     activeReviewFilter: value.activeReviewFilter ?? 'all',
     activeTaskOwnerFilter: value.activeTaskOwnerFilter ?? 'all',
-    activeTaskStatusFilter: value.activeTaskStatusFilter ?? 'all',
+    // The Tasks list starts on open work; other lists have no task filter.
+    activeTaskStatusFilter:
+      value.activeTaskStatusFilter ??
+      (value.resource?.slug === 'tasks' ? openWorkTaskStatusFilter : 'all'),
     candidateSkills: value.candidateSkills ?? [],
     comboOptions: value.comboOptions ?? {},
     opportunityFilterOptions:

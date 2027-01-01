@@ -38,6 +38,7 @@ describe('native setup recovery', () => {
   it('shows native recovery without returning the token or loading bootstrap state', async () => {
     vi.stubEnv('SMRT_DESKTOP_OWNER_LINK_SECRET', 'server-private-launch-proof');
     expect(await load(page('?token=private-bootstrap-token'))).toEqual({
+      appName: expect.any(String),
       desktop: true,
       available: false,
       token: '',
@@ -46,6 +47,7 @@ describe('native setup recovery', () => {
   });
   it('preserves browser bootstrap when no server desktop environment is present', async () => {
     expect(await load(page('?token=browser-token'))).toEqual({
+      appName: expect.any(String),
       desktop: false,
       available: true,
       token: 'browser-token',
@@ -62,6 +64,7 @@ describe('native setup recovery', () => {
     state.profile = 'self-hosted';
     vi.stubEnv('SMRT_DESKTOP_OWNER_LINK_SECRET', 'server-private-launch-proof');
     expect(await load(page())).toEqual({
+      appName: expect.any(String),
       desktop: false,
       available: false,
       token: '',

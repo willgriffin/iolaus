@@ -5,10 +5,14 @@ import '../src/lib/server/manifest-preload.js';
 import '../src/lib/server/smrt.js';
 import {
   crawlDueSource,
+  type DueSourceCrawlLogEntry,
+  dueSourceCrawlLogEntry,
+  dueSourceRunExitCode,
   selectDueSources,
 } from '../src/lib/server/due-source-crawl.js';
 import { crawlOpportunitySource } from '../src/lib/server/opportunity-source-crawler.js';
 import { getCollection } from '../src/lib/server/smrt.js';
+import { SOURCE_CRAWL_TIMEOUT_MS } from '../src/lib/server/source-schedules.js';
 
 const usage = `Usage: pnpm --filter @willgriffin/iolaus-site sources:crawl-due -- [--max N] [--budget-minutes M] [--dry-run]
 
@@ -66,7 +70,14 @@ const totals = {
   skippedForBudget: 0,
   timedOut: 0,
 };
-const PER_SOURCE_TIMEOUT_MS = 10 * 60_000;
+// One entry per crawl, in the order run: its outcome and where its time went.
+// Counts and durations only. A crawl cut off at the limit is included, which
+// is the case the totals above cannot describe.
+const crawls: DueSourceCrawlLogEntry[] = [];
+// One limit for every crawl. The stale-crawl watchdog and the deployment
+// monitor already treat a crawl older than this as abandoned, so a longer
+// limit here would have the watchdog time a crawl out while it still runs.
+const PER_SOURCE_TIMEOUT_MS = SOURCE_CRAWL_TIMEOUT_MS;
 for (const candidate of due) {
   if (dryRun) continue;
   if (Date.now() - started > budgetMs) {
@@ -75,10 +86,11 @@ for (const candidate of due) {
   }
   totals.attempted += 1;
   const result = await crawlDueSource(String(candidate.id), {
-    crawl: async (source, signal) => {
+    crawl: async (source, signal, timing) => {
       const summary = await crawlOpportunitySource(source as never, {
         includeGeneric: true,
         signal,
+        timing,
       });
       return {
         candidates: summary.candidates,
@@ -94,16 +106,24 @@ for (const candidate of due) {
   });
   totals.candidates += result.candidates;
   totals.created += result.created;
+  const entry = dueSourceCrawlLogEntry(result);
+  if (entry) crawls.push(entry);
   if (result.outcome === 'skipped') totals.skipped += 1;
   if (result.outcome === 'failed') totals.failed += 1;
   if (result.outcome === 'timed-out') {
     totals.timedOut += 1;
-    // A hung provider request cannot be cancelled from here: record it, report
-    // and exit so the Job ends instead of blocking every later tick.
-    console.log(JSON.stringify({ dryRun, ...totals }));
-    process.exit(1);
+    // A crawl that stopped when it was aborted holds nothing open (and has
+    // normally recorded itself as timed out), so the rest of the batch still
+    // runs. A hung
+    // provider request cannot be cancelled from here: report and exit so the
+    // Job ends instead of blocking every later tick.
+    if (!result.stopped) {
+      console.log(JSON.stringify({ dryRun, ...totals, crawls }));
+      process.exit(1);
+    }
   }
 }
-console.log(JSON.stringify({ dryRun, ...totals }));
-// A run in which every attempted crawl failed must not look healthy.
-process.exit(totals.attempted > 0 && totals.failed === totals.attempted ? 1 : 0);
+console.log(JSON.stringify({ dryRun, ...totals, crawls }));
+// A run with a timeout, or one in which every attempted crawl failed, must not
+// look healthy.
+process.exit(dueSourceRunExitCode(totals));

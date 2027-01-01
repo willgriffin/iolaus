@@ -19,6 +19,7 @@ import {
   getConfiguredUserAgent,
   getSafeOutboundHeaderValue,
 } from './app-config.js';
+import { hostedDatabasePoolMax } from './application-runtime.js';
 import { cancelStaleOpportunityIntelligenceTasks } from './application-workflow.js';
 import {
   ashbyApiCompensation,
@@ -60,6 +61,7 @@ import {
   persistCreatedSourceCrawlAttempt,
   prepareSourceCrawlAttempt,
   reconcileSourceCrawlAccounting,
+  recordSourceCrawlAttemptIntelligence,
   recordSourceCrawlAttemptPersistenceIntent,
   recordSourceCrawlAttemptTerminalIntent,
   recoverSourceCrawlAttempt,
@@ -67,6 +69,14 @@ import {
   type SourceCrawlTerminalOutcome,
 } from './source-crawl-accounting.js';
 import type { SourceCrawlWriteFence } from './source-crawl-operator.js';
+import { sourceCrawlTimeLimitReason } from './source-crawl-time-limit.js';
+import {
+  createSourceCrawlTimer,
+  type SourceCrawlAccountingStep,
+  type SourceCrawlTimer,
+  type SourceCrawlTimingSnapshot,
+  sourceCrawlTimingNote,
+} from './source-crawl-timing.js';
 import {
   completeSourceCrawl,
   failSourceCrawl,
@@ -109,6 +119,14 @@ interface SourceCrawlAccountingWriter {
     attemptKey: string;
     intent: 'created' | 'relisted' | 'reused';
     opportunityId: string;
+    /**
+     * The resolved posting, for a writer that stores its identities together
+     * with the intent (`preparesWithIntent`).
+     */
+    prepared?: {
+      candidate: OpportunitySourceCandidate;
+      detail: Extract<OpportunityDetailResult, { status: 'resolved' }>;
+    };
     sourceCrawlId: string;
   }) => Promise<MutableRecord | null>;
   recordTerminalIntent?: (input: {
@@ -127,6 +145,11 @@ interface SourceCrawlAccountingWriter {
     opportunityId: string;
     persist: (database: unknown) => Promise<MutableRecord>;
     postingUrl?: string;
+    /** As on `recordPersistenceIntent`. */
+    prepared?: {
+      candidate: OpportunitySourceCandidate;
+      detail: Extract<OpportunityDetailResult, { status: 'resolved' }>;
+    };
     rawJson?: string;
     sourceCrawlId: string;
     status: string;
@@ -136,28 +159,46 @@ interface SourceCrawlAccountingWriter {
     attemptKey: string;
     sourceCrawlId: string;
   }) => Promise<SourceCrawlTerminalOutcome | null>;
-  finalizeAttempt: (input: {
-    attemptKey: string;
-    canonicalUrl?: string;
-    companyName?: string;
-    contentFingerprint?: string;
-    contentVersion?: number;
-    externalId?: string;
-    opportunityId?: string;
-    outcome: SourceCrawlTerminalOutcome;
-    postingUrl?: string;
-    rawJson?: string;
-    reason?: string;
-    sourceCrawlId: string;
-    status: string;
-    title?: string;
-  }) => Promise<MutableRecord | null>;
+  finalizeAttempt: (
+    input: {
+      attemptKey: string;
+      canonicalUrl?: string;
+      companyName?: string;
+      contentFingerprint?: string;
+      contentVersion?: number;
+      externalId?: string;
+      opportunityId?: string;
+      outcome: SourceCrawlTerminalOutcome;
+      postingUrl?: string;
+      rawJson?: string;
+      reason?: string;
+      sourceCrawlId: string;
+      status: string;
+      title?: string;
+    },
+    /** `recount: false` leaves the crawl's counters for a later recount. */
+    options?: { recount?: boolean },
+  ) => Promise<MutableRecord | null>;
   reconcile: (
     sourceCrawlId: string,
     options?: { requireTerminal?: boolean },
   ) => Promise<SourceCrawlAccounting>;
   durable?: boolean;
+  /**
+   * True when `recordPersistenceIntent` stores the resolved identities in the
+   * same write. The crawl then calls `prepareAttempt` only before an in-crawl
+   * duplicate, the one path that ends without a persistence intent.
+   */
+  preparesWithIntent?: boolean;
 }
+
+/**
+ * How often a running crawl rebuilds its counters from its rows. Counting is a
+ * scan of every attempt of the crawl, so doing it on every posting grows with
+ * the board. What a running crawl shows may lag by this long; the end of the
+ * crawl and every failure path recount regardless.
+ */
+export const SOURCE_CRAWL_RECOUNT_INTERVAL_MS = 3_000;
 
 export class SourceCrawlOwnershipError extends Error {
   constructor(message: string) {
@@ -466,6 +507,10 @@ export interface CrawlOpportunitySourcesOptions {
   findActiveOpportunityIntelligenceJob?: OpportunityIntelligenceActiveJobFinder;
   includeGeneric?: boolean;
   intelligenceEnqueueCap?: number;
+  /** Clock for the recount interval; tests supply their own. */
+  accountingRecountClock?: () => number;
+  /** Overrides `SOURCE_CRAWL_RECOUNT_INTERVAL_MS`. */
+  accountingRecountIntervalMs?: number;
   jobId?: string;
   jobAttempt?: number;
   limit?: number;
@@ -476,6 +521,11 @@ export interface CrawlOpportunitySourcesOptions {
   sourceCrawlId?: string;
   sourceId?: string;
   spider?: SpiderAdapter;
+  /**
+   * Caller-owned timer the crawl fills as it goes. A caller that enforces a
+   * time limit reads it after the crawl was cut off, when no summary exists.
+   */
+  timing?: SourceCrawlTimer;
 }
 
 export interface CrawlOpportunitySourceSummary {
@@ -492,6 +542,8 @@ export interface CrawlOpportunitySourceSummary {
   skipped: number;
   sourceId: string;
   sourceName: string;
+  /** Where the crawl spent its time: counts and durations only. */
+  timing?: SourceCrawlTimingSnapshot;
 }
 
 export interface CrawlOpportunitySourcesSummary {
@@ -3680,22 +3732,43 @@ function freelancerResolvedDetail(
     .map((job) => stringValue(job.name))
     .filter(Boolean)
     .join(', ');
-  const compNotes = project.type ? `Project type: ${project.type}` : '';
+  const budgetMin = numberValue(project.budget?.minimum);
+  const budgetMax = numberValue(project.budget?.maximum);
+  const currency = stringValue(project.currency?.code);
+  const budgetText = [budgetMin, budgetMax]
+    .filter((value) => value !== null)
+    .join(' - ');
+  const compNotes = [
+    budgetText ? `Budget: ${budgetText}${currency ? ` ${currency}` : ''}` : '',
+    project.type ? `Project type: ${project.type}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  // A project budget is a price for the job, not a yearly salary: only an
+  // hourly project fills pay bounds (#434).
+  const hourly = stringValue(project.type).toLowerCase() === 'hourly';
   return {
     canonicalUrl: freelancerProjectUrl(project),
     compNotes,
-    currency: stringValue(project.currency?.code),
+    currency,
     descriptionRaw,
     employmentType: 'contract',
+    earlierPay: {
+      compNotes: project.type ? `Project type: ${project.type}` : '',
+      salaryMax: budgetMax,
+      salaryMin: budgetMin,
+    },
     externalId: stringValue(project.id),
+    ...(hourly && budgetMax !== null ? { hourlyMax: budgetMax } : {}),
+    ...(hourly && budgetMin !== null ? { hourlyMin: budgetMin } : {}),
     locationNotes: 'Remote',
     message: 'Loaded Freelancer project details from the public API.',
     postedAt: freelancerDateFromEpochSeconds(project.submitdate),
     provider: 'freelancer',
     qualifications: qualificationsFromDescription(descriptionRaw),
     requiredSkills: skills,
-    salaryMax: numberValue(project.budget?.maximum),
-    salaryMin: numberValue(project.budget?.minimum),
+    salaryMax: null,
+    salaryMin: null,
     status: 'resolved',
     title: displayTitle(project.title),
     workMode: 'remote',
@@ -6280,13 +6353,82 @@ async function ensureCareersSourceForCompany(
   return stringValue(source.id);
 }
 
+/**
+ * How many times one crawl may run discovery for the same company. A discovery
+ * that found both URLs is final and is never repeated. One that came back
+ * incomplete (a page that did not load, say) may be tried again from a later
+ * posting, up to this many times in all; after that the crawl reuses what it
+ * has, so one dead page is not fetched once per posting.
+ */
+const COMPANY_DISCOVERY_ATTEMPTS_PER_CRAWL = 3;
+
+interface CompanyDiscoveryMemoEntry {
+  attempts: number;
+  metadata: CompanyMetadata;
+}
+
+/**
+ * Company discoveries made during one crawl. It lives for that crawl only and
+ * is never persisted. Keys name one company as the lookup resolves it, so two
+ * companies on the same board cannot share an entry.
+ */
+type CompanyDiscoveryMemo = Map<string, CompanyDiscoveryMemoEntry>;
+
+/**
+ * What one crawl remembers about the companies it has met. It lives for that
+ * crawl only and is never persisted.
+ *
+ * `records` holds the id of each company this crawl has already resolved and
+ * found complete: both URLs stored and its careers source ensured. A later
+ * posting that names the same company the same way takes the id from here and
+ * skips the lookups and the write fence, which had nothing left to change.
+ * Only a record stored under the posting's own company key is remembered.
+ * Keys carry the company's key, its name and the hints the posting gives, so
+ * two companies cannot share an entry and a posting that describes a company
+ * differently takes the full path.
+ */
+interface CompanyCrawlMemo {
+  discoveries: CompanyDiscoveryMemo;
+  records: Map<string, string>;
+}
+
+function createCompanyCrawlMemo(): CompanyCrawlMemo {
+  return { discoveries: new Map(), records: new Map() };
+}
+
+function companyMetadataIsComplete(metadata: {
+  careersUrl?: unknown;
+  websiteUrl?: unknown;
+}): boolean {
+  return Boolean(
+    stringValue(metadata.websiteUrl) && stringValue(metadata.careersUrl),
+  );
+}
+
+/** The stored company a candidate resolves to: by key, LinkedIn URL, then name. */
+async function findStoredCompany(
+  companies: ListableCollection,
+  identity: { companyKey: string; linkedinUrl: string; name: string },
+): Promise<MutableRecord | null> {
+  return (
+    (await firstRecordBy(companies, { companyKey: identity.companyKey })) ||
+    (identity.linkedinUrl
+      ? await firstRecordBy(companies, { linkedinUrl: identity.linkedinUrl })
+      : null) ||
+    (await firstRecordBy(companies, { name: identity.name }))
+  );
+}
+
 async function ensureCompanyForCandidate(
   candidate: OpportunitySourceCandidate,
   fetchImpl: FetchLike,
   dryRun?: boolean,
   parentSourceId = '',
   writeFence: SourceCrawlWriteFence = async (work) => await work(),
+  timer: SourceCrawlTimer = createSourceCrawlTimer(),
+  memo: CompanyCrawlMemo = createCompanyCrawlMemo(),
 ): Promise<string> {
+  const { discoveries } = memo;
   if (dryRun) return '';
   const companyName = displayTitle(candidate.companyName);
   if (!companyName) return '';
@@ -6306,59 +6448,153 @@ async function ensureCompanyForCandidate(
     return '';
   }
 
-  const metadata = await discoverCompanyMetadataForCandidate(
-    candidate,
-    fetchImpl,
-  );
   const companyKey = companyKeyFromName(companyName);
   if (!companyKey) return '';
+  const linkedinUrl = normalizeLinkedInCompanyUrl(candidate.companyLinkedinUrl);
+  const identity = { companyKey, linkedinUrl, name: companyName };
+  // Company hints the posting itself carries. They are part of the memo keys,
+  // so postings that describe a company differently never share a result.
+  const hints = [
+    linkedinUrl,
+    normalizeHttpUrl(candidate.companyWebsiteUrl),
+    normalizeHttpUrl(candidate.companyCareersUrl),
+  ].join('\n');
+  // The lookup below tries the company key first. An entry is only made for
+  // a record found under this key (see below), so the same identity and hints
+  // resolve to that record for the rest of the crawl.
+  const recordKey = `${companyKey}\n${companyName}\n${hints}`;
+  const resolvedId = memo.records.get(recordKey);
+  if (resolvedId) {
+    timer.count('companyRecordsReused');
+    return resolvedId;
+  }
 
-  return await writeFence(async () => {
-    const companies = await getCollection('Company');
-    const existing =
-      (await firstRecordBy(companies, { companyKey })) ||
-      (metadata.linkedinUrl
-        ? await firstRecordBy(companies, { linkedinUrl: metadata.linkedinUrl })
-        : null) ||
-      (await firstRecordBy(companies, { name: companyName }));
-
-    if (existing) {
-      let changed = false;
-      for (const [key, value] of [
-        ['careersUrl', metadata.careersUrl],
-        ['linkedinUrl', metadata.linkedinUrl],
-        ['websiteUrl', metadata.websiteUrl],
-      ] as const) {
-        if (value && !stringValue(existing[key])) {
-          existing[key] = value;
-          changed = true;
-        }
-      }
-      if (changed) await existing.save();
-      await ensureCareersSourceForCompany(
-        {
-          ...metadata,
-          careersUrl: stringValue(existing.careersUrl) || metadata.careersUrl,
-          websiteUrl: stringValue(existing.websiteUrl) || metadata.websiteUrl,
-        },
-        parentSourceId,
-      );
-      return stringValue(existing.id);
-    }
-
-    const company = (await companies.create({
-      careersUrl: metadata.careersUrl,
-      companyKey,
-      linkedinUrl: metadata.linkedinUrl,
+  // Discovery fetches public pages, and on a company board every posting has
+  // the same company. Look the company up first: a read that needs no fetch.
+  const stored = await timer.time(
+    'companyRecord',
+    async () =>
+      await findStoredCompany(await getCollection('Company'), identity),
+  );
+  const memoKey = (companyId: string) =>
+    `${companyId ? `id:${companyId}` : `key:${companyKey}`}\n${hints}`;
+  let memoEntry: CompanyDiscoveryMemoEntry | undefined;
+  let metadata: CompanyMetadata;
+  if (
+    stored &&
+    companyMetadataIsComplete({
+      careersUrl: stored.careersUrl,
+      websiteUrl: stored.websiteUrl,
+    })
+  ) {
+    // Nothing left for discovery to find. The LinkedIn URL comes from the
+    // posting, and the careers source is still ensured below from the stored
+    // URLs, exactly as before.
+    timer.count('companyDiscoveriesSkipped');
+    metadata = {
+      careersUrl: stringValue(stored.careersUrl),
+      linkedinUrl,
       name: companyName,
-      researchStatus:
-        metadata.careersUrl || metadata.websiteUrl ? 'partial' : 'needed',
-      websiteUrl: metadata.websiteUrl,
-    })) as unknown as MutableRecord;
-    await company.save();
-    await ensureCareersSourceForCompany(metadata, parentSourceId);
-    return stringValue(company.id);
-  });
+      websiteUrl: stringValue(stored.websiteUrl),
+    };
+  } else {
+    const key = memoKey(stringValue(stored?.id));
+    memoEntry = discoveries.get(key);
+    if (
+      memoEntry &&
+      (companyMetadataIsComplete(memoEntry.metadata) ||
+        memoEntry.attempts >= COMPANY_DISCOVERY_ATTEMPTS_PER_CRAWL)
+    ) {
+      timer.count('companyDiscoveriesReused');
+    } else {
+      timer.count('companyDiscoveries');
+      const found = await timer.time(
+        'companyDiscovery',
+        async () =>
+          await discoverCompanyMetadataForCandidate(candidate, fetchImpl),
+      );
+      // An incomplete result is kept but not final: a later posting may add
+      // what this one's pages did not give.
+      memoEntry = {
+        attempts: (memoEntry?.attempts ?? 0) + 1,
+        metadata: {
+          careersUrl: found.careersUrl || memoEntry?.metadata.careersUrl || '',
+          linkedinUrl: found.linkedinUrl,
+          name: found.name,
+          websiteUrl: found.websiteUrl || memoEntry?.metadata.websiteUrl || '',
+        },
+      };
+      discoveries.set(key, memoEntry);
+    }
+    metadata = memoEntry.metadata;
+  }
+
+  // Set inside the fence once the record has both URLs and its careers source
+  // has been ensured.
+  let recordIsComplete = false;
+  const companyId = await timer.time('companyRecord', async () =>
+    writeFence(async () => {
+      const companies = await getCollection('Company');
+      // Read again inside the fence: the record this write acts on is the one
+      // that exists now, not the one seen before the fetches.
+      const existing = await findStoredCompany(companies, identity);
+
+      if (existing) {
+        let changed = false;
+        for (const [key, value] of [
+          ['careersUrl', metadata.careersUrl],
+          ['linkedinUrl', metadata.linkedinUrl],
+          ['websiteUrl', metadata.websiteUrl],
+        ] as const) {
+          if (value && !stringValue(existing[key])) {
+            existing[key] = value;
+            changed = true;
+          }
+        }
+        if (changed) await existing.save();
+        await ensureCareersSourceForCompany(
+          {
+            ...metadata,
+            careersUrl: stringValue(existing.careersUrl) || metadata.careersUrl,
+            websiteUrl: stringValue(existing.websiteUrl) || metadata.websiteUrl,
+          },
+          parentSourceId,
+        );
+        // A record reached through the LinkedIn or name fallback is not
+        // remembered: a record with this key could still appear later in the
+        // crawl and would then be the one the lookup returns.
+        recordIsComplete =
+          stringValue(existing.companyKey) === companyKey &&
+          companyMetadataIsComplete({
+            careersUrl: existing.careersUrl,
+            websiteUrl: existing.websiteUrl,
+          });
+        return stringValue(existing.id);
+      }
+
+      const company = (await companies.create({
+        careersUrl: metadata.careersUrl,
+        companyKey,
+        linkedinUrl: metadata.linkedinUrl,
+        name: companyName,
+        researchStatus:
+          metadata.careersUrl || metadata.websiteUrl ? 'partial' : 'needed',
+        websiteUrl: metadata.websiteUrl,
+      })) as unknown as MutableRecord;
+      await company.save();
+      await ensureCareersSourceForCompany(metadata, parentSourceId);
+      recordIsComplete = companyMetadataIsComplete(metadata);
+      return stringValue(company.id);
+    }),
+  );
+  // A company created by this posting has an id from now on, which is how the
+  // next posting will find it. Keep the same entry under that id, so the
+  // attempts made so far still count.
+  if (memoEntry && companyId) discoveries.set(memoKey(companyId), memoEntry);
+  // Nothing is left for a later posting of this company to change. An
+  // incomplete record is not remembered and keeps the full path.
+  if (recordIsComplete && companyId) memo.records.set(recordKey, companyId);
+  return companyId;
 }
 
 async function findExistingOpportunity(
@@ -6523,30 +6759,132 @@ async function finalizeSourceCrawlItem(
   }
 }
 
+/**
+ * The accounting database, with every transaction it runs added to the crawl's
+ * timing under the step the writer is in. A crawl processes one posting at a
+ * time, so one current step is enough to tell them apart.
+ */
+function timedAccountingDatabase<Database extends object>(
+  database: Database,
+  timer: SourceCrawlTimer,
+  currentStep: () => SourceCrawlAccountingStep,
+): Database {
+  const transact = (database as { transaction?: unknown })
+    .transaction as unknown as (
+    work: (transaction: MutableRecord) => Promise<unknown>,
+  ) => Promise<unknown>;
+  const timedTransaction = async (
+    work: (transaction: MutableRecord) => Promise<unknown>,
+  ) => {
+    const step = currentStep();
+    const began = performance.now();
+    let statementMs = 0;
+    let statements = 0;
+    try {
+      return await transact.call(database, async (transaction) => {
+        const timedSession = new Proxy(transaction, {
+          get(target, property, receiver) {
+            const value = Reflect.get(target, property, receiver);
+            if (typeof value !== 'function') return value;
+            if (property !== 'query') return value.bind(target);
+            return async (...args: unknown[]) => {
+              const statementBegan = performance.now();
+              try {
+                return await value.apply(target, args);
+              } finally {
+                statements += 1;
+                statementMs += performance.now() - statementBegan;
+              }
+            };
+          },
+        });
+        return await work(timedSession);
+      });
+    } finally {
+      timer.recordAccounting(step, {
+        ms: performance.now() - began,
+        statementMs,
+        statements,
+      });
+    }
+  };
+  return new Proxy(database, {
+    get(target, property, receiver) {
+      if (property === 'transaction') return timedTransaction;
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** The resolved identities an attempt stores before an Opportunity write. */
+function sourceCrawlAttemptPreparedIdentities(
+  candidate: OpportunitySourceCandidate,
+  detail: Extract<OpportunityDetailResult, { status: 'resolved' }>,
+) {
+  return {
+    canonicalUrl: stringValue(detail.canonicalUrl || candidate.canonicalUrl),
+    companyName: stringValue(candidate.companyName),
+    externalId: stringValue(detail.externalId || candidate.externalId),
+    postingUrl: stringValue(candidate.discoveredUrl || candidate.postingUrl),
+    rawJson: sourceCrawlAttemptRawJson(candidate, detail),
+    title: candidate.title,
+  };
+}
+
 async function getSourceCrawlAccountingWriter(
   dryRun?: boolean,
+  timer: SourceCrawlTimer = createSourceCrawlTimer(),
 ): Promise<SourceCrawlAccountingWriter> {
-  const database = dryRun ? null : await resolveDatabase(getDbConfig());
-  if (database?.query && typeof database.transaction === 'function') {
+  const resolved = dryRun ? null : await resolveDatabase(getDbConfig());
+  if (resolved?.query && typeof resolved.transaction === 'function') {
+    let step: SourceCrawlAccountingStep = 'create';
+    const database = timedAccountingDatabase(resolved, timer, () => step);
+    const during = async <T>(
+      next: SourceCrawlAccountingStep,
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      step = next;
+      return await work();
+    };
     return {
       createAttempt: async ({ attemptKey, candidate, sourceCrawlId }) =>
-        (await createSourceCrawlAttempt(database, {
-          attemptKey,
-          canonicalUrl: stringValue(candidate.canonicalUrl),
-          companyName: stringValue(candidate.companyName),
-          externalId: stringValue(candidate.externalId),
-          postingUrl: stringValue(
-            candidate.discoveredUrl || candidate.postingUrl,
-          ),
-          rawJson: safeJson(candidate.rawJson),
-          sourceCrawlId,
-          title: candidate.title,
-        })) as unknown as MutableRecord,
-      finalizeAttempt: async (input) => {
-        const record = await finalizeSourceCrawlAttempt(database, input);
-        return (await (
-          await getCollection('SourceCrawlItem')
-        ).get(record.id)) as unknown as MutableRecord | null;
+        (await during('create', () =>
+          createSourceCrawlAttempt(database, {
+            attemptKey,
+            canonicalUrl: stringValue(candidate.canonicalUrl),
+            companyName: stringValue(candidate.companyName),
+            externalId: stringValue(candidate.externalId),
+            postingUrl: stringValue(
+              candidate.discoveredUrl || candidate.postingUrl,
+            ),
+            rawJson: safeJson(candidate.rawJson),
+            sourceCrawlId,
+            title: candidate.title,
+          }),
+        )) as unknown as MutableRecord,
+      finalizeAttempt: async (input, options) => {
+        const record = await during(
+          options?.recount === false ? 'finalize' : 'finalizeRecount',
+          () => finalizeSourceCrawlAttempt(database, input, options),
+        );
+        // The follow-up only records what it decided about intelligence. The
+        // terminal write already returned the row, so the attempt is not read
+        // again: this stands in for it and writes those two columns by id.
+        const item: MutableRecord = {
+          ...record,
+          intelligenceEnqueueStatus: '',
+          intelligenceJobId: '',
+          save: async () =>
+            await recordSourceCrawlAttemptIntelligence(resolved, {
+              id: record.id,
+              intelligenceEnqueueStatus: stringValue(
+                item.intelligenceEnqueueStatus,
+              ),
+              intelligenceJobId: stringValue(item.intelligenceJobId),
+            }),
+        };
+        return item;
       },
       prepareAttempt: async ({
         attemptKey,
@@ -6554,43 +6892,57 @@ async function getSourceCrawlAccountingWriter(
         detail,
         sourceCrawlId,
       }) =>
-        (await prepareSourceCrawlAttempt(database, {
-          attemptKey,
-          canonicalUrl: stringValue(
-            detail.canonicalUrl || candidate.canonicalUrl,
-          ),
-          companyName: stringValue(candidate.companyName),
-          externalId: stringValue(detail.externalId || candidate.externalId),
-          postingUrl: stringValue(
-            candidate.discoveredUrl || candidate.postingUrl,
-          ),
-          rawJson: sourceCrawlAttemptRawJson(candidate, detail),
-          sourceCrawlId,
-          title: candidate.title,
-        })) as unknown as MutableRecord,
-      persistCreatedOpportunity: async ({ persist, ...input }) =>
+        (await during('prepare', () =>
+          prepareSourceCrawlAttempt(database, {
+            attemptKey,
+            ...sourceCrawlAttemptPreparedIdentities(candidate, detail),
+            sourceCrawlId,
+          }),
+        )) as unknown as MutableRecord,
+      persistCreatedOpportunity: async ({ persist, prepared, ...input }) =>
         (
-          await persistCreatedSourceCrawlAttempt(
-            database,
-            input,
-            async (transaction) => await persist(transaction),
+          await during('created', () =>
+            persistCreatedSourceCrawlAttempt(
+              database,
+              {
+                ...input,
+                prepared: prepared
+                  ? sourceCrawlAttemptPreparedIdentities(
+                      prepared.candidate,
+                      prepared.detail,
+                    )
+                  : undefined,
+              },
+              async (transaction) => await persist(transaction),
+            ),
           )
         ).value,
-      recordPersistenceIntent: async (input) =>
-        (await recordSourceCrawlAttemptPersistenceIntent(
-          database,
-          input,
+      recordPersistenceIntent: async ({ prepared, ...input }) =>
+        (await during('intent', () =>
+          recordSourceCrawlAttemptPersistenceIntent(database, {
+            ...input,
+            prepared: prepared
+              ? sourceCrawlAttemptPreparedIdentities(
+                  prepared.candidate,
+                  prepared.detail,
+                )
+              : undefined,
+          }),
         )) as unknown as MutableRecord,
       recordTerminalIntent: async (input) =>
-        (await recordSourceCrawlAttemptTerminalIntent(
-          database,
-          input,
+        (await during('terminalIntent', () =>
+          recordSourceCrawlAttemptTerminalIntent(database, input),
         )) as unknown as MutableRecord,
       recoverAttempt: async (input) =>
-        await recoverSourceCrawlAttempt(database, input),
+        await during('recover', () =>
+          recoverSourceCrawlAttempt(database, input),
+        ),
       reconcile: async (sourceCrawlId, options) =>
-        await reconcileSourceCrawlAccounting(database, sourceCrawlId, options),
+        await during('reconcile', () =>
+          reconcileSourceCrawlAccounting(database, sourceCrawlId, options),
+        ),
       durable: true,
+      preparesWithIntent: true,
     };
   }
 
@@ -6749,6 +7101,36 @@ export function sourceContentForCandidate(
     const value = stringValue(selected.value);
     return value ? knownEnumValue(value) || 'unknown' : '';
   };
+  // A row stored before #434 keeps a budget or an unlabelled amount in its
+  // yearly bounds. When the posting itself has not changed, that row keeps
+  // exactly what it holds, so reading the same posting again is not a change
+  // of content. Only postings stored from now on follow the new rule; a row
+  // whose amount or notes did change is rewritten under it.
+  const earlier = detail.earlierPay;
+  const sameAmount = (a: unknown, b: unknown) =>
+    (numberValue(a) ?? null) === (numberValue(b) ?? null);
+  const keepsEarlierPay =
+    Boolean(earlier) &&
+    (numberValue(existing.salaryMin) !== null ||
+      numberValue(existing.salaryMax) !== null) &&
+    sameAmount(existing.salaryMin, earlier?.salaryMin) &&
+    sameAmount(existing.salaryMax, earlier?.salaryMax) &&
+    stringValue(existing.compNotes).trim() ===
+      stringValue(earlier?.compNotes).trim();
+  if (keepsEarlierPay) {
+    return {
+      ...sourceContentForCandidate(
+        candidate,
+        { ...detail, earlierPay: undefined },
+        existing,
+      ),
+      compNotes: existing.compNotes,
+      hourlyMax: existing.hourlyMax ?? null,
+      hourlyMin: existing.hourlyMin ?? null,
+      salaryMax: existing.salaryMax ?? null,
+      salaryMin: existing.salaryMin ?? null,
+    };
+  }
   return {
     canonicalUrl: detail.canonicalUrl,
     compNotes: text('compNotes'),
@@ -7159,6 +7541,7 @@ async function withOpportunityIdentityLocks<T>(
   sourceId: string,
   dryRun: boolean | undefined,
   work: () => Promise<T>,
+  crawlLocks?: CrawlIdentityLocks,
 ): Promise<T> {
   if (dryRun) return await work();
   const lockKeys = opportunityIdentityLockKeys(candidate, sourceId, detail);
@@ -7174,8 +7557,253 @@ async function withOpportunityIdentityLocks<T>(
   const database = await resolveDatabase(getDbConfig());
   if (typeof database.acquireSession !== 'function') return await work();
 
+  if (crawlLocks) return await crawlLocks.run(lockKeys, work);
   const session = await database.acquireSession();
   return await withOpportunityIdentityKeyLocks(session, lockKeys, work);
+}
+
+interface PinnedLockSession {
+  isActive?: () => boolean;
+  query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+  release: () => Promise<void>;
+}
+
+/**
+ * Lock sessions that crawls in this process are holding open. A held session
+ * keeps one pool connection while the crawl works on others, so only as many
+ * crawls hold one as the pool can serve two connections each.
+ */
+let heldCrawlLockSessions = 0;
+
+export function crawlLockSessionCapacity(
+  poolMax: number = hostedDatabasePoolMax(),
+): number {
+  return Math.max(0, Math.floor((poolMax - 1) / 2));
+}
+
+/**
+ * How long a crawl keeps its lock session without using it. The time between
+ * two postings' locked sections is the next posting's listing-side work: its
+ * detail fetch, its accounting, and any postings skipped on the way. A crawl
+ * that goes this long without locking gives the connection back until it
+ * next needs one, so a slow board costs at most a connection per posting, as
+ * before.
+ */
+export const CRAWL_LOCK_SESSION_IDLE_MS = 5_000;
+
+export interface CrawlIdentityLocks {
+  /**
+   * Run `work` while holding every key's identity lock. One call at a time:
+   * a crawl processes its postings in sequence.
+   */
+  run<T>(lockKeys: string[], work: () => Promise<T>): Promise<T>;
+  /** Drop the crawl's lock connection. Safe to call more than once. */
+  close(): Promise<void>;
+}
+
+/**
+ * The identity locks of one crawl, taken on one pinned connection.
+ *
+ * Releasing a pinned session destroys its connection, so a session per
+ * posting costs a new connection per posting. The crawl keeps one session and
+ * takes and releases each posting's locks on it.
+ *
+ * The session is only reused while its lock state is known. If a lock
+ * statement fails, or an unlock does not report the lock released, the session
+ * is discarded: destroying the connection drops every lock it held. The next
+ * posting opens a fresh one.
+ *
+ * The session is held between postings, not across a stall: after
+ * `idleMs` without a posting it is released, so a crawl stuck in a fetch, or
+ * one that never returns, keeps neither a connection nor a slot.
+ */
+export function createCrawlIdentityLocks(options: {
+  acquire: () => Promise<PinnedLockSession>;
+  capacity?: number;
+  idleMs?: number;
+  statementTimeoutMs?: number;
+  timer?: SourceCrawlTimer;
+}): CrawlIdentityLocks {
+  const capacity = options.capacity ?? crawlLockSessionCapacity();
+  const idleMs = options.idleMs ?? CRAWL_LOCK_SESSION_IDLE_MS;
+  let held: PinnedLockSession | null = null;
+  let closed = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+
+  const open = async () => {
+    const acquire = async () => await options.acquire();
+    const session = options.timer
+      ? await options.timer.time('lockSession', acquire)
+      : await acquire();
+    options.timer?.count('lockSessionsOpened');
+    return session;
+  };
+  const stopIdleTimer = () => {
+    if (idle) clearTimeout(idle);
+    idle = undefined;
+  };
+  const release = async () => {
+    stopIdleTimer();
+    const session = held;
+    if (!session) return;
+    held = null;
+    heldCrawlLockSessions -= 1;
+    try {
+      await session.release();
+    } catch {
+      // The connection is being destroyed; the server drops its locks when
+      // the backend ends.
+    }
+  };
+  /** Drop a session whose lock state is not known, and say so in the timing. */
+  const discard = async () => {
+    if (held) options.timer?.count('lockSessionsReplaced');
+    await release();
+  };
+  const hold = async () => {
+    // Count the slot before the first await so two crawls starting together
+    // cannot both take the last one.
+    heldCrawlLockSessions += 1;
+    try {
+      held = await open();
+    } catch (error) {
+      heldCrawlLockSessions -= 1;
+      throw error;
+    }
+    return held;
+  };
+
+  const lockAndRun = async <T>(
+    session: PinnedLockSession,
+    lockKeys: string[],
+    work: () => Promise<T>,
+    // Set once any lock is held: from then on the posting cannot be retried
+    // on another session.
+    progress: { locked: boolean },
+  ): Promise<T> => {
+    let certain = true;
+    const statement = async (sql: string, parameters?: unknown[]) => {
+      try {
+        // The adapter spreads its arguments into bind values, so a
+        // statement without parameters must be sent without the argument.
+        return parameters
+          ? await session.query(sql, parameters)
+          : await session.query(sql);
+      } catch (error) {
+        certain = false;
+        throw error;
+      }
+    };
+    const acquired: string[] = [];
+    try {
+      await statement("SELECT set_config('statement_timeout', ?, false)", [
+        String(options.statementTimeoutMs ?? 30000),
+      ]);
+      for (const lockKey of [...new Set(lockKeys)].sort()) {
+        progress.locked = true;
+        await statement('SELECT pg_advisory_lock(hashtextextended(?, 0))', [
+          lockKey,
+        ]);
+        acquired.push(lockKey);
+      }
+      progress.locked = true;
+      return await work();
+    } finally {
+      try {
+        for (const lockKey of acquired.reverse()) {
+          const released = await statement(
+            'SELECT pg_advisory_unlock(hashtextextended(?, 0)) AS released',
+            [lockKey],
+          );
+          if (firstRow(released)?.released !== true) certain = false;
+        }
+        await statement("SELECT set_config('statement_timeout', '0', false)");
+      } catch {
+        certain = false;
+      }
+      // Never keep a session whose locks cannot be stated. Destroying the
+      // connection releases whatever it still holds. The posting's own
+      // result, or its own error, stands.
+      if (!certain) await discard();
+    }
+  };
+
+  return {
+    async run(lockKeys, work) {
+      stopIdleTimer();
+      try {
+        if (held && held.isActive?.() === false) await discard();
+        let reused = held !== null;
+        // No room to keep a connection for the crawl: one session per
+        // posting, released when the posting is done.
+        const perPosting = async () =>
+          await withOpportunityIdentityKeyLocks(await open(), lockKeys, work, {
+            statementTimeoutMs: options.statementTimeoutMs,
+          });
+        const noSlot = () => closed || heldCrawlLockSessions >= capacity;
+        if (!held) {
+          if (noSlot()) return await perPosting();
+          await hold();
+        }
+        for (;;) {
+          const session = held;
+          if (!session) throw new Error('The crawl has no lock session.');
+          const progress = { locked: false };
+          try {
+            return await lockAndRun(session, lockKeys, work, progress);
+          } catch (error) {
+            // A session kept from an earlier posting can have died unseen.
+            // If it failed before any lock was asked for, nothing is held and
+            // nothing ran: take a fresh session and try once more.
+            if (!reused || progress.locked || held !== null) throw error;
+            reused = false;
+            // Another crawl may have taken the slot meanwhile.
+            if (noSlot()) return await perPosting();
+            await hold();
+          }
+        }
+      } finally {
+        // Armed only once the posting is done and cleared when the next one
+        // starts, so it cannot fire under a posting that holds its locks.
+        if (held && !closed) {
+          idle = setTimeout(() => {
+            idle = undefined;
+            void release();
+          }, idleMs);
+          idle.unref?.();
+        }
+      }
+    },
+    async close() {
+      closed = true;
+      await release();
+    },
+  };
+}
+
+function firstRow(result: unknown): Record<string, unknown> | undefined {
+  const rows = Array.isArray(result)
+    ? result
+    : (result as { rows?: unknown[] } | null | undefined)?.rows;
+  const [row] = Array.isArray(rows) ? rows : [];
+  return row && typeof row === 'object'
+    ? (row as Record<string, unknown>)
+    : undefined;
+}
+
+/** The identity locks a crawl uses, or none where today's path applies. */
+async function crawlIdentityLocksFor(
+  dryRun: boolean | undefined,
+  timer: SourceCrawlTimer,
+): Promise<CrawlIdentityLocks | undefined> {
+  if (dryRun || getDbConfig().type === 'sqlite') return undefined;
+  const database = await resolveDatabase(getDbConfig());
+  const acquireSession = database.acquireSession;
+  if (typeof acquireSession !== 'function') return undefined;
+  return createCrawlIdentityLocks({
+    acquire: async () => await acquireSession.call(database),
+    timer,
+  });
 }
 
 /** Execute work while holding every supplied identity lock in sorted order. */
@@ -7241,6 +7869,8 @@ interface CreateOrUpdateOpportunityOptions {
     opportunityId: string,
   ) => Promise<void>;
   sourceId: string;
+  timer: SourceCrawlTimer;
+  companyMemo: CompanyCrawlMemo;
 }
 
 async function createOrUpdateOpportunity(
@@ -7252,9 +7882,14 @@ async function createOrUpdateOpportunity(
     options.dryRun,
     options.sourceId,
     options.writeFence,
+    options.timer,
+    options.companyMemo,
   );
   const persist = async () =>
-    await persistSourceOpportunity(options, companyId);
+    await options.timer.time(
+      'opportunityWrite',
+      async () => await persistSourceOpportunity(options, companyId),
+    );
   return options.writeFence
     ? await options.writeFence(persist)
     : await persist();
@@ -7264,10 +7899,14 @@ async function persistSourceOpportunity(
   options: CreateOrUpdateOpportunityOptions,
   companyId: string,
 ) {
-  let existing = await findExistingOpportunity(
-    options.candidate,
-    options.sourceId,
-    options.detail,
+  let existing = await options.timer.time(
+    'identityLookup',
+    async () =>
+      await findExistingOpportunity(
+        options.candidate,
+        options.sourceId,
+        options.detail,
+      ),
   );
   if (existing) {
     await options.recordPersistenceIntent(false, stringValue(existing.id));
@@ -7428,8 +8067,11 @@ async function persistSourceOpportunity(
       const { enqueueOpportunityAnalysis } = await import(
         './opportunity-analysis-job.js'
       );
-      await enqueueOpportunityAnalysis(stringValue(existing.id));
-      await ensureOpportunityAnalysis(stringValue(existing.id));
+      const existingId = stringValue(existing.id);
+      await options.timer.time('analysis', async () => {
+        await enqueueOpportunityAnalysis(existingId);
+        await ensureOpportunityAnalysis(existingId);
+      });
     }
     return {
       contentFingerprint,
@@ -7550,8 +8192,10 @@ async function persistSourceOpportunity(
   const { enqueueOpportunityAnalysis } = await import(
     './opportunity-analysis-job.js'
   );
-  await enqueueOpportunityAnalysis(opportunityId);
-  await ensureOpportunityAnalysis(opportunityId);
+  await options.timer.time('analysis', async () => {
+    await enqueueOpportunityAnalysis(opportunityId);
+    await ensureOpportunityAnalysis(opportunityId);
+  });
   return {
     contentFingerprint,
     contentVersion: 1,
@@ -7788,14 +8432,46 @@ async function markCrawlFinished(
   }
 }
 
+/**
+ * Keeps a crawl's timing on its row, in the otherwise unused `notes`, so the
+ * measurement outlives the process that made it. It is a measurement only: a
+ * failure to write it never changes the crawl's outcome, and a note that is
+ * already there is left alone.
+ */
+async function recordCrawlTiming(
+  crawl: MutableRecord | null,
+  timing: SourceCrawlTimingSnapshot,
+  dryRun: boolean | undefined,
+  writeFence: SourceCrawlWriteFence,
+): Promise<void> {
+  const id = stringValue(crawl?.id);
+  if (!id || dryRun) return;
+  try {
+    await writeFence(async () => {
+      const database = await resolveDatabase(getDbConfig());
+      await database.query(
+        `UPDATE source_crawls
+         SET notes = ?
+         WHERE id = ? AND COALESCE(notes, '') = ''`,
+        [sourceCrawlTimingNote(timing), id],
+      );
+    });
+  } catch {
+    // Timing is diagnostic; the crawl's own outcome is already recorded.
+  }
+}
+
 async function markCrawlFailed(
   crawl: MutableRecord | null,
   error: unknown,
   dryRun?: boolean,
+  signal?: AbortSignal,
 ) {
   if (!crawl || dryRun) return;
 
-  await failSourceCrawl(crawl, error);
+  // A crawl cut off at its time limit is a timeout, whichever error the
+  // interrupted step happened to raise.
+  await failSourceCrawl(crawl, sourceCrawlTimeLimitReason(signal) ?? error);
 }
 
 async function createSourceCrawl(
@@ -8201,6 +8877,10 @@ export async function crawlOpportunitySource(
     sourceId,
     sourceName,
   };
+  const timer = options.timing ?? createSourceCrawlTimer();
+  timer.start();
+  // What this crawl remembers about companies; see CompanyCrawlMemo.
+  const companyMemo = createCompanyCrawlMemo();
 
   const intelligenceEnqueueCap = resolveOpportunityIntelligenceEnqueueCap(
     options.intelligenceEnqueueCap,
@@ -8227,10 +8907,11 @@ export async function crawlOpportunitySource(
   try {
     accountingWriter =
       options.sourceCrawlAccounting ??
-      (await getSourceCrawlAccountingWriter(options.dryRun));
+      (await getSourceCrawlAccountingWriter(options.dryRun, timer));
   } catch (error) {
     await writeFence(
-      async () => await markCrawlFailed(crawl, error, options.dryRun),
+      async () =>
+        await markCrawlFailed(crawl, error, options.dryRun, options.signal),
     );
     throw error;
   }
@@ -8243,6 +8924,21 @@ export async function crawlOpportunitySource(
         return typeof value === 'function'
           ? (...args: unknown[]) =>
               writeFence(async () => await value.apply(target, args))
+          : value;
+      },
+    });
+  }
+  {
+    const untimedWriter = accountingWriter;
+    accountingWriter = new Proxy(untimedWriter, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function'
+          ? (...args: unknown[]) =>
+              timer.time(
+                'accounting',
+                async () => await value.apply(target, args),
+              )
           : value;
       },
     });
@@ -8284,6 +8980,7 @@ export async function crawlOpportunitySource(
    * identify is recorded as seen instead.
    */
   let unidentifiedBoardItems = 0;
+  let crawlLocks: CrawlIdentityLocks | undefined;
 
   /**
    * A skipped candidate is a posting the board *did* list, so it must never
@@ -8315,10 +9012,9 @@ export async function crawlOpportunitySource(
       return;
     }
     try {
-      const existing = (await findExistingOpportunity(
-        candidate,
-        sourceId,
-        detail,
+      const existing = (await timer.time(
+        'identityLookup',
+        async () => await findExistingOpportunity(candidate, sourceId, detail),
       )) as MutableRecord | null;
       const existingId = stringValue(existing?.id);
       if (existingId) seenOpportunityIds.add(existingId);
@@ -8330,7 +9026,12 @@ export async function crawlOpportunitySource(
   };
 
   try {
-    const candidates = await discoverOpportunityCandidates(source, options);
+    crawlLocks = await crawlIdentityLocksFor(options.dryRun, timer);
+    const candidates = await timer.time(
+      'listing',
+      async () => await discoverOpportunityCandidates(source, options),
+    );
+    timer.setListed(candidates.length);
     const limitedCandidates = options.limit
       ? candidates.slice(0, options.limit)
       : candidates;
@@ -8347,8 +9048,14 @@ export async function crawlOpportunitySource(
       }
     }
 
-    const fetchImpl = options.fetchImpl ?? fetch;
+    const fetchImpl = timer.wrapFetch(options.fetchImpl ?? fetch);
+    // The first posting recounts; after that, one recount per interval.
+    const recountClock = options.accountingRecountClock ?? (() => Date.now());
+    const recountIntervalMs =
+      options.accountingRecountIntervalMs ?? SOURCE_CRAWL_RECOUNT_INTERVAL_MS;
+    let lastRecountAt = Number.NEGATIVE_INFINITY;
     for (const [candidateIndex, candidate] of limitedCandidates.entries()) {
+      timer.addProcessed();
       const attemptKey = String(candidateIndex + 1);
       let crawlItem = await accountingWriter.createAttempt({
         attemptKey,
@@ -8374,6 +9081,9 @@ export async function crawlOpportunitySource(
           Parameters<SourceCrawlAccountingWriter['finalizeAttempt']>[0],
           'attemptKey' | 'sourceCrawlId'
         >,
+        // A failure path always recounts, so what the crawl shows is exact
+        // whenever something went wrong.
+        recountNow = false,
       ) => {
         intendedTerminalValues = values;
         if (
@@ -8387,12 +9097,18 @@ export async function crawlOpportunitySource(
             status: values.status ?? values.outcome,
           });
         }
-        crawlItem = await accountingWriter.finalizeAttempt({
-          ...terminalMetadata,
-          ...values,
-          attemptKey,
-          sourceCrawlId,
-        });
+        const recount =
+          recountNow || recountClock() - lastRecountAt >= recountIntervalMs;
+        crawlItem = await accountingWriter.finalizeAttempt(
+          {
+            ...terminalMetadata,
+            ...values,
+            attemptKey,
+            sourceCrawlId,
+          },
+          { recount },
+        );
+        if (recount) lastRecountAt = recountClock();
         attemptOutcome = values.outcome;
       };
       let durableOpportunityId = '';
@@ -8402,7 +9118,10 @@ export async function crawlOpportunitySource(
       > | null = null;
       try {
         options.signal?.throwIfAborted();
-        const rootResolution = await resolveRootPosting(candidate, fetchImpl);
+        const rootResolution = await timer.time(
+          'resolve',
+          async () => await resolveRootPosting(candidate, fetchImpl),
+        );
         const resolvedCandidate = rootResolution.candidate;
         terminalMetadata = {
           canonicalUrl: stringValue(
@@ -8434,6 +9153,8 @@ export async function crawlOpportunitySource(
             options.dryRun,
             sourceId,
             options.writeFence,
+            timer,
+            companyMemo,
           );
           await finishAttempt({
             outcome: 'skipped',
@@ -8445,7 +9166,10 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        const detail = await resolveCandidate(resolvedCandidate, fetchImpl);
+        const detail = await timer.time(
+          'resolve',
+          async () => await resolveCandidate(resolvedCandidate, fetchImpl),
+        );
         if (detail.status !== 'resolved') {
           await finishAttempt({
             outcome: 'skipped',
@@ -8504,12 +9228,18 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        crawlItem = await accountingWriter.prepareAttempt({
-          attemptKey,
-          candidate: resolvedCandidate,
-          detail,
-          sourceCrawlId,
-        });
+        // A writer that stores the resolved identities with the intent does
+        // not need them stored here as well. An in-crawl duplicate records no
+        // persistence intent, so it stores them itself, below.
+        const prepareAttempt = async () => {
+          crawlItem = await accountingWriter.prepareAttempt({
+            attemptKey,
+            candidate: resolvedCandidate,
+            detail,
+            sourceCrawlId,
+          });
+        };
+        if (!accountingWriter.preparesWithIntent) await prepareAttempt();
 
         const identityKeys = opportunityIdentityLockKeys(
           resolvedCandidate,
@@ -8519,6 +9249,7 @@ export async function crawlOpportunitySource(
         if (
           sharesSeenOpportunityIdentity(seenOpportunityIdentities, identityKeys)
         ) {
+          if (accountingWriter.preparesWithIntent) await prepareAttempt();
           await finishAttempt({
             outcome: 'duplicate',
             status: 'duplicate',
@@ -8527,72 +9258,90 @@ export async function crawlOpportunitySource(
           continue;
         }
 
-        const result = await withOpportunityIdentityLocks(
-          resolvedCandidate,
-          detail,
-          sourceId,
-          options.dryRun,
-          async () =>
-            await createOrUpdateOpportunity({
-              writeFence: options.writeFence,
-              candidate: resolvedCandidate,
-              detail,
-              dryRun: options.dryRun,
-              fetchImpl,
-              fencedBackfillUpdate,
-              fencedUpdate: fencedSourceUpdate,
-              fencedStatusUpdate,
-              now: new Date(),
-              persistCreatedOpportunity:
-                accountingWriter.persistCreatedOpportunity
-                  ? async ({
-                      contentFingerprint,
-                      contentVersion,
-                      opportunityId,
-                      persist,
-                    }) => {
-                      const persistCreated =
-                        accountingWriter.persistCreatedOpportunity;
-                      if (!persistCreated) {
-                        throw new Error(
-                          'Atomic created Opportunity persistence is unavailable.',
-                        );
-                      }
-                      return await persistCreated({
-                        ...terminalMetadata,
-                        attemptKey,
+        const result = await timer.time('identityLocks', async () =>
+          withOpportunityIdentityLocks(
+            resolvedCandidate,
+            detail,
+            sourceId,
+            options.dryRun,
+            async () =>
+              await createOrUpdateOpportunity({
+                timer,
+                companyMemo,
+                writeFence: options.writeFence,
+                candidate: resolvedCandidate,
+                detail,
+                dryRun: options.dryRun,
+                fetchImpl,
+                fencedBackfillUpdate,
+                fencedUpdate: fencedSourceUpdate,
+                fencedStatusUpdate,
+                now: new Date(),
+                persistCreatedOpportunity:
+                  accountingWriter.persistCreatedOpportunity
+                    ? async ({
                         contentFingerprint,
                         contentVersion,
                         opportunityId,
                         persist,
-                        sourceCrawlId,
-                        status: 'created_opportunity',
-                      });
-                    }
-                  : undefined,
-              recordPersistenceIntent: async (created, opportunityId) => {
-                const intent = created
-                  ? 'created'
-                  : isRelistedCandidate(resolvedCandidate)
-                    ? 'relisted'
-                    : 'reused';
-                crawlItem = await accountingWriter.recordPersistenceIntent({
-                  attemptKey,
-                  intent,
-                  opportunityId,
-                  sourceCrawlId,
-                });
-                if (!created) {
-                  durableOpportunityId = opportunityId;
-                  durableTerminalValues = {
+                      }) => {
+                        const persistCreated =
+                          accountingWriter.persistCreatedOpportunity;
+                        if (!persistCreated) {
+                          throw new Error(
+                            'Atomic created Opportunity persistence is unavailable.',
+                          );
+                        }
+                        const created = await persistCreated({
+                          ...terminalMetadata,
+                          attemptKey,
+                          contentFingerprint,
+                          contentVersion,
+                          opportunityId,
+                          persist: async (database) =>
+                            await timer.time(
+                              'opportunityWrite',
+                              async () => await persist(database),
+                            ),
+                          prepared: accountingWriter.preparesWithIntent
+                            ? { candidate: resolvedCandidate, detail }
+                            : undefined,
+                          sourceCrawlId,
+                          status: 'created_opportunity',
+                        });
+                        // That write recounts in its own transaction.
+                        lastRecountAt = recountClock();
+                        return created;
+                      }
+                    : undefined,
+                recordPersistenceIntent: async (created, opportunityId) => {
+                  const intent = created
+                    ? 'created'
+                    : isRelistedCandidate(resolvedCandidate)
+                      ? 'relisted'
+                      : 'reused';
+                  crawlItem = await accountingWriter.recordPersistenceIntent({
+                    attemptKey,
+                    intent,
                     opportunityId,
-                    outcome: intent,
-                    status: 'duplicate',
-                  };
-                }
-              },
-              sourceId,
-            }),
+                    prepared: accountingWriter.preparesWithIntent
+                      ? { candidate: resolvedCandidate, detail }
+                      : undefined,
+                    sourceCrawlId,
+                  });
+                  if (!created) {
+                    durableOpportunityId = opportunityId;
+                    durableTerminalValues = {
+                      opportunityId,
+                      outcome: intent,
+                      status: 'duplicate',
+                    };
+                  }
+                },
+                sourceId,
+              }),
+            crawlLocks,
+          ),
         );
         durableOpportunityId = result.opportunityId;
         if (result.opportunityId) seenOpportunityIds.add(result.opportunityId);
@@ -8621,44 +9370,46 @@ export async function crawlOpportunitySource(
         }
         // Catalog crawls cannot create private recommendation tasks: they
         // have no authenticated candidate workspace subject.
-        if (result.materiallyChanged && !options.dryRun) {
-          try {
-            await writeFence(
-              async () =>
-                await cancelStaleOpportunityIntelligenceTasks(
-                  result.opportunityId,
-                  result.contentFingerprint,
-                  result.contentVersion,
-                ),
-            );
-          } catch (error) {
-            summary.errors.push(
-              `${resolvedCandidate.title || resolvedCandidate.postingUrl}: stale intelligence cancellation failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+        await timer.time('followUp', async () => {
+          if (result.materiallyChanged && !options.dryRun) {
+            try {
+              await writeFence(
+                async () =>
+                  await cancelStaleOpportunityIntelligenceTasks(
+                    result.opportunityId,
+                    result.contentFingerprint,
+                    result.contentVersion,
+                  ),
+              );
+            } catch (error) {
+              summary.errors.push(
+                `${resolvedCandidate.title || resolvedCandidate.postingUrl}: stale intelligence cancellation failed: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
           }
-        }
 
-        await writeFence(
-          async () =>
-            await enqueueSavedOpportunityIntelligence({
-              candidate: resolvedCandidate,
-              contentFingerprint: result.contentFingerprint,
-              contentVersion: result.contentVersion,
-              crawlItem: crawlItem as unknown as MutableRecord | null,
-              dryRun: options.dryRun,
-              enqueueCap: intelligenceEnqueueCap,
-              enqueueBudget,
-              enqueuer: intelligenceEnqueuer,
-              findActiveJob: activeIntelligenceJobFinder,
-              intelligenceEligible: result.intelligenceEligible,
-              opportunity: result.opportunity as MutableRecord,
-              opportunityIntelligenceUpdate: fencedIntelligenceUpdate,
-              opportunityId: result.opportunityId,
-              sourceCrawlId,
-              sourceId,
-              summary,
-            }),
-        );
+          await writeFence(
+            async () =>
+              await enqueueSavedOpportunityIntelligence({
+                candidate: resolvedCandidate,
+                contentFingerprint: result.contentFingerprint,
+                contentVersion: result.contentVersion,
+                crawlItem: crawlItem as unknown as MutableRecord | null,
+                dryRun: options.dryRun,
+                enqueueCap: intelligenceEnqueueCap,
+                enqueueBudget,
+                enqueuer: intelligenceEnqueuer,
+                findActiveJob: activeIntelligenceJobFinder,
+                intelligenceEligible: result.intelligenceEligible,
+                opportunity: result.opportunity as MutableRecord,
+                opportunityIntelligenceUpdate: fencedIntelligenceUpdate,
+                opportunityId: result.opportunityId,
+                sourceCrawlId,
+                sourceId,
+                summary,
+              }),
+          );
+        });
       } catch (error) {
         const message = boundedCrawlErrorMessage(error);
         const diagnostic = boundedCrawlError(candidate, error);
@@ -8670,7 +9421,7 @@ export async function crawlOpportunitySource(
         try {
           if (durableOpportunityId && durableTerminalValues) {
             seenOpportunityIds.add(durableOpportunityId);
-            await finishAttempt(durableTerminalValues);
+            await finishAttempt(durableTerminalValues, true);
             if (durableTerminalValues.outcome === 'created') {
               summary.created += 1;
             } else if (durableTerminalValues.outcome === 'relisted') {
@@ -8695,7 +9446,7 @@ export async function crawlOpportunitySource(
                 Parameters<SourceCrawlAccountingWriter['finalizeAttempt']>[0],
                 'attemptKey' | 'sourceCrawlId'
               >;
-              await finishAttempt(retryValues);
+              await finishAttempt(retryValues, true);
               if (retryValues.outcome === 'duplicate') {
                 summary.duplicates += 1;
               } else if (retryValues.outcome === 'skipped') {
@@ -8704,11 +9455,14 @@ export async function crawlOpportunitySource(
                 summary.failedPersistence += 1;
               }
             } else {
-              await finishAttempt({
-                outcome: 'failed_persistence',
-                reason: message,
-                status: 'persistence_error',
-              });
+              await finishAttempt(
+                {
+                  outcome: 'failed_persistence',
+                  reason: message,
+                  status: 'persistence_error',
+                },
+                true,
+              );
               summary.failedPersistence += 1;
             }
           }
@@ -8752,15 +9506,17 @@ export async function crawlOpportunitySource(
       seenOpportunityIds.size > 0;
     if (boardReconciler && (reconcileAbsence || refreshSeen)) {
       try {
-        await writeFence(
-          async () =>
-            await boardReconciler({
-              now: new Date(),
-              reconcileAbsence,
-              seenOpportunityIds: [...seenOpportunityIds],
-              sourceCrawlId,
-              sourceId,
-            }),
+        await timer.time('reconcile', async () =>
+          writeFence(
+            async () =>
+              await boardReconciler({
+                now: new Date(),
+                reconcileAbsence,
+                seenOpportunityIds: [...seenOpportunityIds],
+                sourceCrawlId,
+                sourceId,
+              }),
+          ),
         );
       } catch (error) {
         summary.errors.push(
@@ -8772,12 +9528,32 @@ export async function crawlOpportunitySource(
     await writeFence(
       async () => await markCrawlFinished(crawl, summary, options.dryRun),
     );
+    timer.finish();
+    summary.timing = timer.snapshot();
+    await recordCrawlTiming(crawl, summary.timing, options.dryRun, writeFence);
     return summary;
   } catch (error) {
-    await writeFence(
-      async () => await markCrawlFailed(crawl, error, options.dryRun),
-    );
+    try {
+      await writeFence(
+        async () =>
+          await markCrawlFailed(crawl, error, options.dryRun, options.signal),
+      );
+    } finally {
+      // A crawl cut off at its limit has no summary to return, so its timing
+      // reaches the caller through the timer and is kept on the crawl row.
+      timer.finish();
+      await recordCrawlTiming(
+        crawl,
+        timer.snapshot(),
+        options.dryRun,
+        writeFence,
+      );
+    }
     throw error;
+  } finally {
+    // Every way out of the crawl drops its lock connection: a normal end, an
+    // error, an abort and the time limit.
+    await crawlLocks?.close();
   }
 }
 
@@ -8797,7 +9573,11 @@ export async function crawlOpportunitySources(
 
   const summaries: CrawlOpportunitySourceSummary[] = [];
   for (const source of sources as SourceLike[]) {
-    summaries.push(await crawlOpportunitySource(source, options));
+    // A timer measures one crawl, so a caller's timer is not shared between
+    // sources; each summary carries its own timing.
+    summaries.push(
+      await crawlOpportunitySource(source, { ...options, timing: undefined }),
+    );
   }
 
   return {

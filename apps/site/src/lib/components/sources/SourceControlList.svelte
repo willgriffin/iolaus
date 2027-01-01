@@ -526,7 +526,7 @@ onMount(() => {
     {:else}
       <div class="source-empty">
         <h3>{activeFilter === 'all' ? 'Start with a job source' : `No ${activeFilter} job sources`}</h3>
-        <p>{activeFilter === 'all' ? 'Add a careers page or job board from the header, then Iolaus can pull the listings you want to review.' : 'Try another status in Filters.'}</p>
+        <p>{activeFilter === 'all' ? 'Add a careers page or job board from the header, then pull the listings you want to review.' : 'Try another status in Filters.'}</p>
       </div>
     {/each}
   </div>

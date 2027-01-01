@@ -20,5 +20,5 @@ const backLink = adminBackLink('Resume', '/admin/career');
 $effect(() => adminHeader?.register(importHeaderActions));
 </script>
 {#snippet importHeaderActions()}<AdminBackLink {...backLink} />{/snippet}
-<svelte:head><title>Import resume — Iolaus</title></svelte:head>
+<svelte:head><title>Import resume — Employment Search</title></svelte:head>
 <ResumeImport initialImport={data.import ?? null} localImport={data.localImport ?? false} />

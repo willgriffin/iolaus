@@ -15,9 +15,23 @@
 //   explicitly saved for reuse is reused.
 
 import { createHash } from 'node:crypto';
+import { providerForLink } from '$lib/profile-link-catalog';
 import { isAtsFileQuestion, parseAtsFormSchema } from './ats/index.js';
-import type { AtsFormSchema } from './ats/types.js';
+import {
+  answerFitsControl,
+  atsQuestionEditing,
+  canonicalAnswerValue,
+  isShortAnswerControl,
+  matchingOption,
+  yesNoValue,
+} from './ats/question-control.js';
+import type { AtsFormSchema, AtsQuestionControl } from './ats/types.js';
 import { parseRequiredAnswers } from './auto-submit-eligibility.js';
+import {
+  eligibilityQuestionForLabel,
+  eligibilityValueForQuestion,
+  eligibilityValueKey,
+} from './candidate-answer-eligibility.js';
 import type { CandidateOnboardingSubject } from './candidate-onboarding.js';
 import { getCollection } from './smrt.js';
 
@@ -77,6 +91,18 @@ export interface SeededApplicationAnswers {
   answers: Record<string, string>;
   /** Where each seeded (non-pre-existing) answer came from. */
   seededFrom: Record<string, CandidateAnswerSource>;
+  /**
+   * For a library answer taken from another wording of the same eligibility
+   * question: the label of the saved question it came from.
+   */
+  seededFromLabel: Record<string, string>;
+}
+
+/** A reusable answer to a canonical eligibility question (#444). */
+export interface ReusableEligibilityAnswer {
+  /** Label of the saved question the value comes from. */
+  label: string;
+  value: string;
 }
 
 type ProfileFactKey = keyof CandidateProfileFacts;
@@ -213,6 +239,86 @@ export function candidateProfileFacts(
   };
 }
 
+const EMPTY_PROFILE_FACTS: CandidateProfileFacts = {
+  firstName: '',
+  lastName: '',
+  fullName: '',
+  email: '',
+  phone: '',
+  location: '',
+  workAuthorization: '',
+  linkedinUrl: '',
+  githubUrl: '',
+};
+
+const LINK_FACT_BY_PROVIDER: Record<string, 'githubUrl' | 'linkedinUrl'> = {
+  github: 'githubUrl',
+  linkedin: 'linkedinUrl',
+};
+
+/**
+ * Fill a blank LinkedIn or GitHub fact from the profile's link records, the
+ * store the résumé header reads (#438). Only the links that header shows
+ * count: the profile's own key, and not hidden from the résumé. A link also
+ * counts only when its host is that provider's, so nothing is guessed from a
+ * label. The profile's own field wins when it is set, and the first link in
+ * the profile's order wins among several.
+ */
+export function profileFactsWithLinks(
+  facts: CandidateProfileFacts,
+  links: readonly Record<string, unknown>[],
+  profileKey = 'default',
+): CandidateProfileFacts {
+  const filled = { ...facts };
+  const ordered = links
+    .filter(
+      (link) =>
+        link.useOnResume !== false &&
+        (stringValue(link.profileKey) || 'default') ===
+          (profileKey || 'default'),
+    )
+    .sort(
+      (left, right) =>
+        (Number(left.sortOrder) || 0) - (Number(right.sortOrder) || 0) ||
+        stringValue(left.id).localeCompare(stringValue(right.id)),
+    );
+  for (const link of ordered) {
+    const href = stringValue(link.href);
+    if (!/^https?:\/\//i.test(href)) continue;
+    const provider = providerForLink({ href });
+    const fact = provider ? LINK_FACT_BY_PROVIDER[provider.id] : undefined;
+    if (fact && !filled[fact]) filled[fact] = href;
+  }
+  return filled;
+}
+
+/**
+ * The seedable facts of the subject's profile, with link records read only
+ * when a link fact is blank on the profile itself.
+ */
+async function loadCandidateProfileFacts(
+  profile: Record<string, unknown> | null,
+  scope: Required<CandidateOnboardingSubject>,
+): Promise<CandidateProfileFacts> {
+  if (!profile) return { ...EMPTY_PROFILE_FACTS };
+  const facts = candidateProfileFacts(profile);
+  if (facts.linkedinUrl && facts.githubUrl) return facts;
+  const links = (await getCollection('CandidateProfileLink')) as unknown as {
+    list: (
+      options?: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>[]>;
+  };
+  return profileFactsWithLinks(
+    facts,
+    await links.list({
+      limit: 1000,
+      orderBy: 'id ASC',
+      where: candidateAnswerScope(scope),
+    }),
+    stringValue(profile.profileKey),
+  );
+}
+
 /** Map a normalized question label to a profile fact, or null when unmapped. */
 export function profileFactForLabel(label: unknown): ProfileFactKey | null {
   return profileSeedIndex.get(normalizeAnswerLabel(label)) ?? null;
@@ -227,6 +333,13 @@ export interface SeedApplicationAnswersInput {
    * (from active CandidateAnswer rows).
    */
   reusableAnswers: Record<string, string>;
+  /**
+   * Reusable answers keyed by canonical eligibility question, from
+   * `eligibilityAnswersFromLibrary`. Offered to another wording of the same
+   * question when no answer is saved under the question's own label. Passed
+   * only to build editor suggestions, never when writing to an application.
+   */
+  eligibilityAnswers?: Record<string, ReusableEligibilityAnswer>;
   /**
    * The application's own current answers. These always win: seeding only
    * fills gaps and never rewrites application-specific history.
@@ -244,6 +357,7 @@ export function seedApplicationAnswers(
 ): SeededApplicationAnswers {
   const answers: Record<string, string> = { ...input.existingAnswers };
   const seededFrom: Record<string, CandidateAnswerSource> = {};
+  const seededFromLabel: Record<string, string> = {};
 
   for (const question of input.schema.questions) {
     if (isAtsFileQuestion(input.schema.ats, question.type)) continue;
@@ -260,6 +374,27 @@ export function seedApplicationAnswers(
       continue;
     }
 
+    // Another wording of the same eligibility question: reuse the saved
+    // answer only when this question's type can take it.
+    const eligibility = eligibilityQuestionForLabel(question.label);
+    const saved = eligibility
+      ? input.eligibilityAnswers?.[eligibility.id]
+      : undefined;
+    if (eligibility && saved) {
+      const value = eligibilityValueForQuestion({
+        ats: input.schema.ats,
+        kind: eligibility.kind,
+        question,
+        value: saved.value,
+      });
+      if (value) {
+        answers[questionId] = value;
+        seededFrom[questionId] = 'library';
+        seededFromLabel[questionId] = saved.label;
+        continue;
+      }
+    }
+
     const fact = profileFactForLabel(question.label);
     if (!fact) continue;
     const factValue =
@@ -271,7 +406,7 @@ export function seedApplicationAnswers(
     seededFrom[questionId] = 'profile';
   }
 
-  return { answers, seededFrom };
+  return { answers, seededFrom, seededFromLabel };
 }
 
 export interface ApplicationSeedSummary {
@@ -306,29 +441,20 @@ export async function seedApplicationAnswersFromCandidateProfile(
     null;
 
   const answersCollection = await getCollection('CandidateAnswer');
-  const reusableAnswers = reusableAnswersFromLibrary(
+  const libraryRows =
     ((await answersCollection.list({
       limit: 500,
       orderBy: 'updated_at DESC',
       where: { ...candidateAnswerScope(scope), active: true },
-    })) as unknown as Record<string, unknown>[]) ?? [],
-  );
+    })) as unknown as Record<string, unknown>[]) ?? [];
+  const reusableAnswers = reusableAnswersFromLibrary(libraryRows);
 
+  // No `eligibilityAnswers` here: an answer saved under another wording is
+  // only ever a suggestion in the editor. Nothing is recorded on the
+  // application until the user accepts it on this form (#444).
   const result = seedApplicationAnswers({
     schema,
-    facts: profile
-      ? candidateProfileFacts(profile)
-      : {
-          firstName: '',
-          lastName: '',
-          fullName: '',
-          email: '',
-          phone: '',
-          location: '',
-          workAuthorization: '',
-          linkedinUrl: '',
-          githubUrl: '',
-        },
+    facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: parseRequiredAnswers(application.requiredAnswersJson),
   });
@@ -374,6 +500,54 @@ export function reusableAnswersFromLibrary(
     }
   }
   return reusable;
+}
+
+/**
+ * Reusable answers keyed by canonical eligibility question (#444). Each saved
+ * label contributes its newest active row, as in `reusableAnswersFromLibrary`.
+ * A canonical question is included only when every saved wording of it holds
+ * the same answer: when two wordings disagree, the question is left out and
+ * other wordings get nothing. A yes/no question counts only values that read
+ * as yes or no. Rows with no label are skipped, never guessed from their key.
+ */
+export function eligibilityAnswersFromLibrary(
+  rows: readonly Record<string, unknown>[],
+): Record<string, ReusableEligibilityAnswer> {
+  const ordered = [...rows].sort((a, b) => {
+    const byTime = timestampKey(b.updated_at) - timestampKey(a.updated_at);
+    return byTime !== 0
+      ? byTime
+      : stringValue(b.id).localeCompare(stringValue(a.id));
+  });
+  const seenLabels = new Set<string>();
+  const answers: Record<string, ReusableEligibilityAnswer> = {};
+  const valueKeys: Record<string, string> = {};
+  const conflicted = new Set<string>();
+  for (const row of ordered) {
+    if (row.active === false) continue;
+    const label = stringValue(row.label);
+    const value = stringValue(row.value);
+    const labelKey = normalizeAnswerLabel(label);
+    if (!labelKey || !value || seenLabels.has(labelKey)) continue;
+    seenLabels.add(labelKey);
+    const question = eligibilityQuestionForLabel(label);
+    if (!question) continue;
+    const valueKey = eligibilityValueKey(question.kind, value);
+    // A saved answer that does not read as yes or no is a qualified answer:
+    // it says the plain one is not safe to offer to other wordings.
+    if (!valueKey) {
+      conflicted.add(question.id);
+      continue;
+    }
+    if (!(question.id in answers)) {
+      answers[question.id] = { label, value };
+      valueKeys[question.id] = valueKey;
+    } else if (valueKeys[question.id] !== valueKey) {
+      conflicted.add(question.id);
+    }
+  }
+  for (const id of conflicted) delete answers[id];
+  return answers;
 }
 
 function timestampKey(value: unknown): number {
@@ -460,8 +634,32 @@ export interface ApplicationAnswersEditorQuestion {
   inLibrary: boolean;
   /** The library copy's value for this label, '' when absent. */
   libraryValue: string;
+  /**
+   * When the value shown is a library answer saved under another wording of
+   * the same eligibility question: that saved question's label. '' otherwise.
+   */
+  libraryLabel: string;
   /** True when that library copy matches the value shown for this question. */
   savedForReuse: boolean;
+  /**
+   * How the question is answered. Follows the stored schema, except that a
+   * stored answer the control could not show (prose on a yes/no question, a
+   * value outside a choice's options, several lines in a one-line field)
+   * keeps the question on multi-line text, so the answer stays visible.
+   */
+  control: AtsQuestionControl;
+  /** Option labels of a choice, in the form's order; empty otherwise. */
+  options: string[];
+  /** The value stored on this application, '' when none. */
+  storedValue: string;
+  /**
+   * True when the value shown is a profile or library suggestion that is not
+   * stored on this application yet. It does not count as an answer until
+   * the user saves it.
+   */
+  suggested: boolean;
+  /** True when a changed answer here is remembered without being asked. */
+  rememberedByDefault: boolean;
 }
 
 export interface ApplicationAnswersEditorState {
@@ -549,19 +747,8 @@ export async function loadApplicationAnswersEditorState(
   // stored yet.
   const seed = seedApplicationAnswers({
     schema,
-    facts: profile
-      ? candidateProfileFacts(profile)
-      : {
-          firstName: '',
-          lastName: '',
-          fullName: '',
-          email: '',
-          phone: '',
-          location: '',
-          workAuthorization: '',
-          linkedinUrl: '',
-          githubUrl: '',
-        },
+    eligibilityAnswers: eligibilityAnswersFromLibrary(libraryRows),
+    facts: await loadCandidateProfileFacts(profile, scope),
     reusableAnswers,
     existingAnswers: {},
   });
@@ -573,8 +760,11 @@ export async function loadApplicationAnswersEditorState(
       const storedValue = stringValue(stored[id]);
       const seededFrom = seed.seededFrom[id];
       const seededValue = stringValue(seed.answers[id]);
+      // Packet generation never stores an answer from another wording, so
+      // a stored value that equals one was entered on this application.
+      const otherWording = stringValue(seed.seededFromLabel[id]);
       const source: CandidateAnswerSource | 'missing' = storedValue
-        ? seededFrom && seededValue === storedValue
+        ? seededFrom && seededValue === storedValue && !otherWording
           ? seededFrom
           : 'application'
         : seededFrom
@@ -588,18 +778,32 @@ export async function loadApplicationAnswersEditorState(
       const questionLabelKey = normalizeAnswerLabel(question.label);
       const libraryValue = stringValue(reusableAnswers[questionLabelKey]);
       const inLibrary = Boolean(libraryValue);
+      const editing = atsQuestionEditing(schema.ats, question);
+      // The value as the control shows it. Stored JSON is never rewritten
+      // here: the canonical form is written when the user next saves.
+      const raw = storedValue || seededValue;
+      const shown = canonicalAnswerValue(schema.ats, question, raw);
+      const readable = answerFitsControl(schema.ats, question, shown);
+      const control = readable ? editing.control : 'long_text';
       return {
         answered: Boolean(storedValue),
+        control,
         id,
         inLibrary,
         label: stringValue(question.label),
+        libraryLabel: storedValue ? '' : otherWording,
         labelKey: questionLabelKey,
         libraryValue,
+        options: control === 'choice' ? editing.options : [],
+        rememberedByDefault:
+          isShortAnswerControl(control) && !profileFactForLabel(question.label),
         required: Boolean(question.required),
         savedForReuse:
           inLibrary && Boolean(storedValue) && libraryValue === storedValue,
         source,
-        value: storedValue || seededValue,
+        storedValue,
+        suggested: !storedValue && Boolean(seededValue),
+        value: readable ? shown : raw,
       };
     });
 

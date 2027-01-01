@@ -541,6 +541,79 @@ await withSyntheticDemoOwnerContext(async (identity) => {
     status: 'application_drafting',
   });
   await draftingApplication.save();
+  // One application per viewport with a stored form and stored answers, for
+  // the answers editor. Invented questions and values only.
+  const answersApplicationIds: Record<string, string> = {};
+  for (const project of [
+    'android-portrait',
+    'android-landscape',
+    'android-narrow',
+    'desktop-control',
+  ]) {
+    const answersApplication = await applications.create({
+      applicationInstructions:
+        'Fictional answers editor fixture. Never submit externally.',
+      applyMethod: 'manual',
+      opportunityId: fixture.opportunityId,
+      requiredAnswersJson: JSON.stringify({
+        fictional_colour: 'Fictional teal',
+        fictional_notes: 'Fictional stored notes.',
+        fictional_shape: 'Fictional hexagon',
+      }),
+      requiredQuestionsJson: JSON.stringify({
+        ats: 'ashby',
+        boardToken: 'fictional-board',
+        fetchedAt: '2026-10-01T00:00:00.000Z',
+        jobId: `fictional-${project}`,
+        questions: [
+          {
+            id: 'fictional_colour',
+            label: 'Fictional favourite colour',
+            required: true,
+            type: 'String',
+          },
+          {
+            id: 'fictional_shape',
+            label: 'Fictional favourite shape',
+            required: true,
+            type: 'String',
+          },
+          {
+            id: 'fictional_notes',
+            label: 'Fictional notes',
+            required: false,
+            type: 'LongText',
+          },
+          {
+            id: 'fictional_agree',
+            label: 'Fictional agreement',
+            required: false,
+            type: 'Boolean',
+          },
+          {
+            id: 'fictional_contact',
+            label: 'Fictional contact address',
+            required: false,
+            type: 'Email',
+          },
+          {
+            id: 'fictional_size',
+            label: 'Fictional size',
+            options: [
+              { label: 'Fictional small', value: 's' },
+              { label: 'Fictional medium', value: 'm' },
+              { label: 'Fictional large', value: 'l' },
+            ],
+            required: true,
+            type: 'ValueSelect',
+          },
+        ],
+      }),
+      status: 'awaiting_user',
+    });
+    await answersApplication.save();
+    answersApplicationIds[project] = String(answersApplication.id);
+  }
   for (const [applicationId, title] of [
     [orphanApplication.id, 'Fictional orphan cleanup task'],
     [approvedApplication.id, 'Fictional approved cleanup task'],
@@ -563,6 +636,7 @@ await withSyntheticDemoOwnerContext(async (identity) => {
       ...fixture,
       applyingOpportunities,
       sourceCoverageOpportunities,
+      answersApplicationIds,
       approvedApplicationId: approvedApplication.id,
       draftingApplicationId: draftingApplication.id,
       orphanApplicationId: orphanApplication.id,

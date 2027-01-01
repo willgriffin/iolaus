@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ashbySubmitter,
   extractAshbyQuestions,
+  extractAshbyQuestionsFromPosting,
   isAshbyFileQuestion,
   parseAshbyUrl,
 } from './ashby.js';
@@ -63,6 +64,72 @@ function postingHtml(): string {
   return `<!doctype html><script>window.__appData = ${JSON.stringify(
     appData,
   )};</script>`;
+}
+
+// The board's `ApiJobPosting` response, trimmed from a live capture of a public
+// posting (2026-12-25): `applicationForm` is a rendered form whose sections
+// hold `fieldEntries`, each with the same `field` definition the SSR payload
+// used to embed.
+function postingQueryResponse(): unknown {
+  const entry = (
+    path: string,
+    title: string,
+    type: string,
+    isRequired: boolean,
+    isHidden: boolean | null = null,
+  ) => ({
+    field: {
+      id: `id-${path}`,
+      path,
+      humanReadablePath: '',
+      title,
+      isNullable: false,
+      isMany: false,
+      metadata: {},
+      type,
+      __autoSerializationID: `${type}Field`,
+    },
+    isRequired,
+    isHidden,
+  });
+  return {
+    data: {
+      jobPosting: {
+        id: 'job-1',
+        applicationForm: {
+          sections: [
+            {
+              isHidden: null,
+              fieldEntries: [
+                entry('_systemfield_name', 'Full Name', 'String', true),
+                entry('_systemfield_resume', 'Resume', 'File', true),
+                entry('41250ee7', 'LinkedIn Profile', 'String', true),
+                entry('aa11', 'Internal routing', 'String', true, true),
+                entry(
+                  'bb22',
+                  'Will you now or in the future require visa sponsorship?',
+                  'Boolean',
+                  true,
+                ),
+                entry(
+                  'cc33',
+                  'What are your pronouns? (Optional)',
+                  'String',
+                  false,
+                ),
+              ],
+            },
+            {
+              isHidden: true,
+              fieldEntries: [
+                entry('dd44', 'Hidden section field', 'String', true),
+              ],
+            },
+          ],
+        },
+      },
+    },
+  };
 }
 
 function htmlResponse(body: string, ok = true): Response {
@@ -173,7 +240,160 @@ describe('extractAshbyQuestions', () => {
   });
 });
 
+describe('extractAshbyQuestionsFromPosting', () => {
+  it('maps visible field entries and skips hidden ones', () => {
+    expect(extractAshbyQuestionsFromPosting(postingQueryResponse())).toEqual([
+      {
+        id: '_systemfield_name',
+        label: 'Full Name',
+        required: true,
+        type: 'String',
+      },
+      {
+        id: '_systemfield_resume',
+        label: 'Resume',
+        required: true,
+        type: 'File',
+      },
+      {
+        id: '41250ee7',
+        label: 'LinkedIn Profile',
+        required: true,
+        type: 'String',
+      },
+      {
+        id: 'bb22',
+        label: 'Will you now or in the future require visa sponsorship?',
+        required: true,
+        type: 'Boolean',
+      },
+      {
+        id: 'cc33',
+        label: 'What are your pronouns? (Optional)',
+        required: false,
+        type: 'String',
+      },
+    ]);
+  });
+
+  it('returns null when the posting has no application form', () => {
+    expect(extractAshbyQuestionsFromPosting(null)).toBeNull();
+    expect(
+      extractAshbyQuestionsFromPosting({ data: { jobPosting: null } }),
+    ).toBeNull();
+    expect(
+      extractAshbyQuestionsFromPosting({ errors: [{ message: 'nope' }] }),
+    ).toBeNull();
+  });
+});
+
 describe('ashbySubmitter.fetchFormSchema', () => {
+  it('falls back to the board query when the page embeds no form', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockResolvedValueOnce(
+        htmlResponse(JSON.stringify(postingQueryResponse())),
+      );
+
+    const schema = await ashbySubmitter.fetchFormSchema({
+      applyUrl: 'https://jobs.ashbyhq.com/acme/job-1/application',
+      fetchImpl,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchImpl.mock.calls[1];
+    expect(url).toBe(
+      'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting',
+    );
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('error');
+    expect(JSON.parse(init.body).variables).toEqual({
+      jobPostingId: 'job-1',
+      organizationHostedJobsPageName: 'acme',
+    });
+    expect(schema?.boardToken).toBe('acme');
+    expect(schema?.jobId).toBe('job-1');
+    expect(schema?.questions.map((q) => q.id)).toEqual([
+      '_systemfield_name',
+      '_systemfield_resume',
+      '41250ee7',
+      'bb22',
+      'cc33',
+    ]);
+  });
+
+  it('falls back to the board query when the posting page request fails', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(
+        htmlResponse(JSON.stringify(postingQueryResponse())),
+      );
+
+    const schema = await ashbySubmitter.fetchFormSchema({
+      applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+      fetchImpl,
+    });
+
+    expect(schema?.questions).toHaveLength(5);
+  });
+
+  it('does not accept an empty board result as a schema', async () => {
+    // No visible fields, or field keys the adapter no longer recognizes, must
+    // read as "schema unknown", never as "the form asks nothing".
+    const emptyForm = {
+      data: {
+        jobPosting: {
+          applicationForm: {
+            sections: [{ fieldEntries: [{ field: { renamed: 'x' } }] }],
+          },
+        },
+      },
+    };
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockResolvedValueOnce(htmlResponse(JSON.stringify(emptyForm)));
+
+    await expect(
+      ashbySubmitter.fetchFormSchema({
+        applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+        fetchImpl,
+      }),
+    ).resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when the board query is refused', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockResolvedValueOnce(htmlResponse('forbidden', false));
+
+    await expect(
+      ashbySubmitter.fetchFormSchema({
+        applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+        fetchImpl,
+      }),
+    ).resolves.toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when neither source yields a form', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(htmlResponse('<html>no form</html>'))
+      .mockRejectedValueOnce(new Error('network'));
+
+    await expect(
+      ashbySubmitter.fetchFormSchema({
+        applyUrl: 'https://jobs.ashbyhq.com/acme/job-1',
+        fetchImpl,
+      }),
+    ).resolves.toBeNull();
+  });
+
   it('fetches the posting page and maps the embedded form definition', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(htmlResponse(postingHtml()));
 
