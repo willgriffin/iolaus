@@ -86,6 +86,16 @@ try {
     { env: environment, stdio: 'inherit', timeout: 120_000 },
   );
   assert.equal(migration.status, 0, 'Hosted smoke migration failed.');
+  const monitor = spawnSync(
+    'node',
+    ['--import', 'tsx', 'scripts/db-monitor-readiness.mjs'],
+    { env: environment, stdio: 'inherit', timeout: 60_000 },
+  );
+  assert.equal(
+    monitor.status,
+    0,
+    'The migrated schema fails the queue monitor readiness check.',
+  );
   await db.query(`CREATE ROLE ${readerRole} LOGIN`);
   readerCreated = true;
   await db.query(`GRANT USAGE ON SCHEMA public TO ${readerRole}`);
