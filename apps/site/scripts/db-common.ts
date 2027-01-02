@@ -24,6 +24,9 @@ import {
   MigrationTracker,
   createMigrationDefinition,
   generateMigrationTimestamp,
+  collectMigrateRecordInput,
+  decideMigrationRun,
+  recordSuccessfulMigrate,
 } from '@happyvertical/smrt-core/migrations';
 import { randomUUID } from 'node:crypto';
 import {
@@ -95,6 +98,43 @@ function getStatementsFromDiff(diff: Awaited<ReturnType<typeof generateSchemaDif
   statements.push(...tablePlan.deferredStatements);
   statements.push(...getSQLFromDiff(diff));
   return statements.filter((statement) => statement.trim().length > 0);
+}
+
+/** The framework's marker on index DDL it only runs in an atomic migration. */
+const nullEqualIndexMarker = '-- smrt:null-equal-conflict-index';
+
+/**
+ * A rolling migration cannot build a NULL-equal unique index, because it builds
+ * indexes concurrently and the framework requires that one to be atomic. The
+ * restriction protects tables in use. A table this migration creates is empty
+ * and, without foreign keys, touches no other table, so creating it with its
+ * indexes in one transaction blocks nothing. Every other statement, including a
+ * NULL-equal index on an existing table, stays in the rolling set.
+ */
+export function separateAtomicNewTables(
+  statements: string[],
+  addedTables: Awaited<ReturnType<typeof generateSchemaDiff>>['added_tables'],
+): { atomic: string[]; rolling: string[] } {
+  const strategy = getDDLStrategy('postgres');
+  const pending = new Set(statements);
+  const atomic = addedTables.flatMap((schema) => {
+    if (schema.foreignKeys?.length || schema.dependencies?.length) return [];
+    const own = [
+      strategy.generateCreateTable(schema),
+      ...strategy.generateIndexes(schema),
+      ...strategy.generateTriggers(schema),
+    ].filter((statement) => pending.has(statement));
+    return own.some((statement) =>
+      statement.trimStart().startsWith(nullEqualIndexMarker),
+    )
+      ? own
+      : [];
+  });
+  const separated = new Set(atomic);
+  return {
+    atomic,
+    rolling: statements.filter((statement) => !separated.has(statement)),
+  };
 }
 
 export interface SmrtDatabaseMigrationLockWait {
@@ -195,13 +235,50 @@ export async function getPendingSchemaStatements(db?: SmrtDatabase) {
   };
 }
 
+/**
+ * Refuse before any DDL when this process did not load every table of the
+ * build, or loaded a different definition. The production build would refuse
+ * the database afterwards, with the schema already changed.
+ */
+export function assertPlanCoversBuild(): void {
+  const { build, fingerprint } = collectMigrateRecordInput();
+  if (!build?.fingerprint || build.fingerprint === fingerprint) return;
+  const missing = build.unloaded
+    .map(({ packageName, tables }) => `${packageName} (${tables.join(', ')})`)
+    .join('; ');
+  throw new Error(
+    `The migration does not plan the schema this build expects.${missing ? ` Not loaded: ${missing}.` : ' The installed packages differ from the build.'}`,
+  );
+}
+
+/**
+ * Name the differences that the framework will not change by itself, such as a
+ * column whose stored type cannot be converted. They produce no DDL, so they
+ * were silent. They do not stop the migration: a deployment may have run with
+ * one for a long time, and refusing would take its workers down.
+ */
+function reportUnresolvedSchemaDrift(
+  diff: Awaited<ReturnType<typeof generateSchemaDiff>>,
+): void {
+  const { stops } = decideMigrationRun({
+    changes: diff.changes ?? [],
+    engine: 'postgres',
+  });
+  for (const stop of stops) {
+    console.warn(`Schema difference needs manual repair: ${stop.message}`);
+  }
+}
+
 export async function migrateSmrtDatabase(
   db?: SmrtDatabase,
   options: { maintenanceWindow?: boolean } = {},
 ) {
+  assertPlanCoversBuild();
   const database = await prepareSmrtDatabaseCompatibility(db);
   const pending = await getPendingSchemaStatements(database);
+  reportUnresolvedSchemaDrift(pending.diff);
   if (!pending.hasChanges || pending.statements.length === 0) {
+    await recordSuccessfulMigrate(pending.db);
     return { ...pending, applied: false, bridgeReleases: [], results: [] };
   }
 
@@ -215,35 +292,55 @@ export async function migrateSmrtDatabase(
     pending.statements,
   );
 
-  const tracker = new MigrationTracker({
-    db: pending.db,
-    // Native NULL-equal conflict DDL requires an explicit atomic maintenance
-    // window. Existing index replacement remains the separate upstream
-    // migrateNullEqualIndexes operation with its catalog/dependency preflight.
-    useConcurrentIndexes: !options.maintenanceWindow,
-  });
-  const migration = createMigrationDefinition(
-    `${generateMigrationTimestamp()}_smrt_schema_sync`,
-    pending.statements,
-    [],
-    {
-      description: 'Synchronize SMRT object schemas',
-      packageName: '@willgriffin/iolaus-site',
-      version: '0.1.0',
-    },
-  );
-  const results = await tracker.applyAll([migration], {
-    postgresSafe: !options.maintenanceWindow,
-    reconcile: true,
-  });
+  const timestamp = generateMigrationTimestamp();
+  const apply = async (
+    name: string,
+    statements: string[],
+    atomic: boolean,
+  ) => {
+    if (statements.length === 0) return [];
+    const tracker = new MigrationTracker({
+      db: pending.db,
+      // Native NULL-equal conflict DDL requires an explicit atomic maintenance
+      // window. Existing index replacement remains the separate upstream
+      // migrateNullEqualIndexes operation with its catalog/dependency preflight.
+      useConcurrentIndexes: !atomic,
+    });
+    const applied = await tracker.applyAll(
+      [
+        createMigrationDefinition(`${timestamp}_${name}`, statements, [], {
+          description: 'Synchronize SMRT object schemas',
+          packageName: '@willgriffin/iolaus-site',
+          version: '0.1.0',
+        }),
+      ],
+      { postgresSafe: !atomic, reconcile: true },
+    );
+    const failed = applied.find((result) => !result.success);
+    if (failed) {
+      throw failed.error instanceof Error
+        ? failed.error
+        : new Error(String(failed.error ?? `Migration ${failed.name} failed`));
+    }
+    return applied;
+  };
 
-  const failed = results.find((result) => !result.success);
-  if (failed) {
-    throw failed.error instanceof Error
-      ? failed.error
-      : new Error(String(failed.error ?? `Migration ${failed.name} failed`));
-  }
+  const { atomic, rolling } = options.maintenanceWindow
+    ? { atomic: pending.statements, rolling: [] }
+    : separateAtomicNewTables(pending.statements, pending.diff.added_tables);
+  const results = [
+    ...(await apply(
+      options.maintenanceWindow ? 'smrt_schema_sync' : 'smrt_new_tables',
+      atomic,
+      true,
+    )),
+    ...(await apply('smrt_schema_sync', rolling, false)),
+  ];
 
+  // A production build refuses its first query until the database records that
+  // this build's schema was applied. The backfills that follow run queries, so
+  // the record belongs here, not at the end of the migration script.
+  await recordSuccessfulMigrate(pending.db);
   return { ...pending, applied: true, bridgeReleases, results };
 }
 

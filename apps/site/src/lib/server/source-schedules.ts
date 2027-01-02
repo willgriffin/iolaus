@@ -10,6 +10,11 @@ import {
 import { getAppConfig } from './app-config.js';
 import { getDbConfig, getSmrtOptions } from './db.js';
 import {
+  SCHEDULED_SOURCE_QUEUE,
+  SOURCE_CRAWL_QUEUE,
+  SOURCE_CRAWL_TIMEOUT_MS,
+} from './job-queues.js';
+import {
   type RuntimeWorkspaceSubject,
   withRuntimeWorkspaceSubject,
 } from './job-workspace-subject.js';
@@ -19,11 +24,10 @@ import { captureSourceCrawlOperator } from './source-crawl-operator.js';
 import { assertActiveOperableRootSource } from './source-provenance.js';
 import { getCurrentWorkspaceSubject } from './workspace-subject.js';
 
+export { SCHEDULED_SOURCE_QUEUE, SOURCE_CRAWL_QUEUE, SOURCE_CRAWL_TIMEOUT_MS };
+
 export const SOURCE_JOB_OBJECT_TYPE = '@willgriffin/iolaus-site:Source';
-export const SOURCE_CRAWL_QUEUE = 'source-crawls';
-export const SCHEDULED_SOURCE_QUEUE = 'agents';
 export const SOURCE_CRAWL_METHOD = 'crawl';
-export const SOURCE_CRAWL_TIMEOUT_MS = 3 * 60 * 1000;
 
 export const refreshCadences = [
   'daily',

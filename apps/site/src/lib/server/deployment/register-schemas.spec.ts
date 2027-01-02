@@ -57,11 +57,12 @@ function registerFrom(cwd: string): {
 }
 
 describe('registerDeploymentSchemaMetadata', () => {
-  it('registers the released chat schemas when run from apps/site', () => {
+  it('registers the released metadata-only schemas when run from apps/site', () => {
     const result = registerFrom(siteRoot);
     expect(result.error).toBeUndefined();
     expect(result.ok).toBe(true);
     expect(result.tables).toContain('chat_messages');
+    expect(result.tables).toContain('smrt_mcp_call_audits');
   });
 
   it('registers the same schemas from the repository root, as the deployed image does', () => {

@@ -1,4 +1,5 @@
 import {
+  assertPlanCoversBuild,
   initializeSmrtCollections,
   isResumeAdminBackfillApplied,
   isResumeSourceBackfillApplied,
@@ -127,6 +128,8 @@ const {
   tagIntegrityGuards,
   legacyPersonalResumeBackfillsSkipped,
 } = await withSmrtDatabaseMigrationLock(async (database) => {
+  // The repairs below already change the database, so check the plan first.
+  assertPlanCoversBuild();
   await repairExistingCandidateAnswerNaturalKeyIndex(database);
   await prepareSourceCrawlOpportunityReference(database);
   // `migrateSmrtDatabase` releases the integrity text bridge columns and their

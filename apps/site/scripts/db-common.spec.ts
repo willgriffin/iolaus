@@ -1,4 +1,5 @@
 import * as SmrtCore from '@happyvertical/smrt-core';
+import { getDDLStrategy } from '@happyvertical/smrt-core/schema';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const coreMocks = vi.hoisted(() => ({
@@ -23,6 +24,8 @@ const coreMocks = vi.hoisted(() => ({
 const migrationMocks = vi.hoisted(() => ({
   applyAll: vi.fn(async () => [{ success: true }]),
   options: vi.fn(),
+  recordSuccessfulMigrate: vi.fn(async () => ({ written: true })),
+  collectMigrateRecordInput: vi.fn(() => ({ fingerprint: 'same' }) as unknown),
 }));
 
 vi.mock('@happyvertical/smrt-core/migrations', async (importOriginal) => {
@@ -37,6 +40,8 @@ vi.mock('@happyvertical/smrt-core/migrations', async (importOriginal) => {
       }
       applyAll = migrationMocks.applyAll;
     },
+    recordSuccessfulMigrate: migrationMocks.recordSuccessfulMigrate,
+    collectMigrateRecordInput: migrationMocks.collectMigrateRecordInput,
   };
 });
 
@@ -56,6 +61,7 @@ vi.mock('@happyvertical/smrt-core', async (importOriginal) => {
 import {
   getPendingSchemaStatements,
   migrateSmrtDatabase,
+  separateAtomicNewTables,
   prepareSmrtDatabaseCompatibility,
   withSmrtDatabaseMigrationLock,
 } from './db-common.js';
@@ -160,6 +166,111 @@ describe('SMRT database timestamp compatibility', () => {
       );
     },
   );
+
+  it('creates only a new, unlinked table with a NULL-equal index atomically', () => {
+    const schema = (tableName: string, foreignKeys: unknown[] = []) => ({
+      tableName,
+      columns: {
+        id: { type: 'UUID', primaryKey: true },
+        tenant_id: { type: 'UUID' },
+        slug: { type: 'TEXT', notNull: true },
+      },
+      dependencies: [],
+      foreignKeys,
+      indexes: [
+        {
+          name: `${tableName}_slug_idx`,
+          columns: ['tenant_id', 'slug'],
+          unique: true,
+          nullsNotDistinct: true,
+        },
+      ],
+      triggers: [],
+      version: '1',
+    });
+    const linked = [
+      { column: 'tenant_id', referencesTable: 'tenants', referencesColumn: 'id' },
+    ];
+    const tables = [schema('new_audits'), schema('new_links', linked)] as never;
+    const strategy = getDDLStrategy('postgres');
+    const ddl = (table: never) => [
+      strategy.generateCreateTable(table),
+      ...strategy.generateIndexes(table),
+    ];
+    const [audits, links] = (tables as never[]).map(ddl);
+    const existing = audits[1].replaceAll('new_audits', 'table_in_use');
+    expect(existing).toContain('smrt:null-equal-conflict-index');
+
+    expect(
+      separateAtomicNewTables([existing, ...audits, ...links], tables),
+    ).toEqual({ atomic: audits, rolling: [existing, ...links] });
+  });
+
+  it('records the migration that a production build requires, after the schema lands', async () => {
+    coreMocks.hasActionableChanges.mockReturnValueOnce(true);
+    coreMocks.getSQLFromDiff.mockReturnValueOnce(['SELECT 1']);
+
+    await migrateSmrtDatabase(database);
+
+    expect(migrationMocks.recordSuccessfulMigrate).toHaveBeenCalledWith(
+      database,
+    );
+    expect(migrationMocks.applyAll.mock.invocationCallOrder[0]).toBeLessThan(
+      migrationMocks.recordSuccessfulMigrate.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('records the migration when the schema is already current', async () => {
+    const result = await migrateSmrtDatabase(database);
+
+    expect(result.applied).toBe(false);
+    expect(migrationMocks.recordSuccessfulMigrate).toHaveBeenCalledOnce();
+  });
+
+  it('refuses before any DDL when the plan does not cover the build', async () => {
+    migrationMocks.collectMigrateRecordInput.mockReturnValueOnce({
+      fingerprint: 'planned',
+      build: {
+        fingerprint: 'stamped',
+        unloaded: [{ packageName: 'some-package', tables: ['some_table'] }],
+      },
+    });
+
+    await expect(migrateSmrtDatabase(database)).rejects.toThrow(
+      'Not loaded: some-package (some_table).',
+    );
+    expect(coreMocks.migratePostgresSystemTimestamps).not.toHaveBeenCalled();
+    expect(coreMocks.generateSchemaDiff).not.toHaveBeenCalled();
+    expect(migrationMocks.recordSuccessfulMigrate).not.toHaveBeenCalled();
+  });
+
+  it('names an incompatible column type that it cannot repair', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    coreMocks.generateSchemaDiff.mockResolvedValueOnce({
+      added_tables: [],
+      changed_tables: [],
+      removed_tables: [],
+      changes: [
+        { type: 'type_mismatch', table: 'opportunities', name: 'external_id' },
+      ],
+    } as never);
+
+    await migrateSmrtDatabase(database);
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('opportunities.external_id'),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not record a failed migration', async () => {
+    coreMocks.hasActionableChanges.mockReturnValueOnce(true);
+    coreMocks.getSQLFromDiff.mockReturnValueOnce(['SELECT 1']);
+    migrationMocks.applyAll.mockResolvedValueOnce([{ success: false }]);
+
+    await expect(migrateSmrtDatabase(database)).rejects.toThrow();
+    expect(migrationMocks.recordSuccessfulMigrate).not.toHaveBeenCalled();
+  });
 
   it('orders new PostgreSQL tables before foreign-key dependents', async () => {
     coreMocks.generateSchemaDiff.mockResolvedValueOnce({
