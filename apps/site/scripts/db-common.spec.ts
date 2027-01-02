@@ -25,6 +25,7 @@ const migrationMocks = vi.hoisted(() => ({
   applyAll: vi.fn(async () => [{ success: true }]),
   options: vi.fn(),
   recordSuccessfulMigrate: vi.fn(async () => ({ written: true })),
+  collectMigrateRecordInput: vi.fn(() => ({ fingerprint: 'same' }) as unknown),
 }));
 
 vi.mock('@happyvertical/smrt-core/migrations', async (importOriginal) => {
@@ -40,6 +41,7 @@ vi.mock('@happyvertical/smrt-core/migrations', async (importOriginal) => {
       applyAll = migrationMocks.applyAll;
     },
     recordSuccessfulMigrate: migrationMocks.recordSuccessfulMigrate,
+    collectMigrateRecordInput: migrationMocks.collectMigrateRecordInput,
   };
 });
 
@@ -223,6 +225,41 @@ describe('SMRT database timestamp compatibility', () => {
 
     expect(result.applied).toBe(false);
     expect(migrationMocks.recordSuccessfulMigrate).toHaveBeenCalledOnce();
+  });
+
+  it('refuses before any DDL when the plan does not cover the build', async () => {
+    migrationMocks.collectMigrateRecordInput.mockReturnValueOnce({
+      fingerprint: 'planned',
+      build: {
+        fingerprint: 'stamped',
+        unloaded: [{ packageName: 'some-package', tables: ['some_table'] }],
+      },
+    });
+
+    await expect(migrateSmrtDatabase(database)).rejects.toThrow(
+      'Not loaded: some-package (some_table).',
+    );
+    expect(coreMocks.generateSchemaDiff).not.toHaveBeenCalled();
+    expect(migrationMocks.recordSuccessfulMigrate).not.toHaveBeenCalled();
+  });
+
+  it('names an incompatible column type that it cannot repair', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    coreMocks.generateSchemaDiff.mockResolvedValueOnce({
+      added_tables: [],
+      changed_tables: [],
+      removed_tables: [],
+      changes: [
+        { type: 'type_mismatch', table: 'opportunities', name: 'external_id' },
+      ],
+    } as never);
+
+    await migrateSmrtDatabase(database);
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('opportunities.external_id'),
+    );
+    warn.mockRestore();
   });
 
   it('does not record a failed migration', async () => {

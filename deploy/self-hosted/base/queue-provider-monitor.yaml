@@ -50,6 +50,8 @@ spec:
               env:
                 - name: SMRT_RUNTIME_PROFILE
                   value: self-hosted
+                - name: NODE_OPTIONS
+                  value: --max-old-space-size=768
                 - name: HOME
                   value: /tmp
                 - name: XDG_CACHE_HOME
@@ -60,7 +62,7 @@ spec:
                   memory: 256Mi
                 limits:
                   cpu: 500m
-                  memory: 512Mi
+                  memory: 1Gi
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:

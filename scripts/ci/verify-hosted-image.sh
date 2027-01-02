@@ -90,7 +90,8 @@ psql_admin "CREATE DATABASE ${database}"
 run migrate 1g "${migrate} --maintenance-window"
 run migrate-again 1g "${migrate}"
 run monitor-readiness 1g "${ready}"
-run monitor 512m "${monitor}"
+# Limits of deploy/self-hosted/base/queue-provider-monitor.yaml.
+run monitor 256m "${monitor}"
 serve web 1g "docker exec ${name}-web node -e '${page}'" node apps/site/build
 serve worker 1g \
   "docker logs ${name}-worker 2>&1 | grep -q 'SMRT jobs worker started'" \

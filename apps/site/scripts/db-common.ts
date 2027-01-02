@@ -24,6 +24,8 @@ import {
   MigrationTracker,
   createMigrationDefinition,
   generateMigrationTimestamp,
+  collectMigrateRecordInput,
+  decideMigrationRun,
   recordSuccessfulMigrate,
 } from '@happyvertical/smrt-core/migrations';
 import { randomUUID } from 'node:crypto';
@@ -233,12 +235,48 @@ export async function getPendingSchemaStatements(db?: SmrtDatabase) {
   };
 }
 
+/**
+ * Refuse before any DDL when this process did not load every table of the
+ * build, or loaded a different definition. The production build would refuse
+ * the database afterwards, with the schema already changed.
+ */
+function assertPlanCoversBuild(): void {
+  const { build, fingerprint } = collectMigrateRecordInput();
+  if (!build?.fingerprint || build.fingerprint === fingerprint) return;
+  const missing = build.unloaded
+    .map(({ packageName, tables }) => `${packageName} (${tables.join(', ')})`)
+    .join('; ');
+  throw new Error(
+    `The migration does not plan the schema this build expects.${missing ? ` Not loaded: ${missing}.` : ' The installed packages differ from the build.'}`,
+  );
+}
+
+/**
+ * Name the differences that the framework will not change by itself, such as a
+ * column whose stored type cannot be converted. They produce no DDL, so they
+ * were silent. They do not stop the migration: a deployment may have run with
+ * one for a long time, and refusing would take its workers down.
+ */
+function reportUnresolvedSchemaDrift(
+  diff: Awaited<ReturnType<typeof generateSchemaDiff>>,
+): void {
+  const { stops } = decideMigrationRun({
+    changes: diff.changes ?? [],
+    engine: 'postgres',
+  });
+  for (const stop of stops) {
+    console.warn(`Schema difference needs manual repair: ${stop.message}`);
+  }
+}
+
 export async function migrateSmrtDatabase(
   db?: SmrtDatabase,
   options: { maintenanceWindow?: boolean } = {},
 ) {
   const database = await prepareSmrtDatabaseCompatibility(db);
+  assertPlanCoversBuild();
   const pending = await getPendingSchemaStatements(database);
+  reportUnresolvedSchemaDrift(pending.diff);
   if (!pending.hasChanges || pending.statements.length === 0) {
     await recordSuccessfulMigrate(pending.db);
     return { ...pending, applied: false, bridgeReleases: [], results: [] };
