@@ -305,6 +305,18 @@ describe('canUseLocalDevLogin', () => {
     ).toBe(true);
   });
 
+  it('does not allow the fallback in a desktop launch', () => {
+    process.env.SMRT_RUNTIME_PROFILE = 'local';
+    vi.stubEnv('SMRT_DESKTOP_OWNER_LINK_SECRET', 'server-private-launch-proof');
+    try {
+      expect(
+        canUseLocalDevLogin(requestEventFor('http://127.0.0.1:5173/login')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does not allow the fallback for a public deployment', () => {
     process.env.SMRT_RUNTIME_PROFILE = 'self-hosted';
     process.env.SMRT_APP_ID = 'career-hub';

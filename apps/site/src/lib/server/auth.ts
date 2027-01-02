@@ -136,8 +136,17 @@ function isLocalhost(event: RequestEvent): boolean {
   }
 }
 
+/** A desktop launch signs its owner in with a private launch proof only. */
+export function isDesktopLaunch(): boolean {
+  return Boolean(process.env.SMRT_DESKTOP_OWNER_LINK_SECRET);
+}
+
 export function canUseLocalDevLogin(event: RequestEvent): boolean {
-  return getAuthConfiguration().kind === 'local' && isLocalhost(event);
+  return (
+    !isDesktopLaunch() &&
+    getAuthConfiguration().kind === 'local' &&
+    isLocalhost(event)
+  );
 }
 
 function getBaseUrl(event: RequestEvent): string {
