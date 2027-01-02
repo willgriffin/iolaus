@@ -240,7 +240,7 @@ export async function getPendingSchemaStatements(db?: SmrtDatabase) {
  * build, or loaded a different definition. The production build would refuse
  * the database afterwards, with the schema already changed.
  */
-function assertPlanCoversBuild(): void {
+export function assertPlanCoversBuild(): void {
   const { build, fingerprint } = collectMigrateRecordInput();
   if (!build?.fingerprint || build.fingerprint === fingerprint) return;
   const missing = build.unloaded
@@ -273,8 +273,8 @@ export async function migrateSmrtDatabase(
   db?: SmrtDatabase,
   options: { maintenanceWindow?: boolean } = {},
 ) {
-  const database = await prepareSmrtDatabaseCompatibility(db);
   assertPlanCoversBuild();
+  const database = await prepareSmrtDatabaseCompatibility(db);
   const pending = await getPendingSchemaStatements(database);
   reportUnresolvedSchemaDrift(pending.diff);
   if (!pending.hasChanges || pending.statements.length === 0) {

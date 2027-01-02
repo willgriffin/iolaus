@@ -239,6 +239,7 @@ describe('SMRT database timestamp compatibility', () => {
     await expect(migrateSmrtDatabase(database)).rejects.toThrow(
       'Not loaded: some-package (some_table).',
     );
+    expect(coreMocks.migratePostgresSystemTimestamps).not.toHaveBeenCalled();
     expect(coreMocks.generateSchemaDiff).not.toHaveBeenCalled();
     expect(migrationMocks.recordSuccessfulMigrate).not.toHaveBeenCalled();
   });
