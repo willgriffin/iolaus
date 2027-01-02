@@ -1,9 +1,11 @@
 import { resolveDatabase } from '@happyvertical/smrt-core';
 import { getDbConfig } from './db.js';
+import { AUTO_SUBMIT_APPLICATION_QUEUE } from './job-queues.js';
+
+export { AUTO_SUBMIT_APPLICATION_QUEUE };
 
 export const AUTO_SUBMIT_APPLICATION_JOB_OBJECT_TYPE =
   '@willgriffin/iolaus-site:Application';
-export const AUTO_SUBMIT_APPLICATION_QUEUE = 'auto-submit-applications';
 export const AUTO_SUBMIT_APPLICATION_METHOD = 'autoSubmit';
 export const AUTO_SUBMIT_APPLICATION_TIMEOUT_MS = 5 * 60 * 1000;
 

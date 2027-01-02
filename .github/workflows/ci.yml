@@ -199,6 +199,10 @@ jobs:
             throw new Error('Candidate evidence did not fail closed.');
           }
           EOF
+      - name: Run the candidate as a hosted deployment on PostgreSQL
+        run: >-
+          scripts/ci/verify-hosted-image.sh iolaus-parity-candidate:ci
+          postgresql://postgres@127.0.0.1:5432/postgres
       - name: Qualify immutable candidate cold-root OIDC runtime
         env:
           HOSTED_OIDC_POSTGRES_TEST_DATABASE_URL: >-

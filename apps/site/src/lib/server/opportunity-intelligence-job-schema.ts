@@ -4,10 +4,12 @@ import {
   resolveDatabase,
 } from '@happyvertical/smrt-core';
 import { getDbConfig } from './db.js';
+import { OPPORTUNITY_INTELLIGENCE_QUEUE } from './job-queues.js';
+
+export { OPPORTUNITY_INTELLIGENCE_QUEUE };
 
 export const OPPORTUNITY_INTELLIGENCE_JOB_OBJECT_TYPE =
   '@willgriffin/iolaus-site:Opportunity';
-export const OPPORTUNITY_INTELLIGENCE_QUEUE = 'opportunity-intelligence';
 export const OPPORTUNITY_INTELLIGENCE_METHOD = 'processIntelligence';
 export const OPPORTUNITY_INTELLIGENCE_TIMEOUT_MS = 3 * 60 * 1000;
 
