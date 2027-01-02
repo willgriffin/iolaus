@@ -9,6 +9,7 @@ import { applicationRuntime } from '$lib/server/application-runtime';
 import {
   canUseLocalDevLogin,
   completeLocalDevLogin,
+  isDesktopLaunch,
   loginNextCookieName,
   shouldUseSecureCookies,
   startOidcLogin,
@@ -21,6 +22,7 @@ export const load: PageServerLoad = async (event) => {
   if (locals.user) {
     redirect(303, safeNextPath(url.searchParams.get('next')));
   }
+  if (isDesktopLaunch()) redirect(303, '/setup');
 
   return {
     appName: getAppConfig().appName,
@@ -33,6 +35,8 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions: Actions = {
   default: async (event) => {
+    // Setup explains how to sign in again; no local form may create a session.
+    if (isDesktopLaunch()) redirect(303, '/setup');
     const form = await event.request.formData();
     const next = safeNextPath(String(form.get('next') ?? ''));
     event.cookies.set(loginNextCookieName, next, {

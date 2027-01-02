@@ -503,6 +503,47 @@ test('app settings use the full mobile width', async ({ page }) => {
   ).toBeLessThanOrEqual(1);
 });
 
+test('record form fields keep the app styling over the framework defaults', async ({
+  page,
+}) => {
+  await page.goto('/admin/tasks/new');
+  const grid = page.locator('.fields-grid').first();
+  await expect(grid).toBeVisible();
+  const fields = await grid
+    .locator(
+      ':is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"], [data-smrt-component="SelectInput"])',
+    )
+    .evaluateAll((roots) =>
+      roots.map((root) => {
+        const part = (name: string) => {
+          const element = root.querySelector(`[data-smrt-part="${name}"]`);
+          if (!element) throw new Error(`Missing ${name} part`);
+          return getComputedStyle(element);
+        };
+        return {
+          box: part('field').backgroundColor,
+          component: root.getAttribute('data-smrt-component'),
+          indicator: part('indicator').display,
+          minHeight: part('input').minHeight,
+          radius: part('input').borderTopLeftRadius,
+        };
+      }),
+    );
+  expect(fields.length).toBeGreaterThan(0);
+  for (const field of fields) {
+    expect(field).toEqual({
+      box: 'rgba(0, 0, 0, 0)',
+      component: field.component,
+      indicator: 'none',
+      minHeight: field.component === 'TextareaInput' ? '96px' : '38px',
+      radius: '6px',
+    });
+  }
+  expect(
+    await grid.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(1);
+});
+
 test('application review actions fit inside the page', async ({ page }) => {
   await page.goto('/admin/applications');
   const review = page
@@ -664,8 +705,8 @@ test('triage uses the mobile viewport and keeps scrolling and actions reachable'
   await expect(dialog).toBeVisible();
   const card = dialog.locator('.triage-card');
   await expect(card).toBeVisible();
-  const container = dialog.locator('.modal__container');
-  const body = dialog.locator('.modal__body');
+  const container = dialog.locator('> [data-smrt-part="panel"]');
+  const body = container.locator('> [data-smrt-part="body"]');
   await container.evaluate(async (element) => {
     await Promise.all(
       element.getAnimations().map((animation) => animation.finished),

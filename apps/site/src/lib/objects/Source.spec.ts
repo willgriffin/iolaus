@@ -90,6 +90,16 @@ describe('Source TaskRunner loading', () => {
     expect(baseLoad).toHaveBeenCalledOnce();
   });
 
+  it('declares provider as required, matching the constraint the migration adds', () => {
+    const schema = Object.values(
+      ObjectRegistry.getAllSchemasAsDefinitions(),
+    ).find((candidate) => candidate.tableName === 'sources');
+
+    // A nullable declaration leaves a schema change pending after every
+    // migration, which fails the queue monitor's readiness check.
+    expect(schema?.columns.provider?.notNull).toBe(true);
+  });
+
   it('generates a text parent foreign key that matches the Source primary key', () => {
     const schema = Object.values(
       ObjectRegistry.getAllSchemasAsDefinitions(),

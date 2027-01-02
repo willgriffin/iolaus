@@ -22,12 +22,16 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   if (locals.user) throw redirect(303, '/');
   const { appName } = getAppConfig();
   if (applicationRuntime.profile !== 'local') {
-    return { appName, available: false, token: '' };
+    return { appName, available: false, token: '', desktop: false };
+  }
+  if (process.env.SMRT_DESKTOP_OWNER_LINK_SECRET) {
+    return { appName, available: false, token: '', desktop: true };
   }
   const runtime = await getLocalApplicationRuntime();
   const diagnostics = await runtime.diagnostics();
   return {
     appName,
+    desktop: false,
     available: diagnostics.bootstrap.status !== 'claimed',
     token: url.searchParams.get('token') || '',
   };
@@ -37,6 +41,9 @@ export const actions: Actions = {
   default: async (event) => {
     if (applicationRuntime.profile !== 'local') {
       return fail(404, { message: 'Local owner setup is disabled.' });
+    }
+    if (process.env.SMRT_DESKTOP_OWNER_LINK_SECRET) {
+      return fail(404, { message: 'Quit and reopen Iolaus to sign in.' });
     }
     const form = await event.request.formData();
     const token = String(form.get('token') || '');

@@ -18,7 +18,7 @@ export class Source extends SmrtObject {
   sourceRole = 'unknown';
   @foreignKey(() => Source, { onDelete: 'RESTRICT' })
   parentSourceId: string | null = null;
-  @field({ type: 'text' })
+  @field({ type: 'text', required: true })
   provider = 'unknown';
   @field({ type: 'text' })
   url = '';

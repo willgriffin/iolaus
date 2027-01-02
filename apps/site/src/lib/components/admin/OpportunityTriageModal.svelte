@@ -314,7 +314,9 @@ $effect(() => {
   if (id === notesCardId) return;
   notesCardId = id;
   // Reset only the modal body when the role changes, never the page behind it.
-  const body = focusAnchor?.closest<HTMLElement>('.modal__body');
+  const body = focusAnchor?.closest<HTMLElement>(
+    '[data-smrt-component="Modal"] > [data-smrt-part="panel"] > [data-smrt-part="body"]',
+  );
   if (body) body.scrollTop = 0;
   notes = current ? str(current, 'humanReviewNotes') : '';
 });
@@ -1289,14 +1291,14 @@ const shortlistHref = $derived.by(() => {
    * a desktop's 1280 × 800 dialog.
    */
   @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-    .triage-shell :global(.modal.modal--full) {
+    .triage-shell :global([data-smrt-component="Modal"]) {
       align-items: stretch;
       justify-content: stretch;
       height: 100vh;
       height: 100dvh;
     }
 
-    .triage-shell :global(.modal--full .modal__container) {
+    .triage-shell :global([data-smrt-component="Modal"] > [data-smrt-part="panel"]) {
       width: 100vw;
       height: 100vh;
       height: 100dvh;
@@ -1306,7 +1308,7 @@ const shortlistHref = $derived.by(() => {
       box-shadow: none;
     }
 
-    .triage-shell :global(.modal--full .modal__body) {
+    .triage-shell :global([data-smrt-component="Modal"] > [data-smrt-part="panel"] > [data-smrt-part="body"]) {
       min-height: 0;
       padding:
         12px
@@ -1316,7 +1318,7 @@ const shortlistHref = $derived.by(() => {
       overscroll-behavior: contain;
     }
 
-    .triage-shell :global(.modal--full .modal__footer) {
+    .triage-shell :global([data-smrt-component="Modal"] > [data-smrt-part="panel"] > [data-smrt-part="footer"]) {
       padding:
         8px
         max(12px, env(safe-area-inset-right))
