@@ -342,70 +342,48 @@ function fieldLabel(field: ResourceField): string {
     margin-top: 12px;
   }
 
-  .fields-grid :global(.smrt-text-field),
-  .fields-grid :global(.smrt-select-field),
-  .fields-grid :global(.smrt-number),
-  .fields-grid :global(.smrt-datetime),
-  .fields-grid :global(.smrt-checkbox-field) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"])),
+  .fields-grid :global([data-smrt-component="SelectInput"]),
+  .fields-grid :global([data-smrt-component="NumberInput"]),
+  .fields-grid :global([data-smrt-component="DateTimeInput"]),
+  .fields-grid :global([data-smrt-component="CheckboxInput"]) {
     min-width: 0;
     width: 100%;
   }
 
-  .fields-grid :global(.smrt-text-field),
-  .fields-grid :global(.smrt-select-field),
-  .fields-grid :global(.smrt-number),
-  .fields-grid :global(.smrt-datetime) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"])),
+  .fields-grid :global([data-smrt-component="SelectInput"]),
+  .fields-grid :global([data-smrt-component="NumberInput"]),
+  .fields-grid :global([data-smrt-component="DateTimeInput"]) {
     gap: 6px;
   }
 
-  .fields-grid :global(.smrt-text-field .container),
-  .fields-grid :global(.smrt-select-field .container),
-  .fields-grid :global(.smrt-number .input-wrapper),
-  .fields-grid :global(.smrt-datetime .input-wrapper) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="field"]),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="field"]),
+  .fields-grid :global([data-smrt-component="NumberInput"] [data-smrt-part="field"]),
+  .fields-grid :global([data-smrt-component="DateTimeInput"] [data-smrt-part="field"]) {
     min-height: 0;
     padding: 0;
     border-radius: 0;
     background: transparent;
   }
 
-  .fields-grid :global(.smrt-text-field .container:hover),
-  .fields-grid :global(.smrt-select-field .container:hover) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="field"]:hover),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="field"]:hover) {
     background: transparent;
   }
 
-  .fields-grid :global(.smrt-text-field .content),
-  .fields-grid :global(.smrt-select-field .content) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="body"]),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="body"]) {
     height: auto;
     gap: 6px;
     padding-top: 0;
   }
 
-  .fields-grid :global(.smrt-text-field .label),
-  .fields-grid :global(.smrt-select-field .label),
-  .fields-grid :global(.smrt-number .smrt-label),
-  .fields-grid :global(.smrt-datetime .smrt-label) {
-    color: var(--smrt-color-on-surface);
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0;
-    line-height: 1.2;
-    text-transform: none;
-    transform: none;
-  }
-
-  .fields-grid :global(.smrt-text-field.focused .label),
-  .fields-grid :global(.smrt-text-field.has-value .label),
-  .fields-grid :global(.smrt-text-field.listening .label),
-  .fields-grid :global(.smrt-select-field.focused .label),
-  .fields-grid :global(.smrt-select-field.has-value .label) {
-    color: var(--smrt-color-on-surface);
-    transform: none;
-  }
-
-  .fields-grid :global(.smrt-text-field .input),
-  .fields-grid :global(.smrt-select-field .input),
-  .fields-grid :global(.smrt-number input),
-  .fields-grid :global(.smrt-datetime .smrt-input) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="input"]),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="input"]),
+  .fields-grid :global([data-smrt-component="NumberInput"] input),
+  .fields-grid :global([data-smrt-component="DateTimeInput"] [data-smrt-part="input"]) {
     min-height: 38px;
     height: 38px;
     width: 100%;
@@ -420,17 +398,17 @@ function fieldLabel(field: ResourceField): string {
     line-height: 1.4;
   }
 
-  .fields-grid :global(.smrt-text-field.multiline .input) {
+  .fields-grid :global([data-smrt-component="TextareaInput"] [data-smrt-part="input"]) {
     min-height: 96px;
     height: auto;
     padding: 8px 10px;
     resize: vertical;
   }
 
-  .fields-grid :global(.smrt-text-field .input:focus),
-  .fields-grid :global(.smrt-select-field .input:focus),
-  .fields-grid :global(.smrt-number input:focus),
-  .fields-grid :global(.smrt-datetime .smrt-input:focus),
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="input"]:focus),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="input"]:focus),
+  .fields-grid :global([data-smrt-component="NumberInput"] input:focus),
+  .fields-grid :global([data-smrt-component="DateTimeInput"] [data-smrt-part="input"]:focus),
   .combo-field input:focus,
   .reference-field select:focus,
   .native-field input:focus {
@@ -440,12 +418,12 @@ function fieldLabel(field: ResourceField): string {
     outline: none;
   }
 
-  .fields-grid :global(.smrt-text-field .active-indicator),
-  .fields-grid :global(.smrt-select-field .active-indicator) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) [data-smrt-part="indicator"]),
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="indicator"]) {
     display: none;
   }
 
-  .fields-grid :global(.smrt-select-field .trailing-icon) {
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="icon"]) {
     position: absolute;
     right: 10px;
     bottom: 9px;
@@ -453,16 +431,15 @@ function fieldLabel(field: ResourceField): string {
     pointer-events: none;
   }
 
-  .fields-grid :global(.smrt-select-field .input) {
+  .fields-grid :global([data-smrt-component="SelectInput"] [data-smrt-part="input"]) {
     padding-right: 34px;
   }
 
-  .fields-grid :global(.smrt-text-field .supporting-text),
-  .fields-grid :global(.smrt-select-field .supporting-text),
-  .fields-grid :global(.smrt-number .validation-error),
-  .fields-grid :global(.smrt-datetime .listening-indicator),
-  .fields-grid :global(.smrt-datetime .parsing-indicator),
-  .fields-grid :global(.smrt-datetime .error-indicator) {
+  .fields-grid :global(:is([data-smrt-component="TextInput"], [data-smrt-component="TextareaInput"]) > [data-smrt-part="description"]),
+  .fields-grid :global([data-smrt-component="SelectInput"] > [data-smrt-part="description"]),
+  .fields-grid :global([data-smrt-component="NumberInput"] [data-smrt-part="error"]),
+  .fields-grid :global([data-smrt-component="DateTimeInput"] [data-smrt-part="status"]),
+  .fields-grid :global([data-smrt-component="DateTimeInput"] [data-smrt-part="error"]) {
     min-height: 0;
     padding: 0;
     color: var(--smrt-color-on-surface-variant);
@@ -471,7 +448,7 @@ function fieldLabel(field: ResourceField): string {
     line-height: 1.35;
   }
 
-  .fields-grid :global(.smrt-checkbox-field) {
+  .fields-grid :global([data-smrt-component="CheckboxInput"]) {
     display: inline-flex;
     min-height: 38px;
     align-items: center;
@@ -479,20 +456,15 @@ function fieldLabel(field: ResourceField): string {
     padding-top: 19px;
   }
 
-  .fields-grid :global(.smrt-checkbox-field .container) {
+  .fields-grid :global([data-smrt-component="CheckboxInput"] [data-smrt-part="field"]) {
     flex: 0 0 auto;
   }
 
-  .fields-grid :global(.smrt-checkbox-field .label) {
+  .fields-grid :global([data-smrt-component="CheckboxInput"] [data-smrt-part="label"]) {
     color: var(--smrt-color-on-surface);
     font-size: 13px;
     font-weight: 700;
     line-height: 1.2;
-  }
-
-  :global(.smrt-input),
-  :global(.input) {
-    font-size: 14px;
   }
 
   .combo-field,
