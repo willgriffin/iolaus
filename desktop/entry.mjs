@@ -12,6 +12,8 @@ process.env.SMRT_RUNTIME_PROFILE = 'local';
 process.env.SMRT_BACKGROUND_JOBS = 'false';
 process.env.SMRT_PROCESS_INSTANCE = randomUUID();
 process.env.NODE_ENV = 'production';
+// 10 MiB plus multipart overhead, matching the hosted upload allowance.
+process.env.BODY_SIZE_LIMIT = '10551296';
 if (!process.env.SMRT_DATA_DIR || !process.env.HOST) {
   throw new Error('Native launch requires supervisor data directory and host.');
 }
